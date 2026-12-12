@@ -17,8 +17,14 @@ pub fn syntax() -> Syntax {
     }
 }
 
+/// The overlay window (this process also has the dashboard window).
 fn selector() -> String {
-    format!("pid:{}", std::process::id())
+    let pid = std::process::id();
+    hyprctl_output(&["-j", "clients"])
+        .and_then(|j| hypr::find_client(&j, pid))
+        .filter(|c| !c.address.is_empty())
+        .map(|c| format!("address:{}", c.address))
+        .unwrap_or_else(|| format!("pid:{pid}"))
 }
 
 /// Runs hyprctl in the background; the overlay never waits on it.

@@ -16,3 +16,4 @@ csv = "1.4"
 quick-xml = "0.39"
 zip = { version = "7", default-features = false, features = ["deflate"] }
 base64.workspace = true
+jiff = "1"

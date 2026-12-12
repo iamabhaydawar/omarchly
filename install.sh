@@ -16,7 +16,7 @@ warn() { printf '\033[1;33m!!\033[0m %s\n' "$*"; }
 
 if [[ "${1:-}" != "--no-deps" ]]; then
   say "Checking packages"
-  pkgs=(gtk4 pkgconf base-devel openssl grim slurp libpulse xdg-utils poppler)
+  pkgs=(gtk4 pkgconf base-devel openssl grim slurp libpulse xdg-utils poppler libnotify git)
   command -v cargo >/dev/null || pkgs+=(rust)
   missing=()
   for p in "${pkgs[@]}"; do pacman -Qq "$p" &>/dev/null || missing+=("$p"); done
@@ -40,7 +40,12 @@ install -Dm644 "$APPS_DIR/$APP_ID.desktop.tmp" "$APPS_DIR/$APP_ID.desktop"
 rm -f "$APPS_DIR/$APP_ID.desktop.tmp"
 command -v update-desktop-database >/dev/null && update-desktop-database "$APPS_DIR" 2>/dev/null || true
 
-mkdir -p "$HOME/.config/omarchly/context"
+mkdir -p "$HOME/.config/omarchly/context" "$HOME/.config/omarchly/modes"
+# The dashboard's "Check for updates" pulls from this checkout.
+mkdir -p "$HOME/.local/share/omarchly"
+if [[ -d .git ]]; then
+  pwd >"$HOME/.local/share/omarchly/source"
+fi
 
 if [[ -f "$HYPR_DIR/hyprland.lua" ]]; then
   say "Adding window rules and keybindings to Hyprland"
@@ -75,7 +80,8 @@ echo
 cat <<'EOF'
 
 Next:
-  1. Sign in to Claude:   ant auth login    (or paste an API key in Omarchly's settings)
-  2. Listening needs a transcription key: GROQ_API_KEY, or paste it in settings.
-  3. SUPER + ALT + \  shows Omarchly.  SUPER + ALT + A assists.  SUPER + ALT + M listens.
+  1. Sign in to Claude:   ant auth login    (or paste an API key in the dashboard)
+  2. Listening needs a transcription key: GROQ_API_KEY, or paste it in the dashboard.
+  3. SUPER + ALT + D opens the dashboard (settings, sessions, modes, calendar).
+     SUPER + ALT + \  shows the overlay.  SUPER + ALT + A assists.  SUPER + ALT + M starts a session.
 EOF

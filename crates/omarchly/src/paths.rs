@@ -135,3 +135,163 @@ pub fn load_context_docs() -> Vec<ContextDoc> {
     }
     docs
 }
+
+// ----- dashboard data -----
+
+/// Modes made in the dashboard: `modes/<slug>/mode.toml` plus `files/`.
+pub fn modes_dir() -> PathBuf {
+    config_dir().join("modes")
+}
+
+pub fn mode_files_dir(name: &str) -> PathBuf {
+    modes_dir().join(omarchly_core::prompts::slug(name)).join("files")
+}
+
+/// Global shortcuts, read by `~/.config/hypr/omarchly.lua`.
+pub fn keybinds_file() -> PathBuf {
+    config_dir().join("keybinds.conf")
+}
+
+/// While this file exists, Hyprland doesn't start Omarchly at login.
+pub fn no_autostart_file() -> PathBuf {
+    config_dir().join("no-autostart")
+}
+
+/// install.sh writes the source folder here, for "Check for updates".
+pub fn source_dir() -> Option<PathBuf> {
+    let p = dirs::data_dir()?.join("omarchly").join("source");
+    let dir = PathBuf::from(fs::read_to_string(p).ok()?.trim());
+    dir.join(".git").exists().then_some(dir)
+}
+
+pub fn load_modes() -> Vec<omarchly_core::config::CustomMode> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(modes_dir()) else { return out };
+    let mut dirs: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_dir()).collect();
+    dirs.sort();
+    for d in dirs {
+        if let Ok(text) = fs::read_to_string(d.join("mode.toml")) {
+            if let Ok(m) = toml::from_str::<omarchly_core::config::CustomMode>(&text) {
+                if !m.name.trim().is_empty() {
+                    out.push(m);
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn save_mode(mode: &omarchly_core::config::CustomMode) -> Result<(), String> {
+    let dir = modes_dir().join(omarchly_core::prompts::slug(&mode.name));
+    fs::create_dir_all(dir.join("files")).map_err(|e| e.to_string())?;
+    let text = toml::to_string(mode).map_err(|e| e.to_string())?;
+    fs::write(dir.join("mode.toml"), format!("# Omarchly mode, edited in the dashboard (Manage modes).\n{text}")).map_err(|e| e.to_string())
+}
+
+/// Removes a dashboard mode and its reference files.
+pub fn delete_mode(name: &str) -> Result<(), String> {
+    let dir = modes_dir().join(omarchly_core::prompts::slug(name));
+    if dir.exists() {
+        fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+pub fn mode_has_folder(name: &str) -> bool {
+    modes_dir().join(omarchly_core::prompts::slug(name)).join("mode.toml").exists()
+}
+
+/// A mode's reference files, sorted by name.
+pub fn mode_files(name: &str) -> Vec<PathBuf> {
+    let Ok(entries) = fs::read_dir(mode_files_dir(name)) else { return Vec::new() };
+    let mut files: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_file()).collect();
+    files.sort();
+    files
+}
+
+/// Copies a file into a mode's reference files (20 MB at most).
+pub fn add_mode_file(name: &str, src: &Path) -> Result<PathBuf, String> {
+    let meta = fs::metadata(src).map_err(|e| format!("{}: {e}", src.display()))?;
+    if meta.len() > 20 * 1024 * 1024 {
+        return Err(format!("{} is over 20 MB.", src.display()));
+    }
+    let dir = mode_files_dir(name);
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let file_name = src.file_name().ok_or("not a file")?;
+    let dest = dir.join(file_name);
+    fs::copy(src, &dest).map_err(|e| e.to_string())?;
+    Ok(dest)
+}
+
+pub fn load_keybinds() -> std::collections::BTreeMap<String, String> {
+    omarchly_core::keybinds::parse(&fs::read_to_string(keybinds_file()).unwrap_or_default())
+}
+
+pub fn save_keybinds(map: &std::collections::BTreeMap<String, String>) -> Result<(), String> {
+    fs::create_dir_all(config_dir()).map_err(|e| e.to_string())?;
+    fs::write(keybinds_file(), omarchly_core::keybinds::render(map)).map_err(|e| e.to_string())
+}
+
+// ----- saved sessions -----
+
+use omarchly_core::session::SessionRecord;
+
+fn session_json(id: &str) -> PathBuf {
+    sessions_dir().join(format!("{id}.json"))
+}
+
+pub fn session_markdown(id: &str) -> PathBuf {
+    sessions_dir().join(format!("{id}.md"))
+}
+
+pub fn load_session(id: &str) -> Option<SessionRecord> {
+    SessionRecord::from_json(&fs::read_to_string(session_json(id)).ok()?).ok()
+}
+
+/// Writes the record (JSON for the dashboard, Markdown to read).
+pub fn write_session(rec: &SessionRecord) -> std::io::Result<PathBuf> {
+    let dir = sessions_dir();
+    fs::create_dir_all(&dir)?;
+    write_private(&session_json(&rec.id), rec.to_json().as_bytes())?;
+    let md = session_markdown(&rec.id);
+    write_private(&md, rec.to_markdown().as_bytes())?;
+    Ok(md)
+}
+
+/// Every saved session, newest first.
+pub fn list_sessions() -> Vec<SessionRecord> {
+    let Ok(entries) = fs::read_dir(sessions_dir()) else { return Vec::new() };
+    let mut out: Vec<SessionRecord> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+        .filter_map(|p| SessionRecord::from_json(&fs::read_to_string(p).ok()?).ok())
+        .collect();
+    out.sort_by(|a, b| b.started_unix.cmp(&a.started_unix).then(b.id.cmp(&a.id)));
+    out
+}
+
+pub fn delete_session(id: &str) {
+    let _ = fs::remove_file(session_json(id));
+    let _ = fs::remove_file(session_markdown(id));
+}
+
+/// Deletes sessions older than `days` days. Returns how many.
+pub fn purge_sessions(days: u32, now_unix: i64) -> usize {
+    if days == 0 {
+        return 0;
+    }
+    let cutoff = now_unix - days as i64 * 86400;
+    let old: Vec<String> = list_sessions().into_iter().filter(|s| s.started_unix > 0 && s.started_unix < cutoff).map(|s| s.id).collect();
+    for id in &old {
+        delete_session(id);
+    }
+    old.len()
+}
+
+pub fn delete_all_sessions() -> usize {
+    let all = list_sessions();
+    for s in &all {
+        delete_session(&s.id);
+    }
+    all.len()
+}

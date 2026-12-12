@@ -10,9 +10,10 @@ use omarchly_core::models::{self, Profile};
 use omarchly_core::audio::{duration_ms, wav_encode, SAMPLE_RATE};
 use omarchly_core::claude::{ChatTurn, Role};
 use omarchly_core::cli::Switch;
-use omarchly_core::config::{Config, OverlayDuringCapture, Secrets, SttProvider};
+use omarchly_core::calendar::{self, Meeting};
+use omarchly_core::config::{Config, CustomMode, OverlayDuringCapture, Secrets, SttProvider};
 use omarchly_core::prompts::{self, Action, Mode};
-use omarchly_core::session::{Exchange, SessionLog};
+use omarchly_core::session::{self as sessions, Exchange, SessionLog};
 use omarchly_core::transcript::{looks_like_question, Speaker, Transcript, Utterance};
 use omarchly_core::vad::Segment;
 use std::collections::HashSet;
@@ -48,7 +49,33 @@ pub enum EngineCmd {
     SaveSecrets(Secrets),
     /// (section, key, TOML value) edits from the settings panel.
     SaveConfig(Vec<(String, String, String)>),
+    /// Ask about a saved session (from the dashboard).
+    SessionAsk { id: String, kind: SessionAsk },
+    /// Show the microphone's level for a while (Settings > Audio).
+    TestMic { on: bool, device: Option<String> },
+    RefreshCalendar,
+    /// A mode was saved or deleted in the dashboard.
+    ModesChanged,
     Quit(async_channel::Sender<()>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum SessionAsk {
+    Notes,
+    Email,
+    Title,
+    Question(String),
+}
+
+impl SessionAsk {
+    pub fn label(&self) -> &'static str {
+        match self {
+            SessionAsk::Notes => "notes",
+            SessionAsk::Email => "email",
+            SessionAsk::Title => "title",
+            SessionAsk::Question(_) => "question",
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -92,6 +119,15 @@ pub enum UiEvent {
     Attachments(Vec<AttachInfo>),
     Credentials(String),
     SessionSaved(PathBuf),
+    /// Saved sessions changed (a title was written, notes were added, ...).
+    SessionsChanged,
+    /// A reply about a saved session; `text` is everything so far.
+    SessionReply { id: String, kind: String, text: String, done: bool, error: Option<String> },
+    /// The microphone test's level; None when the test stops.
+    MicLevel(Option<f32>),
+    Meetings { linked: bool, result: Result<Vec<Meeting>, String> },
+    /// Show the overlay (a reminder's "Start" was clicked).
+    Show,
     Cleared,
 }
 
@@ -110,6 +146,15 @@ enum SideMsg {
     Loaded(Result<Attachment, String>),
     Uploaded { id: u64, result: Result<String, String> },
     Discovered(Vec<Profile>, Vec<String>),
+    ModeFiles(String, Vec<Attachment>),
+    Meetings(Result<Vec<Meeting>, String>),
+    StartFromReminder,
+}
+
+struct MicTest {
+    source: capture::Source,
+    rx: mpsc::UnboundedReceiver<CaptureMsg>,
+    started: Instant,
 }
 
 pub struct Engine {
@@ -139,6 +184,16 @@ pub struct Engine {
     last_stt_error: Option<Instant>,
     dirty: bool,
     last_save: Instant,
+    /// Modes from config.toml and the dashboard.
+    custom_modes: Vec<CustomMode>,
+    /// The current mode's reference files.
+    mode_files: Vec<Attachment>,
+    mode_files_for: String,
+    mic_test: Option<MicTest>,
+    meetings: Vec<Meeting>,
+    last_calendar: Option<Instant>,
+    reminded: HashSet<String>,
+    last_activity: Instant,
 }
 
 fn now_strings() -> (String, String) {
@@ -151,6 +206,23 @@ fn now_strings() -> (String, String) {
     }
 }
 
+fn now_unix() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+fn new_log(mode_label: String) -> SessionLog {
+    let (started, stem) = now_strings();
+    let mut log = SessionLog::new(started, stem, mode_label);
+    log.started_unix = now_unix();
+    log
+}
+
+fn compute_modes(cfg: &Config) -> Vec<CustomMode> {
+    let mut v = cfg.modes.clone();
+    v.extend(paths::load_modes());
+    v
+}
+
 impl Engine {
     pub fn new(ui: async_channel::Sender<UiEvent>) -> (Engine, EngineChannels) {
         let (cfg, warning) = paths::load_config();
@@ -159,11 +231,20 @@ impl Engine {
         let (stt_tx, stt_rx) = mpsc::unbounded_channel();
         let (done_tx, done_rx) = mpsc::unbounded_channel();
         let (side_tx, side_rx) = mpsc::unbounded_channel();
-        let (started, stem) = now_strings();
         let mode = cfg.assistant.mode.clone();
         let reasoning = cfg.ai.reasoning;
+        let custom_modes = compute_modes(&cfg);
+        let purged = paths::purge_sessions(cfg.privacy.keep_days, now_unix());
         let engine = Engine {
-            log: SessionLog::new(started, stem, mode.clone()),
+            log: new_log(prompts::find_mode(&mode, &custom_modes).label),
+            custom_modes,
+            mode_files: Vec::new(),
+            mode_files_for: String::new(),
+            mic_test: None,
+            meetings: Vec::new(),
+            last_calendar: None,
+            reminded: HashSet::new(),
+            last_activity: Instant::now(),
             mode,
             reasoning,
             discovered: Vec::new(),
@@ -191,6 +272,9 @@ impl Engine {
             cfg,
         };
         engine.send_config(warning);
+        if purged > 0 {
+            engine.send(UiEvent::Notice(format!("Deleted {purged} session(s) older than {} days.", engine.cfg.privacy.keep_days)));
+        }
         (engine, EngineChannels { cap_rx, stt_rx, done_rx, side_rx })
     }
 
@@ -199,7 +283,7 @@ impl Engine {
     }
 
     fn send_config(&self, warning: Option<String>) {
-        let modes = prompts::all_modes(&self.cfg.modes);
+        let modes = prompts::all_modes(&self.custom_modes);
         self.send(UiEvent::Config { config: Box::new(self.cfg.clone()), modes, warning });
         self.send(UiEvent::Mode(self.mode.clone()));
         self.send(UiEvent::Reasoning(self.reasoning));
@@ -237,6 +321,10 @@ impl Engine {
     pub async fn run(mut self, cmds: async_channel::Receiver<EngineCmd>, mut ch: EngineChannels) {
         self.check_credentials();
         self.discover();
+        self.load_mode_files();
+        if self.calendar_url().is_none() {
+            self.send(UiEvent::Meetings { linked: false, result: Ok(Vec::new()) });
+        }
         let mut tick = tokio::time::interval(Duration::from_millis(200));
         loop {
             tokio::select! {
@@ -281,13 +369,15 @@ impl Engine {
             }
             EngineCmd::Clear => self.clear(),
             EngineCmd::SetMode(name) => {
-                let modes = prompts::all_modes(&self.cfg.modes);
+                let modes = prompts::all_modes(&self.custom_modes);
                 match modes.iter().find(|m| m.name == name || m.label.eq_ignore_ascii_case(&name)) {
                     Some(m) => {
                         self.mode = m.name.clone();
+                        self.cfg.assistant.mode = m.name.clone();
                         self.log.mode = m.label.clone();
                         let _ = paths::update_config_keys(&[("assistant", "mode", paths::toml_string(&m.name))]);
                         self.send(UiEvent::Mode(m.name.clone()));
+                        self.load_mode_files();
                     }
                     None => {
                         let names: Vec<_> = modes.iter().map(|m| m.name.as_str()).collect();
@@ -351,6 +441,15 @@ impl Engine {
                     Err(e) => self.send(UiEvent::Error(e)),
                 }
             }
+            EngineCmd::SessionAsk { id, kind } => self.session_ask(id, kind),
+            EngineCmd::TestMic { on, device } => self.test_mic(on, device),
+            EngineCmd::RefreshCalendar => self.refresh_calendar(),
+            EngineCmd::ModesChanged => {
+                self.custom_modes = compute_modes(&self.cfg);
+                self.mode_files_for.clear();
+                self.send_config(None);
+                self.load_mode_files();
+            }
             EngineCmd::Quit(_) => unreachable!("handled in run"),
         }
     }
@@ -362,6 +461,14 @@ impl Engine {
         self.secrets = paths::load_secrets();
         self.mode = self.cfg.assistant.mode.clone();
         self.reasoning = self.cfg.ai.reasoning;
+        self.custom_modes = compute_modes(&self.cfg);
+        self.mode_files_for.clear();
+        self.load_mode_files();
+        self.last_calendar = None;
+        if self.calendar_url().is_none() {
+            self.meetings.clear();
+            self.send(UiEvent::Meetings { linked: false, result: Ok(Vec::new()) });
+        }
         self.send_config(warning);
         self.discover();
         self.ensure_uploads();
@@ -504,6 +611,21 @@ impl Engine {
                     ))),
                 }
             }
+            SideMsg::ModeFiles(name, files) => {
+                if name == self.mode {
+                    self.mode_files = files;
+                }
+            }
+            SideMsg::Meetings(result) => {
+                if let Ok(list) = &result {
+                    self.meetings = list.clone();
+                }
+                self.send(UiEvent::Meetings { linked: true, result });
+            }
+            SideMsg::StartFromReminder => {
+                self.send(UiEvent::Show);
+                self.start_listening();
+            }
             SideMsg::Discovered(found, notes) => {
                 self.discovered = found;
                 self.send_models();
@@ -551,6 +673,7 @@ impl Engine {
                 Err(e) => self.send(UiEvent::Error(e)),
             }
         }
+        self.last_activity = Instant::now();
         self.send(UiEvent::Listening(self.listening()));
     }
 
@@ -563,11 +686,13 @@ impl Engine {
         }
         self.send(UiEvent::Listening(false));
         self.save_session();
+        self.title_session(self.log.file_stem.clone());
     }
 
     fn on_capture(&mut self, msg: CaptureMsg) {
         match msg {
             CaptureMsg::Segment { speaker, segment } => {
+                self.last_activity = Instant::now();
                 if duration_ms(segment.samples.len(), SAMPLE_RATE) < 300 || self.cfg.transcription.provider == SttProvider::Off {
                     return;
                 }
@@ -637,6 +762,13 @@ impl Engine {
         if self.dirty && self.last_save.elapsed() > Duration::from_secs(60) {
             self.save_session();
         }
+        let idle = self.cfg.assistant.end_after_idle_mins;
+        if self.listening() && idle > 0 && self.last_activity.elapsed() > Duration::from_secs(idle as u64 * 60) {
+            self.stop_listening();
+            self.send(UiEvent::Notice(format!("Session ended: no speech or questions for {idle} minutes.")));
+        }
+        self.tick_mic_test();
+        self.tick_calendar();
     }
 
     // ----- answers -----
@@ -646,6 +778,11 @@ impl Engine {
             Ok(p) => p,
             Err(e) => return self.send(UiEvent::Error(e)),
         };
+        self.last_activity = Instant::now();
+        if !self.cfg.assistant.chat_outside_sessions && !self.listening() && !matches!(action, Action::Notes) {
+            self.send(UiEvent::Notice("Start a session first (chatting outside sessions is off in Settings > General).".into()));
+            return;
+        }
         let needs_transcript = matches!(action, Action::Notes | Action::Recap | Action::FollowUps);
         if needs_transcript && self.transcript.is_empty() {
             self.send(UiEvent::Notice("Nothing has been transcribed yet. Start listening first.".into()));
@@ -675,8 +812,10 @@ impl Engine {
             h.abort();
         }
 
-        let mode = prompts::find_mode(&self.mode, &self.cfg.modes);
-        let system = prompts::system_prompt(&mode, &paths::load_context_docs(), &self.cfg.assistant.answer_language);
+        let mode = prompts::find_mode(&self.mode, &self.custom_modes);
+        let about = prompts::about_user(&self.cfg.profile.name, &self.cfg.profile.about);
+        let system = prompts::system_prompt(&mode, &paths::load_context_docs(), &self.cfg.assistant.answer_language, &about);
+        let notes_sections = mode.notes.clone();
         let max_chars = if matches!(action, Action::Notes) { 400_000 } else { self.cfg.assistant.transcript_chars.max(500) };
         let excerpt = self.transcript.excerpt(max_chars);
         let effort = if self.reasoning {
@@ -695,13 +834,12 @@ impl Engine {
 
         let code_execution = profile.is_claude() && self.cfg.files.code_execution && self.attachments.iter().any(|a| a.file_id.is_some());
         let budget = if profile.provider.is_local() { self.cfg.files.local_max_inline_chars } else { self.cfg.files.max_inline_chars };
-        let files = attach::render(
-            &self.attachments,
-            RenderOptions { native_pdf: profile.is_claude(), vision: profile.vision, code_execution, budget },
-        );
-        let files_intro = attach::intro(&self.attachments, code_execution);
+        let all_files: Vec<Attachment> = self.mode_files.iter().chain(self.attachments.iter()).cloned().collect();
+        let files = attach::render(&all_files, RenderOptions { native_pdf: profile.is_claude(), vision: profile.vision, code_execution, budget });
+        let files_intro = if all_files.is_empty() { String::new() } else { attach::intro(&all_files, code_execution) };
 
         let ctx = AnswerJob {
+            notes_sections,
             profile,
             files,
             files_intro,
@@ -752,12 +890,12 @@ impl Engine {
             self.dirty = false;
             return;
         }
-        let dir = paths::sessions_dir();
-        let path = dir.join(format!("{}.md", self.log.file_stem));
-        let text = self.log.render(self.transcript.items());
-        let res = std::fs::create_dir_all(&dir).and_then(|_| paths::write_private(&path, text.as_bytes()));
-        match res {
-            Ok(()) => {
+        let mut rec = self.log.record(self.transcript.items());
+        if let Some(saved) = paths::load_session(&rec.id) {
+            rec.merge_saved(&saved);
+        }
+        match paths::write_session(&rec) {
+            Ok(path) => {
                 self.dirty = false;
                 self.send(UiEvent::SessionSaved(path));
             }
@@ -774,9 +912,9 @@ impl Engine {
             s.stop();
         }
         self.save_session();
-        let (started, stem) = now_strings();
-        let label = prompts::find_mode(&self.mode, &self.cfg.modes).label;
-        self.log = SessionLog::new(started, stem, label);
+        self.title_session(self.log.file_stem.clone());
+        let label = prompts::find_mode(&self.mode, &self.custom_modes).label;
+        self.log = new_log(label);
         self.transcript.clear();
         self.history.clear();
         self.attachments.clear();
@@ -801,6 +939,258 @@ impl Engine {
     }
 }
 
+// ----- dashboard support: mode files, calendar, mic test, saved sessions -----
+
+impl Engine {
+    /// Reads the current mode's reference files in the background.
+    fn load_mode_files(&mut self) {
+        if self.mode_files_for == self.mode {
+            return;
+        }
+        self.mode_files_for = self.mode.clone();
+        self.mode_files.clear();
+        let label = prompts::find_mode(&self.mode, &self.custom_modes).label;
+        let files: Vec<PathBuf> = [paths::mode_files(&self.mode), paths::mode_files(&label)].concat();
+        if files.is_empty() {
+            return;
+        }
+        let (name, tx) = (self.mode.clone(), self.side_tx.clone());
+        tokio::spawn(async move {
+            let mut out = Vec::new();
+            for (i, path) in files.iter().enumerate() {
+                match files::load(1_000_000 + i as u64, path).await {
+                    Ok(a) => out.push(a),
+                    Err(e) => eprintln!("omarchly: mode file {}: {e}", path.display()),
+                }
+            }
+            let _ = tx.send(SideMsg::ModeFiles(name, out));
+        });
+    }
+
+    fn calendar_url(&self) -> Option<String> {
+        let url = self.secrets.calendar_ics_url.trim();
+        if url.is_empty() {
+            return None;
+        }
+        // Calendar apps hand out webcal:// links; they are plain HTTPS.
+        Some(url.strip_prefix("webcal://").map(|r| format!("https://{r}")).unwrap_or_else(|| url.to_string()))
+    }
+
+    fn refresh_calendar(&mut self) {
+        let Some(url) = self.calendar_url() else {
+            self.send(UiEvent::Meetings { linked: false, result: Ok(Vec::new()) });
+            return;
+        };
+        self.last_calendar = Some(Instant::now());
+        let (client, tx, days) = (self.client.clone(), self.side_tx.clone(), self.cfg.calendar.days_ahead.max(1) as i64);
+        tokio::spawn(async move {
+            let result = async {
+                let resp = client.get(&url).send().await.map_err(|e| format!("Couldn't reach the calendar: {e}"))?;
+                if !resp.status().is_success() {
+                    return Err(format!("The calendar address returned {} (check it in Settings > Calendar).", resp.status()));
+                }
+                let text = resp.text().await.map_err(|e| e.to_string())?;
+                if !text.contains("BEGIN:VCALENDAR") {
+                    return Err("That address isn't an iCal feed (it should end in .ics).".to_string());
+                }
+                tokio::task::spawn_blocking(move || calendar::upcoming(&text, jiff::Timestamp::now(), days, &jiff::tz::TimeZone::system()))
+                    .await
+                    .map_err(|e| e.to_string())
+            }
+            .await;
+            let _ = tx.send(SideMsg::Meetings(result));
+        });
+    }
+
+    fn tick_calendar(&mut self) {
+        if self.calendar_url().is_none() {
+            return;
+        }
+        let every = Duration::from_secs(self.cfg.calendar.refresh_minutes.max(2) as u64 * 60);
+        if self.last_calendar.map(|t| t.elapsed() >= every).unwrap_or(true) {
+            self.refresh_calendar();
+        }
+        let remind = self.cfg.calendar.remind_minutes as i64;
+        if remind == 0 {
+            return;
+        }
+        let now = jiff::Timestamp::now().as_second();
+        let due: Vec<Meeting> = self
+            .meetings
+            .iter()
+            .filter(|m| !m.all_day && m.start.as_second() - now <= remind * 60 && m.start.as_second() > now - 60)
+            .filter(|m| !self.reminded.contains(&format!("{}@{}", m.title, m.start)))
+            .cloned()
+            .collect();
+        for m in due {
+            self.reminded.insert(format!("{}@{}", m.title, m.start));
+            let mins = ((m.start.as_second() - now) as f64 / 60.0).round().max(0.0) as i64;
+            let body = if mins <= 0 { format!("{} is starting now.", m.title) } else { format!("{} starts in {mins} min.", m.title) };
+            let tx = self.side_tx.clone();
+            tokio::spawn(async move {
+                let out = tokio::process::Command::new("notify-send")
+                    .args(["--app-name=Omarchly", "--icon=dev.omarchly.Omarchly", "--action=start=Start Omarchly", "Meeting soon", &body])
+                    .output()
+                    .await;
+                if let Ok(o) = out {
+                    if String::from_utf8_lossy(&o.stdout).trim() == "start" {
+                        let _ = tx.send(SideMsg::StartFromReminder);
+                    }
+                }
+            });
+        }
+    }
+
+    fn test_mic(&mut self, on: bool, device: Option<String>) {
+        if let Some(t) = self.mic_test.take() {
+            t.source.stop();
+        }
+        if !on {
+            self.send(UiEvent::MicLevel(None));
+            return;
+        }
+        let mut audio = self.cfg.audio.clone();
+        if let Some(d) = device.filter(|d| !d.trim().is_empty()) {
+            audio.mic_device = d;
+        }
+        let (tx, rx) = mpsc::unbounded_channel();
+        match capture::start(&audio, Speaker::You, 0, tx) {
+            Ok(source) => self.mic_test = Some(MicTest { source, rx, started: Instant::now() }),
+            Err(e) => {
+                self.send(UiEvent::Error(e));
+                self.send(UiEvent::MicLevel(None));
+            }
+        }
+    }
+
+    fn tick_mic_test(&mut self) {
+        let Some(t) = self.mic_test.as_mut() else { return };
+        let mut failed = None;
+        while let Ok(msg) = t.rx.try_recv() {
+            if let CaptureMsg::Failed { error, .. } = msg {
+                failed = Some(error);
+            }
+        }
+        let level = t.source.level();
+        let expired = t.started.elapsed() > Duration::from_secs(30);
+        if failed.is_some() || expired {
+            if let Some(e) = failed {
+                self.send(UiEvent::Error(e));
+            }
+            self.test_mic(false, None);
+        } else {
+            self.send(UiEvent::MicLevel(Some(level)));
+        }
+    }
+
+    /// Gives a finished session a title and overview, unless it has one.
+    fn title_session(&mut self, id: String) {
+        match paths::load_session(&id) {
+            Some(rec) if rec.title.trim().is_empty() && rec.worth_titling() => self.session_ask(id, SessionAsk::Title),
+            _ => {}
+        }
+    }
+
+    /// Runs a request about a saved session and stores what it produces.
+    fn session_ask(&mut self, id: String, kind: SessionAsk) {
+        if id == self.log.file_stem {
+            self.save_session();
+        }
+        let Some(rec) = paths::load_session(&id) else {
+            self.send(UiEvent::SessionReply { id, kind: kind.label().into(), text: String::new(), done: true, error: Some("That session isn't saved.".into()) });
+            return;
+        };
+        let reference = if kind == SessionAsk::Title || !self.reasoning { &self.cfg.ai.fast_model } else { &self.cfg.ai.reasoning_model };
+        let profile = match models::resolve(&self.cfg, reference) {
+            Ok(p) => p,
+            Err(e) => return self.send(UiEvent::SessionReply { id, kind: kind.label().into(), text: String::new(), done: true, error: Some(e) }),
+        };
+        let modes = prompts::all_modes(&self.custom_modes);
+        let mode = modes.iter().find(|m| m.label == rec.mode || m.name == rec.mode).cloned().unwrap_or_else(|| modes[0].clone());
+        let about = prompts::about_user(&self.cfg.profile.name, &self.cfg.profile.about);
+        let system = prompts::system_prompt(&mode, &paths::load_context_docs(), &self.cfg.assistant.answer_language, &about);
+        let transcript: String = {
+            let t = rec.transcript_text();
+            let cap = if kind == SessionAsk::Title { 12_000 } else { 400_000 };
+            t.chars().take(cap).collect()
+        };
+        let wrapped = if transcript.is_empty() { String::new() } else { format!("<transcript>\n{transcript}\n</transcript>\n\n") };
+        let log: String = rec
+            .exchanges
+            .iter()
+            .map(|e| format!("<exchange title=\"{}\">\nRequest: {}\nAnswer: {}\n</exchange>\n", e.title, e.request, e.answer))
+            .collect::<String>()
+            .chars()
+            .take(60_000)
+            .collect();
+        let log = if log.is_empty() { String::new() } else { format!("<assistant_log>\n{log}</assistant_log>\n\n") };
+        let user_text = match &kind {
+            SessionAsk::Notes => prompts::user_message(&Action::Notes, &transcript, false, &mode.notes),
+            SessionAsk::Email => format!(
+                "{wrapped}Draft a short follow-up email I could send after this meeting. First line: \"Subject: ...\". Then the body: thank them briefly, recap what was decided, and list next steps with owners and dates if they were said. Plain text, no Markdown, no placeholders for facts that weren't said."
+            ),
+            SessionAsk::Title => format!(
+                "{wrapped}{log}Give this session a short title of 2 to 6 words in Title Case on the first line, with no quotes and no label. On the second line, write one or two plain sentences on what it was about."
+            ),
+            SessionAsk::Question(q) => format!("{wrapped}{log}About this past session: {}", q.trim()),
+        };
+        let effort = match kind {
+            SessionAsk::Title => "low".to_string(),
+            SessionAsk::Notes => self.cfg.ai.notes_effort.clone(),
+            _ if self.reasoning => self.cfg.ai.reasoning_effort.clone(),
+            _ => self.cfg.ai.effort.clone(),
+        };
+        let req = AiRequest { system, history: Vec::new(), user_text, image: None, effort, files: Vec::new(), files_intro: String::new(), code_execution: false };
+        let (client, cfg, secrets, creds, ui) = (self.client.clone(), self.cfg.clone(), self.secrets.clone(), self.creds.clone(), self.ui.clone());
+        tokio::spawn(async move {
+            let label = kind.label().to_string();
+            let mut text = String::new();
+            let mut last_sent = Instant::now();
+            let ui2 = ui.clone();
+            let (id2, label2) = (id.clone(), label.clone());
+            let mut on_event = |ev: AiEvent| {
+                if let AiEvent::Text(t) = ev {
+                    text.push_str(&t);
+                    if label2 != "title" && last_sent.elapsed() > Duration::from_millis(120) {
+                        last_sent = Instant::now();
+                        let _ = ui2.try_send(UiEvent::SessionReply { id: id2.clone(), kind: label2.clone(), text: text.clone(), done: false, error: None });
+                    }
+                }
+            };
+            let result = ai::stream(&client, &cfg, &profile, &secrets, &creds, &req, &mut on_event).await;
+            match result {
+                Ok(r) => {
+                    let reply = if r.text.trim().is_empty() { text.clone() } else { r.text };
+                    if let Some(mut rec) = paths::load_session(&id) {
+                        let changed = match &kind {
+                            SessionAsk::Notes => {
+                                rec.notes = Some(reply.trim().to_string());
+                                true
+                            }
+                            SessionAsk::Title => {
+                                let (title, overview) = sessions::parse_title_reply(&reply);
+                                if !title.is_empty() {
+                                    rec.title = title;
+                                    rec.overview = overview;
+                                }
+                                !rec.title.is_empty()
+                            }
+                            _ => false,
+                        };
+                        if changed && paths::write_session(&rec).is_ok() {
+                            let _ = ui.try_send(UiEvent::SessionsChanged);
+                        }
+                    }
+                    let _ = ui.try_send(UiEvent::SessionReply { id, kind: label, text: reply, done: true, error: None });
+                }
+                Err(e) => {
+                    let _ = ui.try_send(UiEvent::SessionReply { id, kind: label, text, done: true, error: Some(e) });
+                }
+            }
+        });
+    }
+}
+
 pub struct EngineChannels {
     cap_rx: mpsc::UnboundedReceiver<CaptureMsg>,
     stt_rx: mpsc::UnboundedReceiver<SttResult>,
@@ -810,6 +1200,7 @@ pub struct EngineChannels {
 
 /// One answer: optional screenshot, then the streamed reply.
 struct AnswerJob {
+    notes_sections: Vec<omarchly_core::config::NoteSection>,
     profile: Profile,
     files: Vec<attach::Part>,
     files_intro: String,
@@ -867,7 +1258,7 @@ impl AnswerJob {
             }
         }
 
-        let user_text = prompts::user_message(&self.action, &self.excerpt, image.is_some());
+        let user_text = prompts::user_message(&self.action, &self.excerpt, image.is_some(), &self.notes_sections);
         let req = AiRequest {
             system: self.system.clone(),
             history: self.history.clone(),

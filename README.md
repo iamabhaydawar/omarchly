@@ -7,9 +7,10 @@ An AI meeting copilot overlay for [Omarchy](https://omarchy.org) and Hyprland, w
 - answers in real time with the model you pick: Claude by default, or OpenAI, Gemini, OpenRouter, Ollama, LM Studio or any OpenAI-style server, with your own keys;
 - reads files you drop on it (CSV, Excel, PDF, Word, JSON, SQL, Python and other code) and, with Claude, runs real analysis over every row;
 - takes dictated questions through Superwhisper;
-- writes meeting notes and saves every session as Markdown.
+- writes meeting notes and saves every session, titled and searchable;
+- has a dashboard with upcoming meetings from your calendar, session history, a modes manager and every setting.
 
-It follows your Omarchy theme, stays out of screen shares, and never takes focus unless you're typing. See [FEATURES.md](FEATURES.md) for how each feature maps to Cluely's, and [TESTING.md](TESTING.md) for a step-by-step test on Omarchy.
+It follows your Omarchy theme, never takes focus unless you're typing, and has a **detectable / undetectable** switch: undetectable (the default), it's drawn as a black box in screenshots, recordings and screen shares, the way banking apps hide themselves; detectable, it shows like any other window. Flip it with the eye button on the overlay (crossed out means undetectable), on the dashboard's home page, with `omarchly detectable`, or with a shortcut you choose. See [FEATURES.md](FEATURES.md) for how each feature maps to Cluely's, and [TESTING.md](TESTING.md) for a step-by-step test on Omarchy.
 
 > **Recording consent.** Omarchly transcribes other people's voices. Many places require everyone's consent before a conversation is recorded or transcribed. Tell the people you're talking to, and follow your workplace's and school's rules.
 
@@ -22,16 +23,17 @@ cd ~/omarchly
 ```
 
 The installer:
-- installs missing packages (`gtk4 pkgconf base-devel openssl grim slurp libpulse xdg-utils poppler`, and `rust` if there's no `cargo`);
+- installs missing packages (`gtk4 pkgconf base-devel openssl grim slurp libpulse xdg-utils poppler libnotify git`, and `rust` if there's no `cargo`);
 - builds a release binary into `~/.local/bin/omarchly` and adds a desktop entry;
 - copies [omarchy/omarchly.lua](omarchy/omarchly.lua) to `~/.config/hypr/`, loads it from `hyprland.lua` and reloads Hyprland;
+- remembers the checkout's path so the dashboard can check for updates;
 - starts Omarchly hidden and runs `omarchly doctor`.
 
 `./uninstall.sh` removes it again (`--purge` also deletes settings and sessions).
 
 ### Sign in
 
-- **Claude:** run `ant auth login` (the Claude CLI, see the [quickstart](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart)) and Omarchly uses that sign-in. Or paste an API key in Settings (⚙), or set `ANTHROPIC_API_KEY`.
+- **Claude:** run `ant auth login` (the Claude CLI, see the [quickstart](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart)) and Omarchly uses that sign-in. Or paste an API key in the dashboard (Settings > Models & keys), or set `ANTHROPIC_API_KEY`.
 - **Other models:** paste an OpenAI, Gemini or OpenRouter key in Settings (or set `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`). Ollama and LM Studio need no key: start them and their models show up. See [Models and your own keys](#models-and-your-own-keys).
 - **Transcription** (for listening): a [Groq](https://console.groq.com) key is the default: free tier, fast `whisper-large-v3-turbo`. Paste it in Settings or set `GROQ_API_KEY`. OpenAI, any OpenAI-compatible server, or a local [whisper.cpp server](https://github.com/ggml-org/whisper.cpp/tree/master/examples/server) (fully offline) work too.
 
@@ -57,6 +59,24 @@ Keys stay on your machine in `~/.config/omarchly/secrets.toml` (mode 600) and go
 
 You can also name models yourself with `[[models]]` in config.toml (for example a GPU box on your network); they come first in the menu.
 
+## Dashboard
+
+`SUPER + ALT + D`, ⚙ on the overlay, the app launcher, or `omarchly dashboard [page]` opens it. It's a normal window; closing it doesn't quit Omarchly.
+
+- **Home:** Start/Stop session, the Detectable switch, your next meetings with a **Join** button for Meet, Zoom and Teams links, and every saved session grouped by day with its duration. Search covers titles, transcripts, answers and notes.
+- **A session:** an AI-written title and one-line overview, then tabs for Notes (written on demand with the mode's notes template), Transcript, Answers and My notes. Copy the notes or transcript, draft a **follow-up email** (opens your mail app), **ask about the meeting**, rename, open the Markdown, delete.
+- **Manage modes:** each mode has a real-time prompt, a notes template (sections with instructions) and reference files (PDF, Word, Excel, CSV, text, up to 20 MB each) used as context whenever it's active. Start from a template (sales call, recruiting, team meeting, 1:1, lecture, customer support) or from scratch. Built-in modes can be edited and reset.
+- **Settings:**
+  - *General:* updates, detectable, chat outside sessions, colour theme (Omarchy, dark, light), microphone and call-audio devices with a microphone test, and Advanced (use the screen, hide everything or collapse to the bar, open at login, auto-suggest, end idle sessions).
+  - *Calendar:* paste your calendar's private iCal address (Google: Settings > your calendar > Integrate calendar > "Secret address in iCal format"; Outlook, Proton, Fastmail and Apple have one too). No Google sign-in or cloud project is needed. A notification with a **Start Omarchly** button comes a few minutes before each meeting.
+  - *Keybinds:* change any global shortcut (type it or record it); Hyprland reloads with it at once.
+  - *Profile:* your name and a few lines about you, added to every prompt, plus context notes.
+  - *Privacy & data:* how long to keep sessions, delete them all, forget saved keys.
+  - *Language:* the language spoken in meetings and the language for answers and notes.
+  - *Models & keys:* the fast and reasoning models, Claude effort and fast mode, your keys, a custom server and the transcription provider.
+
+Cluely's Profile, Security and Billing pages belong to its hosted account. Omarchly has no account, so those became Profile (what the AI should know about you), Privacy & data, and Models & keys.
+
 ## Files
 
 Drop files anywhere on the overlay, click 📎, or run `omarchly attach report.pdf sales.xlsx`. They show as chips under the model row and stay attached across questions and mode changes until you remove them (✕, `omarchly detach`) or start a new session. Attach as many as you like while a session runs.
@@ -80,6 +100,9 @@ Drop files anywhere on the overlay, click 📎, or run `omarchly attach report.p
 | `SUPER + ALT + R` | ask about a region you select |
 | `SUPER + ALT + .` | meeting notes |
 | `SUPER + ALT + N` | new session (the old one is saved) |
+| `SUPER + ALT + D` | dashboard |
+
+Detectable / undetectable has no default key; give it one in the dashboard (Settings > Keybinds), where you change the others too. They're saved in `~/.config/omarchly/keybinds.conf`.
 
 Inside the overlay: Esc closes or hides it, Ctrl+Enter assists, Ctrl+R starts a new session, Ctrl+Shift+\ toggles listening, Ctrl+arrows move it, Ctrl+Shift+Up/Down scroll the answer. Right-click **Screen** to pick a region. Drop files on the overlay to attach them. The **⋯** menu has follow-up questions, a recap, notes and a new session.
 
@@ -88,7 +111,7 @@ Everything is also a command, so you can bind your own keys or script it:
 ```
 omarchly [toggle|show|hide|assist|ask [text]|screen [--region] [text]|say|followups|recap|notes|
           listen [on|off]|voice [start|stop]|reasoning [on|off]|model <ref>|models|attach <file>...|
-          detach [name]|mode <name>|move <dir>|scroll <dir>|clear|stop|settings|reload|status|quit|
+          detach [name]|mode <name>|move <dir>|scroll <dir>|clear|stop|dashboard [page]|detectable [on|off]|settings|reload|status|quit|
           doctor|config-path]
 ```
 
@@ -107,23 +130,26 @@ Superwhisper isn't used for meeting listening. It's built for dictating into the
 - `[files]`: how much attached text goes with each request, and Claude code execution for data files.
 - `[transcription]`: provider, model, language and a vocabulary hint.
 - `[audio]`: devices (`@DEFAULT_SOURCE@` and `@DEFAULT_MONITOR@`), speech-detection timing and sensitivity.
-- `[assistant]`: mode, auto-assist, whether to include the screen, how much transcript to send, answer language.
+- `[assistant]`: mode, auto-assist, whether to include the screen, how much transcript to send, answer language, chat outside sessions, end idle sessions.
+- `[profile]`: your name and a note about you for every prompt.
+- `[calendar]`: reminder minutes, days ahead, refresh interval (the iCal address itself is a secret, kept in secrets.toml).
 - `[screen]`: monitor or all monitors, size and quality, and what the overlay does during a screenshot.
-- `[privacy]`: hide from screen share, save sessions.
+- `[privacy]`: hide from screen share, save sessions, how many days to keep them.
 - `[voice]`: the dictation start and stop commands.
-- `[ui]`: width, maximum answer height, opacity, font size (0 follows Omarchy's text size). The overlay also follows the theme's `shell.toml` and Hyprland's window rounding, so it looks like the rest of the shell.
-- `[[modes]]`: your own modes, each with its own prompt.
+- `[ui]`: theme, hide everything or collapse to the bar, width, maximum answer height, opacity, font size (0 follows Omarchy's text size). The overlay also follows the theme's `shell.toml` and Hyprland's window rounding, so it looks like the rest of the shell.
+- `[[modes]]`: your own modes, each with its own prompt. Modes made in the dashboard live in `~/.config/omarchly/modes/<name>/` (`mode.toml` plus a `files/` folder).
 - `[[models]]`: your own named models.
 
-Notes in `~/.config/omarchly/context/*.md` (your role, a product sheet, an agenda) are added to every prompt. Sessions are saved in `~/.local/share/omarchly/sessions/`. Keys saved from Settings go in `~/.config/omarchly/secrets.toml` (mode 600).
+Notes in `~/.config/omarchly/context/*.md` (your role, a product sheet, an agenda) are added to every prompt. Sessions are saved in `~/.local/share/omarchly/sessions/` as Markdown plus a JSON copy the dashboard reads. Keys saved from Settings go in `~/.config/omarchly/secrets.toml` (mode 600).
 
 ## How it's built
 
 ```
 crates/omarchly-core   pure Rust, unit-tested anywhere: config, theme→CSS, speech detection,
-                       transcript (echo + phantom filtering), prompts, Claude/OpenAI request
-                       bodies and stream decoding, SSE, Markdown→Pango, session log, CLI, hyprctl
-crates/omarchly        the app: GTK4 overlay (ui.rs), tokio engine (engine.rs), PipeWire capture,
+                       transcript (echo + phantom filtering), prompts and mode templates, Claude/OpenAI
+                       request bodies and stream decoding, SSE, Markdown→Pango, session records,
+                       iCalendar parsing with recurrence, keybinds, CLI, hyprctl
+crates/omarchly        the app: GTK4 overlay (ui.rs), dashboard (dashboard.rs), tokio engine (engine.rs), PipeWire capture,
                        Whisper client, Claude streaming over HTTPS, grim screenshots, Hyprland
                        control, Superwhisper voice, `doctor`
 omarchy/omarchly.lua   Hyprland window rules and keybindings

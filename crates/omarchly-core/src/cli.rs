@@ -38,6 +38,13 @@ pub enum Command {
     /// Stop the answer being written.
     Stop,
     Mode(String),
+    /// Open the dashboard, optionally on a page: home, modes, settings,
+    /// or a settings page (general, calendar, keybinds, profile, privacy,
+    /// language, models).
+    Dashboard(Option<String>),
+    /// On: the overlay shows in screenshots, recordings and screen shares.
+    /// Off: it's drawn as a black box there.
+    Detectable(Switch),
     Settings,
     Reload,
     Status,
@@ -105,7 +112,12 @@ Commands:
   clear                Save this session and start a new one
   stop                 Stop the answer being written
   mode <name>          Switch mode: general, meeting, sales, lecture, coding, ...
-  settings             Open the settings panel
+  dashboard [page]     Open the dashboard: home, modes, or a settings page
+                       (general, calendar, keybinds, profile, privacy,
+                       language, models)
+  settings             Open the dashboard's settings
+  detectable [on|off]  Show the overlay in screenshots, recordings and screen
+                       shares (on), or black it out there (off); toggles
   reload               Reload config.toml and the theme
   status               Print the overlay's state as JSON
   quit                 Save and quit
@@ -199,6 +211,9 @@ pub fn parse(args: &[String]) -> Result<Result<Invocation, Local>, String> {
         "stop" => Command::Stop,
         "mode" => Command::Mode(rest.first().cloned().ok_or("mode needs a name, e.g. `omarchly mode coding`")?),
         "settings" => Command::Settings,
+        "detectable" | "visible" => Command::Detectable(switch(rest.first(), "visible", "hidden")?),
+        "undetectable" | "invisible" => Command::Detectable(Switch::Off),
+        "dashboard" | "home" => Command::Dashboard(rest.first().cloned()),
         "reload" => Command::Reload,
         "status" => Command::Status,
         "quit" => Command::Quit,
@@ -241,6 +256,9 @@ mod tests {
         assert!(p(&["scroll", "left"]).is_err());
         assert_eq!(p(&["smart"]).unwrap().unwrap().command, Command::Reasoning(Switch::Toggle));
         assert_eq!(p(&["reasoning", "on"]).unwrap().unwrap().command, Command::Reasoning(Switch::On));
+        assert_eq!(p(&["detectable"]).unwrap().unwrap().command, Command::Detectable(Switch::Toggle));
+        assert_eq!(p(&["detectable", "off"]).unwrap().unwrap().command, Command::Detectable(Switch::Off));
+        assert_eq!(p(&["undetectable"]).unwrap().unwrap().command, Command::Detectable(Switch::Off));
         assert_eq!(p(&["model", "ollama:llama3.2:3b"]).unwrap().unwrap().command, Command::Model("ollama:llama3.2:3b".into()));
         assert_eq!(p(&["model", "Work", "GPU"]).unwrap().unwrap().command, Command::Model("Work GPU".into()));
         assert!(p(&["model"]).is_err());

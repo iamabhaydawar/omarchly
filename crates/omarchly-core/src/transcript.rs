@@ -5,9 +5,9 @@
 //! a recent "Them" line is dropped as echo. Whisper's well-known phantom
 //! phrases on near-silence are dropped too.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Speaker {
     You,
     Them,
@@ -22,7 +22,7 @@ impl Speaker {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Utterance {
     pub speaker: Speaker,
     pub text: String,

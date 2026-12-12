@@ -18,7 +18,8 @@ end
 -- focus when it appears, and drawn as a black box in screen shares and
 -- recordings (turn that off in Omarchly's settings). Hyprland blurs what
 -- is behind it when [ui] opacity is below 1, like Omarchy's glass windows.
-o.window("^dev\\.omarchly\\.Omarchly$", {
+-- Matched by title too, so the dashboard window isn't treated as the overlay.
+o.window({ class = "^dev\\.omarchly\\.Omarchly$", title = "^Omarchly$" }, {
   float = true,
   pin = true,
   no_initial_focus = true,
@@ -31,15 +32,54 @@ o.window("^dev\\.omarchly\\.Omarchly$", {
   move = { "(monitor_w/2-window_w/2)", "(monitor_h*0.03)" },
 })
 
--- Keys. SUPER + ALT + these are free in Omarchy's defaults.
-o.bind("SUPER + ALT + backslash", "Omarchly: show or hide", run("toggle"))
-o.bind("SUPER + ALT + A", "Omarchly: assist now", run("assist"))
-o.bind("SUPER + ALT + Q", "Omarchly: ask a question", run("ask"))
-o.bind("SUPER + ALT + V", "Omarchly: dictate a question", run("voice toggle"))
-o.bind("SUPER + ALT + M", "Omarchly: start or stop listening", run("listen toggle"))
-o.bind("SUPER + ALT + R", "Omarchly: ask about a screen region", run("screen --region"))
-o.bind("SUPER + ALT + period", "Omarchly: meeting notes", run("notes"))
-o.bind("SUPER + ALT + N", "Omarchly: new session", run("clear"))
+-- The dashboard: a normal floating window in the middle of the screen.
+o.window({ class = "^dev\\.omarchly\\.Omarchly$", title = "^Omarchly Dashboard$" }, {
+  float = true,
+  center = true,
+  size = { 1060, 740 },
+})
 
--- Start hidden at login so the first shortcut is instant.
-o.launch_on_start(omarchly .. " --background")
+-- Keys. SUPER + ALT + these are free in Omarchy's defaults. Change them in
+-- the dashboard (Settings > Keybinds), which writes
+-- ~/.config/omarchly/keybinds.conf; "none" turns one off.
+local keys = {
+  { "toggle", "SUPER + ALT + backslash", "Omarchly: show or hide", "toggle" },
+  { "assist", "SUPER + ALT + A", "Omarchly: assist now", "assist" },
+  { "ask", "SUPER + ALT + Q", "Omarchly: ask a question", "ask" },
+  { "voice", "SUPER + ALT + V", "Omarchly: dictate a question", "voice toggle" },
+  { "listen", "SUPER + ALT + M", "Omarchly: start or stop the session", "listen toggle" },
+  { "region", "SUPER + ALT + R", "Omarchly: ask about a screen region", "screen --region" },
+  { "notes", "SUPER + ALT + period", "Omarchly: meeting notes", "notes" },
+  { "clear", "SUPER + ALT + N", "Omarchly: new session", "clear" },
+  { "dashboard", "SUPER + ALT + D", "Omarchly: dashboard", "dashboard" },
+  -- No default key: pick one in Settings > Keybinds.
+  { "detectable", "none", "Omarchly: detectable / undetectable", "detectable toggle" },
+}
+
+local custom = {}
+local conf = io.open(home .. "/.config/omarchly/keybinds.conf", "r")
+if conf then
+  for line in conf:lines() do
+    local id, combo = line:match("^%s*([%w_]+)%s*=%s*(.-)%s*$")
+    if id and combo ~= "" and not line:match("^%s*#") then
+      custom[id] = combo
+    end
+  end
+  conf:close()
+end
+
+for _, k in ipairs(keys) do
+  local combo = custom[k[1]] or k[2]
+  if combo:lower() ~= "none" then
+    o.bind(combo, k[3], run(k[4]))
+  end
+end
+
+-- Start hidden at login so the first shortcut is instant. The dashboard's
+-- "Open Omarchly when you log in" switch creates or removes this marker.
+local marker = io.open(home .. "/.config/omarchly/no-autostart", "r")
+if marker then
+  marker:close()
+else
+  o.launch_on_start(omarchly .. " --background")
+end

@@ -1,13 +1,14 @@
 //! Omarchly's prompts: the base instructions, per-mode guidance and the
 //! wording of each action.
 
-use crate::config::CustomMode;
+use crate::config::{CustomMode, NoteSection};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mode {
     pub name: String,
     pub label: String,
     pub prompt: String,
+    pub notes: Vec<NoteSection>,
 }
 
 const BASE: &str = "You are Omarchly, a real-time assistant that lives in a small overlay on the user's Linux desktop. \
@@ -26,7 +27,7 @@ The conversation transcript (if any) is machine transcription: \"You\" is the us
 other participants (the computer's audio output). Expect transcription errors and fix them silently when the meaning is clear.";
 
 pub fn builtin_modes() -> Vec<Mode> {
-    let m = |name: &str, label: &str, prompt: &str| Mode { name: name.into(), label: label.into(), prompt: prompt.into() };
+    let m = |name: &str, label: &str, prompt: &str| Mode { name: name.into(), label: label.into(), prompt: prompt.into(), notes: Vec::new() };
     vec![
         m("general", "General", "Help with whatever the user is doing. Prefer the screen when no one is talking."),
         m(
@@ -67,6 +68,7 @@ pub fn all_modes(custom: &[CustomMode]) -> Vec<Mode> {
             name: c.name.trim().to_string(),
             label: if c.label.trim().is_empty() { title_case(c.name.trim()) } else { c.label.trim().to_string() },
             prompt: c.prompt.clone(),
+            notes: c.notes.iter().filter(|n| !n.title.trim().is_empty()).cloned().collect(),
         };
         match modes.iter_mut().find(|m| m.name == mode.name) {
             Some(existing) => *existing = mode,
@@ -79,6 +81,108 @@ pub fn all_modes(custom: &[CustomMode]) -> Vec<Mode> {
 pub fn find_mode(name: &str, custom: &[CustomMode]) -> Mode {
     let modes = all_modes(custom);
     modes.iter().find(|m| m.name == name).cloned().unwrap_or_else(|| modes[0].clone())
+}
+
+/// Starting points for new modes in the dashboard.
+pub fn templates() -> Vec<CustomMode> {
+    let n = |t: &str, i: &str| NoteSection { title: t.into(), instructions: i.into() };
+    let t = |name: &str, label: &str, prompt: &str, notes: Vec<NoteSection>| CustomMode { name: name.into(), label: label.into(), prompt: prompt.into(), notes };
+    vec![
+        t(
+            "sales-call",
+            "Sales call",
+            "I'm selling on this call. Help me understand the prospect's situation and needs, answer product questions \
+             from my notes and reference files, handle objections honestly, and steer toward a concrete next step. \
+             Never promise anything my notes don't support.",
+            vec![
+                n("Prospect background", "Who they are, their role, company and current setup."),
+                n("Needs and pain points", "What they said they need or struggle with, in their words where possible."),
+                n("Objections", "Concerns they raised and how they were answered."),
+                n("Outcome", "Where the deal stands and what was agreed."),
+                n("Action items", "Who does what next, with dates if said."),
+            ],
+        ),
+        t(
+            "recruiting",
+            "Recruiting (interviewer)",
+            "I'm interviewing a candidate. Help me run a fair, structured interview: suggest follow-up questions that \
+             probe the candidate's real experience, note where answers are vague, and keep track of what the role \
+             needs. Judge only job-relevant skills and evidence.",
+            vec![
+                n("Experience and skills", "What the candidate showed, with examples they gave."),
+                n("Quality of answers", "Where answers were strong, vague or unanswered."),
+                n("Interest and motivation", "What they said about the role and company."),
+                n("Logistics", "Notice period, location, compensation expectations if discussed."),
+                n("Next steps", "What I said would happen next."),
+            ],
+        ),
+        t(
+            "team-meeting",
+            "Team meeting",
+            "This is a team meeting. Track decisions, owners and blockers, answer questions directed at me, and remind \
+             me of anything we agreed earlier in the meeting.",
+            vec![
+                n("Updates", "Progress each person shared."),
+                n("Decisions", "What was agreed."),
+                n("Blockers", "Problems that may slow things down, and who can unblock them."),
+                n("Action items", "Owner, task, due date."),
+            ],
+        ),
+        t(
+            "one-on-one",
+            "1:1",
+            "This is a one-on-one. Help me listen well: keep track of concerns, goals and commitments, and suggest \
+             thoughtful follow-up questions.",
+            vec![
+                n("Topics", "What we talked about."),
+                n("Concerns and feedback", "Anything either of us raised."),
+                n("Goals", "Growth or project goals mentioned."),
+                n("Commitments", "What each of us said we'd do."),
+            ],
+        ),
+        t(
+            "lecture-notes",
+            "Lecture",
+            "I'm attending a lecture. Explain concepts plainly with quick examples, define jargon, and connect ideas to \
+             earlier parts of the lecture.",
+            vec![
+                n("Topic", "The main subject of the lecture."),
+                n("Key concepts", "Core ideas and definitions, with examples."),
+                n("Detailed notes", "Thorough bullet notes in lecture order."),
+                n("Follow-up", "Readings, assignments or questions to look into."),
+            ],
+        ),
+        t(
+            "customer-support",
+            "Customer support",
+            "I'm helping a customer. Identify their problem precisely, suggest troubleshooting steps and answers from my \
+             reference files, and keep a calm, clear tone.",
+            vec![
+                n("Problem", "What the customer reported, with details."),
+                n("Steps tried", "Troubleshooting done during the call."),
+                n("Resolution", "How it was solved, or why not."),
+                n("Follow-up", "Anything promised to the customer."),
+            ],
+        ),
+    ]
+}
+
+/// A name usable as a folder name: "Sales call" -> "sales-call".
+pub fn slug(name: &str) -> String {
+    let mut s = String::new();
+    for c in name.trim().chars() {
+        if c.is_alphanumeric() {
+            s.extend(c.to_lowercase());
+        } else if !s.ends_with('-') && !s.is_empty() {
+            s.push('-');
+        }
+    }
+    let s = s.trim_end_matches('-').to_string();
+    if s.is_empty() {
+        "mode".into()
+    } else {
+        s
+    }
 }
 
 fn title_case(s: &str) -> String {
@@ -98,8 +202,24 @@ pub struct ContextDoc {
 
 pub const MAX_CONTEXT_CHARS: usize = 60_000;
 
-pub fn system_prompt(mode: &Mode, context: &[ContextDoc], answer_language: &str) -> String {
+/// "About the user" from the profile settings.
+pub fn about_user(name: &str, about: &str) -> String {
+    let mut s = String::new();
+    if !name.trim().is_empty() {
+        s.push_str(&format!("The user's name is {}. ", name.trim()));
+    }
+    if !about.trim().is_empty() {
+        s.push_str(&format!("About the user: {}", about.trim()));
+    }
+    s.trim().to_string()
+}
+
+pub fn system_prompt(mode: &Mode, context: &[ContextDoc], answer_language: &str, about: &str) -> String {
     let mut s = String::from(BASE);
+    if !about.trim().is_empty() {
+        s.push_str("\n\n");
+        s.push_str(about.trim());
+    }
     s.push_str("\n\nCurrent mode: ");
     s.push_str(&mode.label);
     s.push_str(". ");
@@ -171,7 +291,22 @@ impl Action {
     }
 }
 
-pub fn user_message(action: &Action, transcript: &str, has_screen: bool) -> String {
+/// The notes request: the mode's own sections, or the standard ones.
+pub fn notes_request(sections: &[NoteSection]) -> String {
+    if sections.is_empty() {
+        return "Write meeting notes from the transcript in Markdown with these sections: **Summary** (3-5 \
+             bullets), **Decisions**, **Action items** (owner, task, due date if said), **Open questions**, and a short \
+             **Follow-up message** I could send. Skip a section if there's nothing for it. Don't invent anything."
+            .to_string();
+    }
+    let mut s = String::from("Write meeting notes from the transcript in Markdown, with one bold heading per section below, in this order. Follow each section's instructions. Skip a section if there's nothing for it. Don't invent anything.\n");
+    for n in sections {
+        s.push_str(&format!("\n**{}**: {}", n.title.trim(), n.instructions.trim()));
+    }
+    s
+}
+
+pub fn user_message(action: &Action, transcript: &str, has_screen: bool, notes: &[NoteSection]) -> String {
     let mut s = String::new();
     if !transcript.trim().is_empty() {
         s.push_str("<transcript>\n");
@@ -203,10 +338,7 @@ pub fn user_message(action: &Action, transcript: &str, has_screen: bool) -> Stri
             "What's on my screen? If it contains a question, task or problem, solve it; otherwise summarize what matters."
                 .to_string()
         }
-        Action::Notes => "Write meeting notes from the transcript in Markdown with these sections: **Summary** (3-5 \
-             bullets), **Decisions**, **Action items** (owner, task, due date if said), **Open questions**, and a short \
-             **Follow-up message** I could send. Skip a section if there's nothing for it. Don't invent anything."
-            .to_string(),
+        Action::Notes => notes_request(notes),
         Action::Say => "Give me exactly what to say next, in the first person, ready to read aloud: two to four natural \
              sentences that respond to the last thing said. If a fact or number would help, include it. No preamble."
             .to_string(),
@@ -228,8 +360,8 @@ mod tests {
     #[test]
     fn custom_modes_extend_and_replace() {
         let custom = vec![
-            CustomMode { name: "standup".into(), label: String::new(), prompt: "daily".into() },
-            CustomMode { name: "sales".into(), label: "My sales".into(), prompt: "mine".into() },
+            CustomMode { name: "standup".into(), label: String::new(), prompt: "daily".into(), ..Default::default() },
+            CustomMode { name: "sales".into(), label: "My sales".into(), prompt: "mine".into(), ..Default::default() },
         ];
         let modes = all_modes(&custom);
         assert_eq!(modes.iter().filter(|m| m.name == "sales").count(), 1);
@@ -242,7 +374,8 @@ mod tests {
     fn system_prompt_includes_mode_language_and_context() {
         let mode = find_mode("meeting", &[]);
         let docs = vec![ContextDoc { name: "me.md".into(), text: "I lead the infra team.".into() }];
-        let s = system_prompt(&mode, &docs, "Hindi");
+        let s = system_prompt(&mode, &docs, "Hindi", &about_user("Sam", "I run sales at a startup."));
+        assert!(s.contains("The user's name is Sam. About the user: I run sales at a startup."));
         assert!(s.contains("Current mode: Meeting"));
         assert!(s.contains("Always answer in Hindi."));
         assert!(s.contains("<document name=\"me.md\">"));
@@ -253,16 +386,29 @@ mod tests {
     fn context_is_capped() {
         let mode = find_mode("general", &[]);
         let docs = vec![ContextDoc { name: "big".into(), text: "x".repeat(MAX_CONTEXT_CHARS * 2) }];
-        assert!(system_prompt(&mode, &docs, "").len() < MAX_CONTEXT_CHARS + 4000);
+        assert!(system_prompt(&mode, &docs, "", "").len() < MAX_CONTEXT_CHARS + 4000);
     }
 
     #[test]
     fn user_message_wraps_transcript() {
-        let m = user_message(&Action::Ask("What did she say about pricing?".into()), "[00:01] Them: hi", false);
+        let m = user_message(&Action::Ask("What did she say about pricing?".into()), "[00:01] Them: hi", false, &[]);
         assert!(m.starts_with("<transcript>"));
         assert!(m.ends_with("What did she say about pricing?"));
-        let screen_only = user_message(&Action::Assist, "", true);
+        let screen_only = user_message(&Action::Assist, "", true, &[]);
         assert!(screen_only.contains("attached image"));
         assert!(!screen_only.contains("<transcript>"));
+    }
+
+    #[test]
+    fn notes_follow_the_mode_template() {
+        let sales = templates().into_iter().find(|t| t.name == "sales-call").unwrap();
+        let mode = find_mode("sales-call", &[sales]);
+        assert_eq!(mode.notes.len(), 5);
+        let req = user_message(&Action::Notes, "[00:01] Them: we use Postgres", false, &mode.notes);
+        assert!(req.contains("**Prospect background**: Who they are"));
+        assert!(user_message(&Action::Notes, "x", false, &[]).contains("**Summary**"));
+        assert_eq!(slug("Sales call / EMEA"), "sales-call-emea");
+        assert_eq!(slug("  "), "mode");
+        assert!(templates().iter().all(|t| !t.notes.is_empty() && t.name == slug(&t.name)));
     }
 }

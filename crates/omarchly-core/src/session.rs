@@ -1,8 +1,11 @@
-//! A session's Markdown record: transcript, answers and notes.
+//! Sessions: the live log the engine keeps, and the saved record the
+//! dashboard lists (`<id>.json`, with a readable `<id>.md` next to it).
 
 use crate::transcript::{format_clock, Utterance};
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
 pub struct Exchange {
     pub at_ms: u64,
     pub title: String,
@@ -14,8 +17,10 @@ pub struct Exchange {
 pub struct SessionLog {
     /// Local start time, e.g. "2026-12-12 14:03".
     pub started: String,
-    /// File-name stem, e.g. "2026-12-12_14-03-27".
+    /// File-name stem and id, e.g. "2026-12-12_14-03-27".
     pub file_stem: String,
+    /// Start as Unix seconds.
+    pub started_unix: i64,
     pub mode: String,
     pub exchanges: Vec<Exchange>,
     pub notes: Option<String>,
@@ -23,26 +28,153 @@ pub struct SessionLog {
 
 impl SessionLog {
     pub fn new(started: String, file_stem: String, mode: String) -> Self {
-        SessionLog { started, file_stem, mode, exchanges: Vec::new(), notes: None }
+        SessionLog { started, file_stem, mode, ..Default::default() }
     }
 
     pub fn has_content(&self, transcript: &[Utterance]) -> bool {
         !transcript.is_empty() || !self.exchanges.is_empty() || self.notes.is_some()
     }
 
+    /// The record to save. Title, overview and the user's own notes come from
+    /// the saved file, so saving again never loses them.
+    pub fn record(&self, transcript: &[Utterance]) -> SessionRecord {
+        let last_line = transcript.last().map(|u| u.end_ms).unwrap_or(0);
+        let last_answer = self.exchanges.last().map(|e| e.at_ms).unwrap_or(0);
+        SessionRecord {
+            version: 1,
+            id: self.file_stem.clone(),
+            started: self.started.clone(),
+            started_unix: self.started_unix,
+            duration_ms: last_line.max(last_answer),
+            mode: self.mode.clone(),
+            transcript: transcript.to_vec(),
+            exchanges: self.exchanges.clone(),
+            notes: self.notes.clone(),
+            ..Default::default()
+        }
+    }
+
     pub fn render(&self, transcript: &[Utterance]) -> String {
-        let mut s = format!("# Omarchly session, {}\n\n- Mode: {}\n", self.started, self.mode);
-        if let Some(last) = transcript.last() {
-            s.push_str(&format!("- Length: {}\n", format_clock(last.end_ms)));
+        self.record(transcript).to_markdown()
+    }
+}
+
+/// A saved session.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct SessionRecord {
+    pub version: u32,
+    pub id: String,
+    /// A short title written by the model after the session (or by you).
+    pub title: String,
+    /// One or two sentences on what it was about.
+    pub overview: String,
+    pub started: String,
+    pub started_unix: i64,
+    pub duration_ms: u64,
+    pub mode: String,
+    pub transcript: Vec<Utterance>,
+    pub exchanges: Vec<Exchange>,
+    /// Meeting notes written by the model.
+    pub notes: Option<String>,
+    /// Notes you typed yourself in the dashboard.
+    pub my_notes: String,
+}
+
+impl SessionRecord {
+    pub fn from_json(text: &str) -> Result<SessionRecord, String> {
+        serde_json::from_str(text).map_err(|e| e.to_string())
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string_pretty(self).unwrap_or_default()
+    }
+
+    /// Keeps what only exists in the saved copy: the title and overview, your
+    /// notes, and model notes when this copy has none.
+    pub fn merge_saved(&mut self, saved: &SessionRecord) {
+        if self.title.is_empty() {
+            self.title = saved.title.clone();
+        }
+        if self.overview.is_empty() {
+            self.overview = saved.overview.clone();
+        }
+        if self.my_notes.is_empty() {
+            self.my_notes = saved.my_notes.clone();
+        }
+        if self.notes.is_none() {
+            self.notes = saved.notes.clone();
+        }
+    }
+
+    pub fn display_title(&self) -> String {
+        if !self.title.trim().is_empty() {
+            return self.title.trim().to_string();
+        }
+        self.exchanges
+            .iter()
+            .map(|e| e.request.trim())
+            .find(|r| !r.is_empty() && !r.starts_with('['))
+            .map(|r| {
+                let short: String = r.chars().take(48).collect();
+                if short.len() < r.len() {
+                    format!("{short}…")
+                } else {
+                    short
+                }
+            })
+            .unwrap_or_else(|| "Untitled session".into())
+    }
+
+    /// The transcript as plain lines, for copying and for prompts.
+    pub fn transcript_text(&self) -> String {
+        self.transcript.iter().map(|u| format!("[{}] {}: {}", format_clock(u.start_ms), u.speaker.label(), u.text)).collect::<Vec<_>>().join("\n")
+    }
+
+    /// Whether there's enough to give it a title.
+    pub fn worth_titling(&self) -> bool {
+        let words: usize = self.transcript.iter().map(|u| u.text.split_whitespace().count()).sum();
+        words >= 25 || !self.exchanges.is_empty()
+    }
+
+    /// Lowercase text searched by the dashboard.
+    pub fn matches(&self, query: &str) -> bool {
+        let q = query.trim().to_lowercase();
+        if q.is_empty() {
+            return true;
+        }
+        let hay = [self.display_title(), self.overview.clone(), self.mode.clone(), self.my_notes.clone(), self.notes.clone().unwrap_or_default()];
+        hay.iter().any(|h| h.to_lowercase().contains(&q))
+            || self.transcript.iter().any(|u| u.text.to_lowercase().contains(&q))
+            || self.exchanges.iter().any(|e| e.request.to_lowercase().contains(&q) || e.answer.to_lowercase().contains(&q))
+    }
+
+    pub fn to_markdown(&self) -> String {
+        let heading = if self.title.trim().is_empty() {
+            format!("Omarchly session, {}", self.started)
+        } else {
+            format!("{} ({})", self.title.trim(), self.started)
+        };
+        let mut s = format!("# {heading}\n\n- Mode: {}\n", self.mode);
+        if self.duration_ms > 0 {
+            s.push_str(&format!("- Length: {}\n", format_clock(self.duration_ms)));
+        }
+        if !self.overview.trim().is_empty() {
+            s.push_str(&format!("\n{}\n", self.overview.trim()));
         }
         if let Some(notes) = &self.notes {
             s.push_str("\n## Notes\n\n");
             s.push_str(notes.trim());
             s.push('\n');
         }
-        if !transcript.is_empty() {
+        if !self.my_notes.trim().is_empty() {
+            s.push_str("\n## My notes\n\n");
+            s.push_str(self.my_notes.trim());
+            s.push('\n');
+        }
+        if !self.transcript.is_empty() {
             s.push_str("\n## Transcript\n\n");
-            for u in transcript {
+            for u in &self.transcript {
                 s.push_str(&format!("**[{}] {}:** {}\n\n", format_clock(u.start_ms), u.speaker.label(), u.text));
             }
         }
@@ -56,15 +188,49 @@ impl SessionLog {
     }
 }
 
+/// "4:11:52" or "18:36": the badge on each row.
+pub fn duration_badge(ms: u64) -> String {
+    let s = ms / 1000;
+    let (h, m, sec) = (s / 3600, (s / 60) % 60, s % 60);
+    if h > 0 {
+        format!("{h}:{m:02}:{sec:02}")
+    } else {
+        format!("{m}:{sec:02}")
+    }
+}
+
+/// Parses the model's reply to the title prompt: the first line is the
+/// title, the rest the overview.
+pub fn parse_title_reply(reply: &str) -> (String, String) {
+    let mut lines = reply.lines().map(|l| l.trim()).filter(|l| !l.is_empty());
+    let clean = |s: &str| {
+        s.trim_start_matches('#')
+            .trim()
+            .trim_start_matches("Title:")
+            .trim_start_matches("**Title:**")
+            .trim()
+            .trim_matches(|c| c == '*' || c == '"' || c == '\'')
+            .trim()
+            .to_string()
+    };
+    let title: String = lines.next().map(clean).unwrap_or_default().chars().take(70).collect();
+    let overview = lines.map(|l| l.trim_start_matches("Overview:").trim()).collect::<Vec<_>>().join(" ");
+    (title, overview)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::transcript::Speaker;
 
+    fn line(t: &str, at: u64) -> Utterance {
+        Utterance { speaker: Speaker::Them, text: t.into(), start_ms: at, end_ms: at + 1500 }
+    }
+
     #[test]
     fn renders_all_sections() {
         let mut log = SessionLog::new("2026-12-12 14:03".into(), "2026-12-12_14-03-00".into(), "Meeting".into());
-        let t = vec![Utterance { speaker: Speaker::Them, text: "Hello there".into(), start_ms: 1000, end_ms: 2500 }];
+        let t = vec![line("Hello there", 1000)];
         assert!(log.has_content(&t));
         log.exchanges.push(Exchange { at_ms: 3000, title: "Assist".into(), request: "help".into(), answer: "Say hi.".into() });
         log.notes = Some("- Summary".into());
@@ -74,5 +240,38 @@ mod tests {
         assert!(md.contains("### [00:03] Assist"));
         assert!(md.find("## Notes").unwrap() < md.find("## Transcript").unwrap());
         assert!(!SessionLog::default().has_content(&[]));
+    }
+
+    #[test]
+    fn record_round_trips_and_merges() {
+        let mut log = SessionLog::new("2026-12-12 14:03".into(), "id1".into(), "Sales".into());
+        log.exchanges.push(Exchange { at_ms: 9000, title: "Answer".into(), request: "What is our churn rate this quarter?".into(), answer: "4%".into() });
+        let rec = log.record(&[line("hi", 2000)]);
+        assert_eq!(rec.duration_ms, 9000);
+        assert_eq!(rec.display_title(), "What is our churn rate this quarter?");
+        let back = SessionRecord::from_json(&rec.to_json()).unwrap();
+        assert_eq!(back, rec);
+
+        let saved = SessionRecord { title: "Churn review".into(), my_notes: "call Sam".into(), ..Default::default() };
+        let mut again = log.record(&[line("hi", 2000)]);
+        again.merge_saved(&saved);
+        assert_eq!(again.display_title(), "Churn review");
+        assert!(again.to_markdown().starts_with("# Churn review (2026-12-12 14:03)"));
+        assert!(again.to_markdown().contains("## My notes\n\ncall Sam"));
+        assert!(again.matches("CHURN"));
+        assert!(again.matches("sam"));
+        assert!(!again.matches("pricing"));
+    }
+
+    #[test]
+    fn badges_titles_and_worth() {
+        assert_eq!(duration_badge(15_112_000), "4:11:52");
+        assert_eq!(duration_badge(1_116_000), "18:36");
+        assert_eq!(duration_badge(422_000), "7:02");
+        assert_eq!(parse_title_reply("**Title:** SQL Payroll Query Practice\nWorked through payroll joins.\n"), ("SQL Payroll Query Practice".into(), "Worked through payroll joins.".into()));
+        assert_eq!(parse_title_reply("\"Weekly sync\"").0, "Weekly sync");
+        let short = SessionRecord { transcript: vec![line("hello", 0)], ..Default::default() };
+        assert!(!short.worth_titling());
+        assert_eq!(short.display_title(), "Untitled session");
     }
 }

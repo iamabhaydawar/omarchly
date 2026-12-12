@@ -87,15 +87,19 @@ If nothing starts, run `omarchy-dictation start` in a terminal to check the back
 | Try | Expect |
 |---|---|
 | share your screen in a browser call (or record with OBS) | the overlay is a black rectangle in the shared image |
-| Settings → Hide from screen sharing off → Save | it becomes visible in the share |
-| Settings → Save sessions off | nothing new is written to the sessions folder |
+| click the crossed-out eye on the overlay bar (it turns into an open eye) | a notice says it's detectable; the overlay now shows in the share |
+| press Omarchy's screenshot key (or `grim /tmp/t.png`) with the eye crossed out, then open | crossed out: the overlay is a black box in the image; open: it's in the image |
+| `omarchly detectable off`, `omarchly detectable on`, `omarchly detectable` | hidden, shown, toggled; the overlay button and the dashboard switch follow |
+| Settings > Keybinds → give "Detectable / undetectable" a key, press it | it toggles |
+| Settings > Privacy & data → Save sessions off | nothing new is written to the sessions folder |
+| Keep sessions for → 7 days, restart Omarchly | older sessions are deleted, with a notice |
 
 ## 7. Models and your own keys
 
 | Try | Expect |
 |---|---|
 | open the model menu (second row) | Claude models listed; typing filters the list |
-| ⚙ → paste an OpenAI, Gemini or OpenRouter key → Save | a few seconds later that provider's models appear in the menu |
+| ⚙ → Models & keys → paste an OpenAI, Gemini or OpenRouter key → Save keys | a few seconds later that provider's models appear in the menu |
 | pick one, ask a question | the answer header shows e.g. `OpenAI · <model>` |
 | install Ollama, `ollama pull gemma3:4b`, `omarchly reload` | `Ollama · gemma3:4b` is in the menu; picking it answers locally, offline |
 | pick a model marked *text only*, press Screen | a notice says it answers without the screen |
@@ -126,6 +130,28 @@ Make a test folder with a CSV of a few thousand rows, an .xlsx with two sheets, 
 ## 9. Offline transcription (optional)
 
 - `[transcription] provider = "whisper-cpp"` with `whisper-server -m ggml-large-v3-turbo.bin --port 8080` running: offline transcription.
+
+## 10. Dashboard
+
+| Try | Expect |
+|---|---|
+| `SUPER+ALT+D` (or ⚙ on the overlay) | the dashboard opens centred, floating; the overlay stays where it is and stays pinned |
+| close the dashboard with SUPER+W | it hides; `omarchly status` still answers |
+| Start session on the home page | the overlay appears and starts listening; the button turns into ● Stop session |
+| talk for a minute, Stop session | within a few seconds the session appears under Today with a title and a duration badge |
+| open it → Notes → Write notes | notes stream in, following the mode's template if it has one |
+| Follow-up email → Open in mail app | your mail app opens with the subject and body filled in |
+| Ask about this meeting: "what did they say about pricing?" | an answer from that session's transcript |
+| Rename, then search for the new title on the home page | it's found; searching a word from the transcript finds it too |
+| Manage modes → Templates → Sales call → Add files (a PDF) → Set active | the overlay's mode menu shows it selected; Assist uses the PDF |
+| Settings > General → microphone → Test microphone, speak | the level bar moves; it stops by itself after 30 s |
+| Theme → Light, then Dark, then Omarchy theme | the overlay and dashboard switch colours |
+| Advanced → Hide everything off, then `SUPER+ALT+\` | the overlay shrinks to its bar; pressing it again brings everything back |
+| Advanced → Open at login off, log out and in | Omarchly isn't running until you press a shortcut |
+| Settings > Keybinds → Record next to "Open the dashboard", press SUPER+ALT+H | the field shows `SUPER + ALT + H`; SUPER+ALT+H opens the dashboard right away |
+| Settings > Calendar → paste the Google "Secret address in iCal format" → Save and connect | "Connected. N meeting(s)…", and the home page lists them with Join buttons |
+| create a test event 3 minutes from now with a Meet link, wait | a "Meeting soon" notification with **Start Omarchly**; clicking it opens the overlay and starts listening |
+| Settings > General → Check for updates | "You're up to date" (or the number of new commits) |
 
 ## What to send back if something breaks
 

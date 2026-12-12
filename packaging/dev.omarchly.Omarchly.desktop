@@ -3,16 +3,20 @@ Type=Application
 Name=Omarchly
 GenericName=Meeting copilot
 Comment=AI overlay that listens to meetings, reads your screen and answers in real time
-Exec=omarchly show
+Exec=omarchly dashboard
 Icon=dev.omarchly.Omarchly
 Terminal=false
 Categories=Utility;Office;
 Keywords=ai;meeting;assistant;claude;transcribe;notes;
 StartupNotify=false
-Actions=Listen;Notes;Settings;Quit;
+Actions=Overlay;Listen;Notes;Settings;Quit;
+
+[Desktop Action Overlay]
+Name=Show the overlay
+Exec=omarchly show
 
 [Desktop Action Listen]
-Name=Start or stop listening
+Name=Start or stop a session
 Exec=omarchly listen toggle
 
 [Desktop Action Notes]

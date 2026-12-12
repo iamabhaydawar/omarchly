@@ -1,13 +1,14 @@
 //! The GTK4 overlay: a slim bar, a live transcript strip, the streamed
-//! answer, a question box (typed or dictated with Superwhisper) and an
-//! inline settings panel.
+//! answer and a question box (typed or dictated with Superwhisper). Settings,
+//! saved sessions and modes live in the dashboard window.
 
+use crate::dashboard::Dashboard;
 use crate::engine::{AttachInfo, Detach, EngineCmd, ScreenUse, UiEvent};
 use crate::{hyprland, paths};
 use gtk::glib;
 use gtk::prelude::*;
 use omarchly_core::cli::{Command, Direction, Switch};
-use omarchly_core::config::{Config, OverlayDuringCapture, Secrets, SttProvider};
+use omarchly_core::config::{Config, OverlayDuringCapture, SttProvider};
 use omarchly_core::markdown::{self, Block};
 use omarchly_core::models::Profile;
 use omarchly_core::prompts::{Action, Mode};
@@ -20,12 +21,12 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 const TRANSCRIPT_LINES: usize = 3;
-const STT_PROVIDERS: [&str; 5] = ["groq", "openai", "openai-compatible", "whisper-cpp", "off"];
-const KEY_NAMES: [&str; 6] = ["Anthropic (Claude)", "OpenAI", "Gemini", "OpenRouter", "Groq (transcription)", "Custom server"];
 
 // Nerd Font glyphs (the Font Awesome range), which Omarchy's monospace
 // fallback always carries.
 const ICON_SETTINGS: &str = "\u{f013}";
+const ICON_VISIBLE: &str = "\u{f06e}";
+const ICON_HIDDEN: &str = "\u{f070}";
 const ICON_MORE: &str = "\u{f141}";
 const ICON_ATTACH: &str = "\u{f0c6}";
 const ICON_SCREENSHOT: &str = "\u{f030}";
@@ -52,7 +53,7 @@ struct State {
     busy: Option<String>,
     session_start: Instant,
     prev_focus: Option<String>,
-    before_capture: Option<(bool, bool, bool, bool, bool)>,
+    before_capture: Option<(bool, bool, bool, bool)>,
     theme_sig: Vec<(PathBuf, SystemTime)>,
     /// The overlay's top edge and height when last seen, to put the top
     /// back after a resize. Forgotten when the window is hidden.
@@ -73,6 +74,7 @@ pub struct Ui {
 
     status: gtk::Label,
     listen_btn: gtk::Button,
+    detect_btn: gtk::Button,
     fast_btn: gtk::Button,
     reason_btn: gtk::Button,
     model_dd: gtk::DropDown,
@@ -103,16 +105,13 @@ pub struct Ui {
     voice_waiting: Cell<u64>,
     voice_last_change: Cell<Instant>,
 
-    settings_rev: gtk::Revealer,
-    set_keys: [gtk::PasswordEntry; 6],
-    set_stt: gtk::DropDown,
-    set_custom_url: gtk::Entry,
-    set_language: gtk::Entry,
-    set_auto: gtk::Switch,
-    set_screen: gtk::Switch,
-    set_private: gtk::Switch,
-    set_save: gtk::Switch,
-    set_hint: gtk::Label,
+    models_row: gtk::Box,
+    /// Hidden with "hide everything" off: only the bar shows.
+    collapsed: Cell<bool>,
+    dashboard: RefCell<Option<Rc<Dashboard>>>,
+    /// The last engine events the dashboard needs when it's first opened.
+    credentials: RefCell<String>,
+    meetings: RefCell<Option<UiEvent>>,
 
     suppress_mode: Cell<bool>,
     suppress_model: Cell<bool>,
@@ -208,7 +207,16 @@ fn level_bar(rms: f32) -> char {
     BARS[idx]
 }
 
-fn open_path(path: &std::path::Path) {
+/// Rendered Markdown (headings, lists, code, tables) in a box.
+pub fn markdown_box(text: &str) -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    for block in markdown::to_blocks(text) {
+        b.append(&block_widget(&block));
+    }
+    b
+}
+
+pub fn open_path(path: &std::path::Path) {
     let _ = std::process::Command::new("xdg-open").arg(path).spawn().map(|mut c| {
         std::thread::spawn(move || {
             let _ = c.wait();
@@ -270,6 +278,8 @@ impl Ui {
         mode_dd.set_tooltip_text(Some("Mode"));
         mode_dd.set_focus_on_click(false);
         mode_dd.set_valign(gtk::Align::Center);
+        let detect_btn = button(ICON_VISIBLE, "");
+        detect_btn.add_css_class("icon");
         let settings_btn = button(ICON_SETTINGS, "Settings");
         settings_btn.add_css_class("icon");
         let hide_btn = button("✕", "Hide (SUPER+ALT+\\)");
@@ -281,6 +291,7 @@ impl Ui {
             bar.append(b);
         }
         bar.append(&more_btn);
+        bar.append(&detect_btn);
         bar.append(&settings_btn);
         bar.append(&hide_btn);
         panel.append(&bar);
@@ -396,61 +407,6 @@ impl Ui {
         let ask_rev = gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideDown).transition_duration(120).child(&ask_row).build();
         panel.append(&ask_rev);
 
-        // --- settings ---
-        let settings = gtk::Grid::builder().row_spacing(4).column_spacing(8).build();
-        settings.add_css_class("settings");
-        let mut row = 0;
-        let section = |grid: &gtk::Grid, row: &mut i32, text: &str| {
-            grid.attach(&label(text, &["section"]), 0, *row, 2, 1);
-            *row += 1;
-        };
-        let field = |grid: &gtk::Grid, row: &mut i32, name: &str, w: &gtk::Widget| {
-            grid.attach(&label(name, &[]), 0, *row, 1, 1);
-            w.set_hexpand(true);
-            grid.attach(w, 1, *row, 1, 1);
-            *row += 1;
-        };
-        let key_entry = || gtk::PasswordEntry::builder().show_peek_icon(true).hexpand(true).build();
-        let set_keys = [key_entry(), key_entry(), key_entry(), key_entry(), key_entry(), key_entry()];
-        section(&settings, &mut row, "Your keys (saved in ~/.config/omarchly/secrets.toml, only you can read it)");
-        for (i, name) in KEY_NAMES.iter().enumerate() {
-            field(&settings, &mut row, name, set_keys[i].upcast_ref());
-        }
-        let set_custom_url = gtk::Entry::builder().placeholder_text("http://host:8000/v1 (vLLM, llama.cpp, a proxy)").build();
-        field(&settings, &mut row, "Custom server URL", set_custom_url.upcast_ref());
-        section(&settings, &mut row, "Listening & answers");
-        let set_stt = gtk::DropDown::from_strings(&STT_PROVIDERS);
-        field(&settings, &mut row, "Transcription", set_stt.upcast_ref());
-        let set_language = gtk::Entry::builder().placeholder_text("same as the question").build();
-        field(&settings, &mut row, "Answer language", set_language.upcast_ref());
-        let switch = || {
-            let s = gtk::Switch::new();
-            s.set_halign(gtk::Align::Start);
-            s.set_valign(gtk::Align::Center);
-            s
-        };
-        let (set_auto, set_screen, set_private, set_save) = (switch(), switch(), switch(), switch());
-        field(&settings, &mut row, "Suggest answers by itself", set_auto.upcast_ref());
-        field(&settings, &mut row, "Include the screen", set_screen.upcast_ref());
-        field(&settings, &mut row, "Hide from screen sharing", set_private.upcast_ref());
-        field(&settings, &mut row, "Save sessions", set_save.upcast_ref());
-        let set_hint = label("", &["hint"]);
-        wrap(&set_hint);
-        settings.attach(&set_hint, 0, row, 2, 1);
-        row += 1;
-        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        let save_btn = button("Save", "Save settings");
-        let cfg_btn = button("config.toml", "Open the full config file");
-        let ctx_btn = button("Context", "Folder of notes added to every prompt");
-        let ses_btn = button("Sessions", "Saved transcripts and notes");
-        let close_settings = button("Close", "Close settings");
-        for b in [&save_btn, &cfg_btn, &ctx_btn, &ses_btn, &close_settings] {
-            actions.append(b);
-        }
-        settings.attach(&actions, 0, row, 2, 1);
-        let settings_rev = gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideDown).transition_duration(120).child(&settings).build();
-        panel.append(&settings_rev);
-
         let css = gtk::CssProvider::new();
         if let Some(display) = gtk::gdk::Display::default() {
             gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_USER);
@@ -467,6 +423,7 @@ impl Ui {
             panel: panel.clone(),
             status,
             listen_btn,
+            detect_btn,
             fast_btn,
             reason_btn,
             model_dd,
@@ -493,16 +450,11 @@ impl Ui {
             voice_active: Cell::new(false),
             voice_waiting: Cell::new(0),
             voice_last_change: Cell::new(Instant::now()),
-            settings_rev,
-            set_keys,
-            set_stt,
-            set_custom_url,
-            set_language,
-            set_auto,
-            set_screen,
-            set_private,
-            set_save,
-            set_hint,
+            models_row: models_row.clone(),
+            collapsed: Cell::new(false),
+            dashboard: RefCell::new(None),
+            credentials: RefCell::new(String::new()),
+            meetings: RefCell::new(None),
             suppress_mode: Cell::new(false),
             suppress_model: Cell::new(false),
             state: RefCell::new(State {
@@ -598,7 +550,9 @@ impl Ui {
         });
         ui.window.add_controller(drop);
         let u = ui.clone();
-        settings_btn.connect_clicked(move |_| u.toggle_settings());
+        ui.detect_btn.connect_clicked(move |_| u.set_detectable(Switch::Toggle));
+        let u = ui.clone();
+        settings_btn.connect_clicked(move |_| u.open_dashboard(Some("settings")));
         let u = ui.clone();
         hide_btn.connect_clicked(move |_| u.hide());
         let u = ui.clone();
@@ -631,20 +585,6 @@ impl Ui {
         ui.ask_entry.connect_changed(move |_| u.voice_last_change.set(Instant::now()));
         let u = ui.clone();
         ui.voice_btn.connect_clicked(move |_| u.voice(Switch::Toggle));
-
-        let u = ui.clone();
-        save_btn.connect_clicked(move |_| u.save_settings());
-        cfg_btn.connect_clicked(|_| open_path(&paths::config_file()));
-        ctx_btn.connect_clicked(|_| {
-            let _ = std::fs::create_dir_all(paths::context_dir());
-            open_path(&paths::context_dir());
-        });
-        ses_btn.connect_clicked(|_| {
-            let _ = std::fs::create_dir_all(paths::sessions_dir());
-            open_path(&paths::sessions_dir());
-        });
-        let u = ui.clone();
-        close_settings.connect_clicked(move |_| u.settings_rev.set_reveal_child(false));
 
         // Closing the window (SUPER+W) only hides it; `omarchly quit` quits.
         let u = ui.clone();
@@ -729,18 +669,111 @@ impl Ui {
     }
 
     pub fn show(&self) {
+        if self.collapsed.replace(false) {
+            self.models_row.set_visible(true);
+            let st = self.state.borrow();
+            self.chips_rev.set_reveal_child(!st.attachments.is_empty());
+            self.transcript_rev.set_reveal_child(st.listening || st.line_count > 0);
+        }
         if !self.window.is_visible() {
             self.window.present();
         }
     }
 
+    /// Hides the overlay, or with "hide everything" off, shrinks it to its bar.
     pub fn hide(self: &Rc<Self>) {
         if self.voice_active.get() {
             self.voice(Switch::Off);
         }
-        self.settings_rev.set_reveal_child(false);
         self.ask_rev.set_reveal_child(false);
-        self.window.set_visible(false);
+        let everything = self.state.borrow().config.ui.hide_everything;
+        if everything || !self.window.is_visible() {
+            self.collapsed.set(false);
+            self.models_row.set_visible(true);
+            self.window.set_visible(false);
+        } else {
+            self.collapsed.set(true);
+            for r in [&self.transcript_rev, &self.answer_rev, &self.chips_rev, &self.notice_rev] {
+                r.set_reveal_child(false);
+            }
+            self.models_row.set_visible(false);
+        }
+    }
+
+    /// Opens the dashboard window, creating it the first time.
+    pub fn open_dashboard(self: &Rc<Self>, page: Option<&str>) {
+        let existing = self.dashboard.borrow().clone();
+        let d = match existing {
+            Some(d) => d,
+            None => {
+                let d = Dashboard::new(&self.app, self.cmd.clone());
+                let weak = Rc::downgrade(self);
+                d.set_action_handler(Rc::new(move |name: &str| {
+                    let Some(u) = weak.upgrade() else { return };
+                    match name {
+                        "show-overlay" => u.show(),
+                        "quit" => u.quit(),
+                        _ => {}
+                    }
+                }));
+                {
+                    let st = self.state.borrow();
+                    d.set_config(&st.config, &st.modes);
+                    d.set_mode(&st.mode);
+                    d.set_models(&st.menu, &st.fast_ref, &st.reasoning_ref);
+                    d.set_listening(st.listening);
+                }
+                d.set_credentials(&self.credentials.borrow());
+                if let Some(UiEvent::Meetings { linked, result }) = self.meetings.borrow().as_ref() {
+                    d.set_meetings(*linked, result.clone());
+                }
+                d.apply_palette(&self.palette());
+                *self.dashboard.borrow_mut() = Some(d.clone());
+                d
+            }
+        };
+        d.open(page);
+    }
+
+    /// Detectable: the overlay shows in screenshots, recordings and screen
+    /// shares. Undetectable: Hyprland draws it as a black box there.
+    fn set_detectable(&self, sw: Switch) {
+        let hidden_now = self.state.borrow().config.privacy.hide_from_screen_share;
+        let visible = match sw {
+            Switch::On => true,
+            Switch::Off => false,
+            Switch::Toggle => hidden_now,
+        };
+        // Apply at once; the saved config follows.
+        hyprland::set_hidden_from_capture(!visible);
+        self.state.borrow_mut().config.privacy.hide_from_screen_share = !visible;
+        self.render_detectable();
+        self.send(EngineCmd::SaveConfig(vec![("privacy".into(), "hide_from_screen_share".into(), (!visible).to_string())]));
+        self.notify(
+            if visible {
+                "Detectable: Omarchly now shows in screenshots and screen shares."
+            } else {
+                "Undetectable: Omarchly is blacked out in screenshots and screen shares."
+            },
+            false,
+        );
+    }
+
+    fn render_detectable(&self) {
+        let hidden = self.state.borrow().config.privacy.hide_from_screen_share;
+        if hidden {
+            self.detect_btn.set_label(ICON_HIDDEN);
+            self.detect_btn.set_tooltip_text(Some("Undetectable: blacked out in screenshots and screen shares. Click to make it detectable."));
+            self.detect_btn.remove_css_class("active");
+        } else {
+            self.detect_btn.set_label(ICON_VISIBLE);
+            self.detect_btn.set_tooltip_text(Some("Detectable: shows in screenshots and screen shares. Click to hide it from them."));
+            self.detect_btn.add_css_class("active");
+        }
+    }
+
+    fn dash(&self) -> Option<Rc<Dashboard>> {
+        self.dashboard.borrow().clone()
     }
 
     fn act(&self, action: Action, screen: ScreenUse) {
@@ -771,7 +804,6 @@ impl Ui {
     fn open_ask(&self) {
         let include = self.state.borrow().config.assistant.include_screen;
         self.ask_screen.set_active(include);
-        self.settings_rev.set_reveal_child(false);
         self.ask_rev.set_reveal_child(true);
         self.take_focus();
         self.ask_entry.grab_focus();
@@ -951,75 +983,6 @@ impl Ui {
         }
     }
 
-    fn toggle_settings(&self) {
-        let open = !self.settings_rev.reveals_child();
-        if open {
-            self.fill_settings();
-            self.ask_rev.set_reveal_child(false);
-            self.take_focus();
-        }
-        self.settings_rev.set_reveal_child(open);
-    }
-
-    fn fill_settings(&self) {
-        let cfg = self.state.borrow().config.clone();
-        let secrets = paths::load_secrets();
-        let saved = [
-            &secrets.anthropic_api_key,
-            &secrets.openai_api_key,
-            &secrets.gemini_api_key,
-            &secrets.openrouter_api_key,
-            &secrets.groq_api_key,
-            &secrets.custom_api_key,
-        ];
-        for (entry, key) in self.set_keys.iter().zip(saved) {
-            entry.set_text("");
-            entry.set_placeholder_text(Some(if key.trim().is_empty() { "not set" } else { "saved; leave blank to keep" }));
-        }
-        let stt = serde_json::to_value(cfg.transcription.provider).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
-        self.set_stt.set_selected(STT_PROVIDERS.iter().position(|p| *p == stt).unwrap_or(0) as u32);
-        self.set_custom_url.set_text(&cfg.providers.custom_url);
-        self.set_language.set_text(&cfg.assistant.answer_language);
-        self.set_auto.set_active(cfg.assistant.auto_assist);
-        self.set_screen.set_active(cfg.assistant.include_screen);
-        self.set_private.set_active(cfg.privacy.hide_from_screen_share);
-        self.set_save.set_active(cfg.privacy.save_sessions);
-    }
-
-    fn save_settings(&self) {
-        let typed: Vec<String> = self.set_keys.iter().map(|e| e.text().trim().to_string()).collect();
-        if typed.iter().any(|k| !k.is_empty()) {
-            let mut secrets: Secrets = paths::load_secrets();
-            let slots = [
-                &mut secrets.anthropic_api_key,
-                &mut secrets.openai_api_key,
-                &mut secrets.gemini_api_key,
-                &mut secrets.openrouter_api_key,
-                &mut secrets.groq_api_key,
-                &mut secrets.custom_api_key,
-            ];
-            for (slot, value) in slots.into_iter().zip(typed) {
-                if !value.is_empty() {
-                    *slot = value;
-                }
-            }
-            self.send(EngineCmd::SaveSecrets(secrets));
-        }
-        let stt = STT_PROVIDERS.get(self.set_stt.selected() as usize).copied().unwrap_or("groq");
-        let edits = vec![
-            ("transcription".to_string(), "provider".to_string(), paths::toml_string(stt)),
-            ("assistant".into(), "answer_language".into(), paths::toml_string(self.set_language.text().trim())),
-            ("assistant".into(), "auto_assist".into(), self.set_auto.is_active().to_string()),
-            ("assistant".into(), "include_screen".into(), self.set_screen.is_active().to_string()),
-            ("privacy".into(), "hide_from_screen_share".into(), self.set_private.is_active().to_string()),
-            ("privacy".into(), "save_sessions".into(), self.set_save.is_active().to_string()),
-            ("providers".into(), "custom_url".into(), paths::toml_string(self.set_custom_url.text().trim())),
-        ];
-        self.send(EngineCmd::SaveConfig(edits));
-        self.settings_rev.set_reveal_child(false);
-        self.return_focus();
-    }
-
     fn scroll(&self, dir: Direction) {
         let adj = self.answer_scroll.vadjustment();
         let step = adj.page_size() * 0.8;
@@ -1036,10 +999,7 @@ impl Ui {
         let shift = mods.contains(ModifierType::SHIFT_MASK);
         match key {
             Key::Escape => {
-                if self.settings_rev.reveals_child() {
-                    self.settings_rev.set_reveal_child(false);
-                    self.return_focus();
-                } else if self.ask_rev.reveals_child() {
+                if self.ask_rev.reveals_child() {
                     self.close_ask();
                 } else {
                     self.hide();
@@ -1114,9 +1074,9 @@ impl Ui {
     /// asking Hyprland for the rounding then, rather than on every tick,
     /// keeps the overlay from polling it.
     fn apply_theme(&self, force: bool) {
-        let (follow, ui_cfg) = {
+        let follow = {
             let st = self.state.borrow();
-            (st.config.ui.follow_omarchy_theme, st.config.ui.clone())
+            st.config.ui.follow_omarchy_theme && st.config.ui.theme.trim() != "dark" && st.config.ui.theme.trim() != "light"
         };
         let colors = if follow { paths::theme_colors_file() } else { None };
         let shells = if follow { paths::shell_files() } else { Vec::new() };
@@ -1125,7 +1085,8 @@ impl Ui {
         if !force && sig == self.state.borrow().theme_sig {
             return;
         }
-        let palette = colors.and_then(|p| std::fs::read_to_string(p).ok()).map(|t| theme::parse_colors_toml(&t)).unwrap_or_default();
+        let palette = self.palette();
+        let ui_cfg = self.state.borrow().config.ui.clone();
         let mut shell = theme::Shell::default();
         for text in shells.iter().filter_map(|p| std::fs::read_to_string(p).ok()) {
             shell.apply_shell_toml(&text);
@@ -1139,7 +1100,21 @@ impl Ui {
         let color = |hex: &str| gtk::gdk::RGBA::parse(hex).unwrap_or(gtk::gdk::RGBA::WHITE);
         self.mark_colors.set((color(&palette.accent), color(&palette.bright_foreground)));
         self.mark.queue_draw();
+        if let Some(d) = self.dash() {
+            d.apply_palette(&palette);
+        }
         self.state.borrow_mut().theme_sig = sig;
+    }
+
+    /// The colors for the chosen theme: Omarchy's current theme, dark or light.
+    fn palette(&self) -> theme::Palette {
+        let ui_cfg = self.state.borrow().config.ui.clone();
+        let omarchy = if ui_cfg.follow_omarchy_theme {
+            paths::theme_colors_file().and_then(|p| std::fs::read_to_string(p).ok()).map(|t| theme::parse_colors_toml(&t))
+        } else {
+            None
+        };
+        theme::pick(&ui_cfg.theme, omarchy)
     }
 
     // ----- engine events -----
@@ -1159,11 +1134,20 @@ impl Ui {
                 }
                 self.suppress_mode.set(true);
                 self.mode_dd.set_model(Some(&gtk::StringList::new(&refs)));
+                let current = self.state.borrow().mode.clone();
+                if let Some(i) = self.state.borrow().modes.iter().position(|m| m.name == current) {
+                    self.mode_dd.set_selected(i as u32);
+                }
                 self.suppress_mode.set(false);
+                if let Some(d) = self.dash() {
+                    let st = self.state.borrow();
+                    d.set_config(&st.config, &st.modes);
+                }
                 self.apply_theme(true);
                 if self.window.is_visible() {
                     hyprland::set_hidden_from_capture(hidden);
                 }
+                self.render_detectable();
                 if let Some(w) = warning {
                     self.notify(&w, true);
                 }
@@ -1179,6 +1163,9 @@ impl Ui {
                     self.mode_dd.set_selected(i as u32);
                     self.suppress_mode.set(false);
                 }
+                if let Some(d) = self.dash() {
+                    d.set_mode(&name);
+                }
             }
             UiEvent::Reasoning(on) => {
                 self.state.borrow_mut().reasoning = on;
@@ -1192,6 +1179,10 @@ impl Ui {
                     st.reasoning_ref = reasoning;
                 }
                 self.render_models();
+                if let Some(d) = self.dash() {
+                    let st = self.state.borrow();
+                    d.set_models(&st.menu, &st.fast_ref, &st.reasoning_ref);
+                }
             }
             UiEvent::Attachments(list) => {
                 self.state.borrow_mut().attachments = list;
@@ -1199,7 +1190,34 @@ impl Ui {
             }
             UiEvent::Notice(t) => self.notify(&t, false),
             UiEvent::Error(t) => self.notify(&t, true),
-            UiEvent::Credentials(t) => self.set_hint.set_text(&t),
+            UiEvent::Credentials(t) => {
+                if let Some(d) = self.dash() {
+                    d.set_credentials(&t);
+                }
+                *self.credentials.borrow_mut() = t;
+            }
+            UiEvent::SessionsChanged => {
+                if let Some(d) = self.dash() {
+                    d.refresh_sessions();
+                }
+            }
+            UiEvent::SessionReply { id, kind, text, done, error } => {
+                if let Some(d) = self.dash() {
+                    d.on_reply(&id, &kind, &text, done, error.as_deref());
+                }
+            }
+            UiEvent::MicLevel(level) => {
+                if let Some(d) = self.dash() {
+                    d.mic_level(level);
+                }
+            }
+            UiEvent::Meetings { linked, result } => {
+                if let Some(d) = self.dash() {
+                    d.set_meetings(linked, result.clone());
+                }
+                *self.meetings.borrow_mut() = Some(UiEvent::Meetings { linked, result });
+            }
+            UiEvent::Show => self.show(),
             UiEvent::Listening(on) => {
                 {
                     let mut st = self.state.borrow_mut();
@@ -1217,6 +1235,12 @@ impl Ui {
                 }
                 self.transcript_rev.set_reveal_child(on || self.state.borrow().line_count > 0);
                 self.refresh_status();
+                if let Some(d) = self.dash() {
+                    d.set_listening(on);
+                    if !on {
+                        d.refresh_sessions();
+                    }
+                }
             }
             UiEvent::Levels { you, them } => self.state.borrow_mut().levels = (you, them),
             UiEvent::Line(u) => {
@@ -1300,13 +1324,12 @@ impl Ui {
                     self.transcript_rev.reveals_child(),
                     self.answer_rev.reveals_child(),
                     self.ask_rev.reveals_child(),
-                    self.settings_rev.reveals_child(),
                 );
                 self.state.borrow_mut().before_capture = Some(snapshot);
                 match mode {
                     OverlayDuringCapture::Hide => self.window.set_visible(false),
                     _ => {
-                        for r in [&self.transcript_rev, &self.answer_rev, &self.ask_rev, &self.settings_rev, &self.notice_rev] {
+                        for r in [&self.transcript_rev, &self.answer_rev, &self.ask_rev, &self.notice_rev] {
                             r.set_transition_duration(0);
                             r.set_reveal_child(false);
                             r.set_transition_duration(120);
@@ -1319,17 +1342,21 @@ impl Ui {
             }
             UiEvent::EndCapture => {
                 let snap = self.state.borrow_mut().before_capture.take();
-                if let Some((visible, transcript, answer, ask, settings)) = snap {
+                if let Some((visible, transcript, answer, ask)) = snap {
                     if visible {
                         self.show();
                     }
                     self.transcript_rev.set_reveal_child(transcript);
                     self.answer_rev.set_reveal_child(answer || self.state.borrow().answering);
                     self.ask_rev.set_reveal_child(ask);
-                    self.settings_rev.set_reveal_child(settings);
                 }
             }
-            UiEvent::SessionSaved(p) => self.state.borrow_mut().last_session = Some(p),
+            UiEvent::SessionSaved(p) => {
+                self.state.borrow_mut().last_session = Some(p);
+                if let Some(d) = self.dash() {
+                    d.refresh_sessions();
+                }
+            }
             UiEvent::Cleared => {
                 {
                     let mut st = self.state.borrow_mut();
@@ -1428,7 +1455,7 @@ impl Ui {
                 if background {
                     return None;
                 }
-                if self.window.is_visible() {
+                if self.window.is_visible() && !self.collapsed.get() {
                     self.hide();
                 } else {
                     self.show();
@@ -1487,12 +1514,9 @@ impl Ui {
             Command::Clear => self.send(EngineCmd::Clear),
             Command::Stop => self.send(EngineCmd::StopAnswer),
             Command::Mode(m) => self.send(EngineCmd::SetMode(m)),
-            Command::Settings => {
-                self.show();
-                if !self.settings_rev.reveals_child() {
-                    self.toggle_settings();
-                }
-            }
+            Command::Settings => self.open_dashboard(Some("settings")),
+            Command::Detectable(sw) => self.set_detectable(sw),
+            Command::Dashboard(page) => self.open_dashboard(page.as_deref()),
             Command::Reload => {
                 self.send(EngineCmd::Reload);
                 self.apply_theme(true);

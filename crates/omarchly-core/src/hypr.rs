@@ -73,10 +73,13 @@ fn pair(v: &Value) -> (i32, i32) {
     (v[0].as_i64().unwrap_or(0) as i32, v[1].as_i64().unwrap_or(0) as i32)
 }
 
-/// Finds this process's window in `hyprctl -j clients`.
+/// Finds this process's overlay window in `hyprctl -j clients`: the one
+/// titled like the overlay, or else the process's first window.
 pub fn find_client(clients_json: &str, pid: u32) -> Option<Client> {
     let v: Value = serde_json::from_str(clients_json).ok()?;
-    v.as_array()?.iter().find(|c| c["pid"].as_i64() == Some(pid as i64)).map(|c| Client {
+    let mine: Vec<&Value> = v.as_array()?.iter().filter(|c| c["pid"].as_i64() == Some(pid as i64)).collect();
+    let pick = mine.iter().find(|c| c["title"].as_str() == Some(crate::WINDOW_TITLE)).or(mine.first());
+    pick.map(|c| Client {
         address: c["address"].as_str().unwrap_or("").to_string(),
         pid: c["pid"].as_i64().unwrap_or(0),
         at: pair(&c["at"]),
@@ -191,6 +194,8 @@ mod tests {
         assert_eq!(c.address, "0x2");
         assert_eq!(find_client(clients, 7).unwrap().at, (10, 20));
         assert!(find_client(clients, 8).is_none());
+        let two = r#"[{"address":"0xd","pid":5,"title":"Omarchly Dashboard","at":[0,0],"size":[1,1]},{"address":"0xo","pid":5,"title":"Omarchly","at":[0,0],"size":[1,1]}]"#;
+        assert_eq!(find_client(two, 5).unwrap().address, "0xo");
         assert_eq!(active_address(r#"{"address":"0x5","pid":3}"#).as_deref(), Some("0x5"));
         assert_eq!(active_address("{}"), None);
         let monitors = r#"[{"name":"DP-1","width":3840,"height":2160,"focused":false},{"name":"eDP-1","width":2880,"height":1800,"focused":true}]"#;

@@ -7,6 +7,7 @@
 mod ai;
 mod capture;
 mod creds;
+mod dashboard;
 mod doctor;
 mod engine;
 mod files;

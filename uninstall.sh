@@ -9,7 +9,8 @@ HYPR_DIR="$HOME/.config/hypr"
 rm -f "$HOME/.local/bin/omarchly" \
   "$HOME/.local/share/applications/$APP_ID.desktop" \
   "$HOME/.local/share/icons/hicolor/scalable/apps/$APP_ID.svg" \
-  "$HYPR_DIR/omarchly.lua"
+  "$HYPR_DIR/omarchly.lua" \
+  "$HOME/.local/share/omarchly/source"
 
 if [[ -f "$HYPR_DIR/hyprland.lua" ]]; then
   sed -i '/^-- Omarchly overlay: window rules and keybindings$/d; /hypr\.omarchly/d' "$HYPR_DIR/hyprland.lua"

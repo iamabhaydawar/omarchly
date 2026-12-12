@@ -79,6 +79,8 @@ pub fn run() -> ExitCode {
     }
     r.tool("xdg-open", "opening files from Settings", "xdg-utils", false);
     r.tool("pdftotext", "PDF text for non-Claude models", "poppler", false);
+    r.tool("notify-send", "meeting reminders", "libnotify", false);
+    r.tool("pactl", "choosing and testing the microphone", "libpulse", false);
 
     let (cfg, warning) = paths::load_config();
     println!("\nConfig");
@@ -88,6 +90,16 @@ pub fn run() -> ExitCode {
     }
     let docs = paths::load_context_docs();
     r.ok("context notes", &format!("{} file(s) in {}", docs.len(), paths::context_dir().display()));
+    r.ok("dashboard modes", &format!("{} in {}", paths::load_modes().len(), paths::modes_dir().display()));
+    r.ok("saved sessions", &format!("{} in {}", paths::list_sessions().len(), paths::sessions_dir().display()));
+    if paths::load_secrets().calendar_ics_url.trim().is_empty() {
+        r.ok("calendar", "not linked (optional: dashboard > Calendar)");
+    } else {
+        r.ok("calendar", "linked");
+    }
+    if paths::no_autostart_file().exists() {
+        r.ok("start at login", "off");
+    }
 
     println!("\nVoice (Superwhisper through Omarchy dictation)");
     let start = cfg.voice.start_command.split_whitespace().next().unwrap_or("");

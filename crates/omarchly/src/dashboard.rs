@@ -1,0 +1,2172 @@
+//! The dashboard: a normal window next to the overlay, with upcoming
+//! meetings, saved sessions, the modes manager and every setting.
+
+use crate::engine::{EngineCmd, SessionAsk};
+use crate::ui::{markdown_box, open_path};
+use crate::{hyprland, paths};
+use gtk::glib;
+use gtk::prelude::*;
+use omarchly_core::calendar::{self, Meeting};
+use omarchly_core::cli::Switch;
+use omarchly_core::config::{Config, CustomMode, NoteSection, Secrets};
+use omarchly_core::keybinds::{self, Mods};
+use omarchly_core::models::Profile;
+use omarchly_core::prompts::{self, Mode};
+use omarchly_core::session::{duration_badge, SessionRecord};
+use omarchly_core::theme::{self, Palette};
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+const THEMES: [(&str, &str); 3] = [("omarchy", "Omarchy theme"), ("dark", "Dark"), ("light", "Light")];
+const KEEP: [(u32, &str); 5] = [(0, "Forever"), (7, "7 days"), (30, "30 days"), (90, "90 days"), (365, "1 year")];
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+const STT: [(&str, &str); 5] = [
+    ("groq", "Groq (fast, free tier)"),
+    ("openai", "OpenAI"),
+    ("openai-compatible", "OpenAI-style server"),
+    ("whisper-cpp", "whisper.cpp (local, offline)"),
+    ("off", "Off"),
+];
+const KEY_NAMES: [&str; 6] = ["Anthropic (Claude)", "OpenAI", "Gemini", "OpenRouter", "Groq (transcription)", "Custom server"];
+const LANGS: [(&str, &str); 36] = [
+    ("", "Detect automatically"),
+    ("en", "English"),
+    ("hi", "Hindi"),
+    ("es", "Spanish"),
+    ("fr", "French"),
+    ("de", "German"),
+    ("it", "Italian"),
+    ("pt", "Portuguese"),
+    ("nl", "Dutch"),
+    ("pl", "Polish"),
+    ("da", "Danish"),
+    ("fi", "Finnish"),
+    ("no", "Norwegian"),
+    ("sv", "Swedish"),
+    ("ru", "Russian"),
+    ("uk", "Ukrainian"),
+    ("tr", "Turkish"),
+    ("ar", "Arabic"),
+    ("ur", "Urdu"),
+    ("bn", "Bengali"),
+    ("ta", "Tamil"),
+    ("te", "Telugu"),
+    ("mr", "Marathi"),
+    ("gu", "Gujarati"),
+    ("pa", "Punjabi"),
+    ("zh", "Chinese"),
+    ("ja", "Japanese"),
+    ("ko", "Korean"),
+    ("id", "Indonesian"),
+    ("vi", "Vietnamese"),
+    ("th", "Thai"),
+    ("he", "Hebrew"),
+    ("el", "Greek"),
+    ("cs", "Czech"),
+    ("ro", "Romanian"),
+    ("hu", "Hungarian"),
+];
+/// Settings pages: (id, sidebar label).
+const PAGES: [(&str, &str); 7] = [
+    ("general", "General"),
+    ("calendar", "Calendar"),
+    ("keybinds", "Keybinds"),
+    ("profile", "Profile"),
+    ("privacy", "Privacy & data"),
+    ("language", "Language"),
+    ("models", "Models & keys"),
+];
+
+/// A notes-template row: (row, title, instructions).
+type SectionRow = (gtk::Box, gtk::Entry, gtk::Entry);
+/// An audio device: (PipeWire name, description).
+type Device = (String, String);
+type ActionFn = Rc<dyn Fn(&str)>;
+
+struct DashState {
+    config: Config,
+    modes: Vec<Mode>,
+    mode: String,
+    listening: bool,
+    menu: Vec<Profile>,
+    fast_ref: String,
+    reasoning_ref: String,
+    meetings: Vec<Meeting>,
+    linked: bool,
+    meetings_error: Option<String>,
+    sessions: Vec<SessionRecord>,
+    current: Option<SessionRecord>,
+    /// The mode being edited (its name), None for a new one.
+    editing: Option<String>,
+    mic_devices: Vec<(String, String)>,
+    sys_devices: Vec<(String, String)>,
+    reply_text: String,
+}
+
+pub struct Dashboard {
+    pub window: gtk::ApplicationWindow,
+    cmd: async_channel::Sender<EngineCmd>,
+    css: gtk::CssProvider,
+    nav: RefCell<Vec<(String, gtk::Button)>>,
+    stack: gtk::Stack,
+    settings_stack: gtk::Stack,
+    toast: gtk::Label,
+    toast_rev: gtk::Revealer,
+    toast_gen: Rc<Cell<u64>>,
+
+    // home
+    start_btn: gtk::Button,
+    home_visible: gtk::Switch,
+    meetings_box: gtk::Box,
+    search: gtk::SearchEntry,
+    sessions_box: gtk::Box,
+
+    // session view
+    sv_title: gtk::Label,
+    sv_title_entry: gtk::Entry,
+    sv_meta: gtk::Label,
+    sv_overview: gtk::Label,
+    sv_tabs: gtk::Stack,
+    sv_notes: gtk::Box,
+    sv_transcript: gtk::Label,
+    sv_assistant: gtk::Box,
+    sv_my_notes: gtk::TextView,
+    sv_ask: gtk::Entry,
+    sv_reply: gtk::Box,
+
+    // modes
+    modes_list: gtk::Box,
+    me_name: gtk::Entry,
+    me_active: gtk::Button,
+    me_prompt: gtk::TextView,
+    me_sections: gtk::Box,
+    me_section_rows: RefCell<Vec<SectionRow>>,
+    me_files: gtk::Box,
+    me_delete: gtk::Button,
+
+    // general
+    g_update: gtk::Label,
+    g_update_btn: gtk::Button,
+    g_visible: gtk::Switch,
+    g_chat: gtk::Switch,
+    g_theme: gtk::DropDown,
+    g_mic: gtk::DropDown,
+    g_system: gtk::DropDown,
+    g_level: gtk::LevelBar,
+    g_test: gtk::Button,
+    g_screen: gtk::Switch,
+    g_hide_all: gtk::Switch,
+    g_login: gtk::Switch,
+    g_auto: gtk::Switch,
+    g_idle: gtk::SpinButton,
+
+    // calendar
+    c_url: gtk::PasswordEntry,
+    c_status: gtk::Label,
+    c_remind: gtk::SpinButton,
+    c_days: gtk::SpinButton,
+    c_list: gtk::Box,
+
+    // keybinds
+    k_rows: RefCell<Vec<(String, gtk::Entry, gtk::Button)>>,
+    k_status: gtk::Label,
+    capturing: RefCell<Option<String>>,
+
+    // profile
+    p_name: gtk::Entry,
+    p_about: gtk::TextView,
+    p_files: gtk::Box,
+
+    // privacy
+    x_visible: gtk::Switch,
+    x_save: gtk::Switch,
+    x_keep: gtk::DropDown,
+
+    // language
+    l_stt: gtk::DropDown,
+    l_out: gtk::DropDown,
+
+    // models
+    m_fast: gtk::DropDown,
+    m_reason: gtk::DropDown,
+    m_effort: gtk::DropDown,
+    m_reason_effort: gtk::DropDown,
+    m_notes_effort: gtk::DropDown,
+    m_fast_mode: gtk::Switch,
+    m_creds: gtk::Label,
+    m_keys: [gtk::PasswordEntry; 6],
+    m_custom_url: gtk::Entry,
+    m_stt: gtk::DropDown,
+
+    suppress: Cell<bool>,
+    /// "show-overlay" and "quit", handled by the overlay.
+    action: RefCell<Option<ActionFn>>,
+    state: RefCell<DashState>,
+}
+
+// ----- small widget helpers -----
+
+fn label(text: &str, classes: &[&str]) -> gtk::Label {
+    let l = gtk::Label::new(Some(text));
+    l.set_xalign(0.0);
+    for c in classes {
+        l.add_css_class(c);
+    }
+    l
+}
+
+fn wrapped(text: &str, classes: &[&str]) -> gtk::Label {
+    let l = label(text, classes);
+    l.set_wrap(true);
+    l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    l
+}
+
+fn dd(items: &[&str]) -> gtk::DropDown {
+    let d = gtk::DropDown::from_strings(items);
+    d.set_valign(gtk::Align::Center);
+    d
+}
+
+fn switch() -> gtk::Switch {
+    let s = gtk::Switch::new();
+    s.set_valign(gtk::Align::Center);
+    s
+}
+
+fn spin(min: f64, max: f64) -> gtk::SpinButton {
+    let s = gtk::SpinButton::with_range(min, max, 1.0);
+    s.set_valign(gtk::Align::Center);
+    s
+}
+
+fn text_of(tv: &gtk::TextView) -> String {
+    let b = tv.buffer();
+    b.text(&b.start_iter(), &b.end_iter(), false).to_string()
+}
+
+fn editor(min_height: i32) -> gtk::TextView {
+    let tv = gtk::TextView::builder().wrap_mode(gtk::WrapMode::WordChar).top_margin(6).bottom_margin(6).left_margin(6).right_margin(6).build();
+    tv.set_size_request(-1, min_height);
+    tv.add_css_class("editor");
+    tv
+}
+
+fn clear(b: &gtk::Box) {
+    while let Some(c) = b.first_child() {
+        b.remove(&c);
+    }
+}
+
+fn setting_row(icon: &str, title: &str, subtitle: &str, control: &impl IsA<gtk::Widget>) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    row.add_css_class("setting");
+    let i = gtk::Label::new(Some(icon));
+    i.add_css_class("setting-icon");
+    i.set_valign(gtk::Align::Center);
+    let text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    text.set_hexpand(true);
+    text.set_valign(gtk::Align::Center);
+    text.append(&label(title, &["setting-title"]));
+    if !subtitle.is_empty() {
+        text.append(&wrapped(subtitle, &["muted", "small"]));
+    }
+    row.append(&i);
+    row.append(&text);
+    control.as_ref().set_valign(gtk::Align::Center);
+    row.append(control.as_ref());
+    row
+}
+
+fn page(title: &str, subtitle: &str) -> (gtk::ScrolledWindow, gtk::Box) {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    content.add_css_class("page");
+    content.append(&label(title, &["page-title"]));
+    if !subtitle.is_empty() {
+        content.append(&wrapped(subtitle, &["muted"]));
+    }
+    let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).hexpand(true).child(&content).build();
+    (scroll, content)
+}
+
+fn open_uri(uri: &str) {
+    let _ = std::process::Command::new("xdg-open").arg(uri).spawn().map(|mut c| {
+        std::thread::spawn(move || {
+            let _ = c.wait();
+        })
+    });
+}
+
+/// Input and monitor devices from `pactl -f json list sources`:
+/// (name, description).
+fn audio_devices() -> (Vec<Device>, Vec<Device>) {
+    let mut mics = vec![("@DEFAULT_SOURCE@".to_string(), "Default microphone".to_string())];
+    let mut monitors = vec![("@DEFAULT_MONITOR@".to_string(), "Default output (everything you hear)".to_string())];
+    let out = std::process::Command::new("pactl").args(["-f", "json", "list", "sources"]).output();
+    if let Ok(o) = out {
+        if let Ok(serde_json::Value::Array(list)) = serde_json::from_slice::<serde_json::Value>(&o.stdout) {
+            for s in list {
+                let name = s["name"].as_str().unwrap_or("").to_string();
+                if name.is_empty() {
+                    continue;
+                }
+                let desc = s["description"].as_str().unwrap_or(&name).to_string();
+                if name.ends_with(".monitor") {
+                    monitors.push((name, desc));
+                } else {
+                    mics.push((name, desc));
+                }
+            }
+        }
+    }
+    (mics, monitors)
+}
+
+fn day_label(unix: i64) -> String {
+    let Ok(dt) = glib::DateTime::from_unix_local(unix) else { return "Earlier".into() };
+    let Ok(now) = glib::DateTime::now_local() else { return String::new() };
+    let days_ago = {
+        let a = (now.year(), now.day_of_year());
+        let b = (dt.year(), dt.day_of_year());
+        if a.0 == b.0 {
+            a.1 - b.1
+        } else {
+            99
+        }
+    };
+    match days_ago {
+        0 => "Today".into(),
+        1 => "Yesterday".into(),
+        _ => dt.format("%a, %b %-d").map(|s| s.to_string()).unwrap_or_default(),
+    }
+}
+
+fn clock(unix: i64) -> String {
+    glib::DateTime::from_unix_local(unix).ok().and_then(|d| d.format("%H:%M").ok()).map(|s| s.to_string()).unwrap_or_default()
+}
+
+impl Dashboard {
+    pub fn new(app: &gtk::Application, cmd: async_channel::Sender<EngineCmd>) -> Rc<Dashboard> {
+        let window = gtk::ApplicationWindow::builder()
+            .application(app)
+            .title(omarchly_core::DASHBOARD_TITLE)
+            .default_width(1060)
+            .default_height(740)
+            .css_classes(["omarchly-dashboard"])
+            .build();
+        window.set_hide_on_close(true);
+        let css = gtk::CssProvider::new();
+        if let Some(display) = gtk::gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_USER + 1);
+        }
+        let entry = |ph: &str| gtk::Entry::builder().placeholder_text(ph).hexpand(true).build();
+        let key = || gtk::PasswordEntry::builder().show_peek_icon(true).hexpand(true).build();
+        let lang_names: Vec<&str> = LANGS.iter().map(|(_, n)| *n).collect();
+        let mut out_names = vec!["Match the conversation"];
+        out_names.extend(LANGS.iter().skip(1).map(|(_, n)| *n));
+
+        let d = Rc::new(Dashboard {
+            window,
+            cmd,
+            css,
+            nav: RefCell::new(Vec::new()),
+            stack: gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).transition_duration(120).hexpand(true).build(),
+            settings_stack: gtk::Stack::builder().hexpand(true).vexpand(true).build(),
+            toast: label("", &["card"]),
+            toast_rev: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).halign(gtk::Align::Center).valign(gtk::Align::End).margin_bottom(16).build(),
+            toast_gen: Rc::new(Cell::new(0)),
+            start_btn: gtk::Button::with_label("Start session"),
+            home_visible: switch(),
+            meetings_box: gtk::Box::new(gtk::Orientation::Vertical, 6),
+            search: gtk::SearchEntry::builder().placeholder_text("Search sessions, transcripts and notes").hexpand(true).build(),
+            sessions_box: gtk::Box::new(gtk::Orientation::Vertical, 2),
+            sv_title: label("", &["page-title"]),
+            sv_title_entry: entry("Session title"),
+            sv_meta: label("", &["muted"]),
+            sv_overview: wrapped("", &[]),
+            sv_tabs: gtk::Stack::builder().vexpand(true).build(),
+            sv_notes: gtk::Box::new(gtk::Orientation::Vertical, 6),
+            sv_transcript: wrapped("", &[]),
+            sv_assistant: gtk::Box::new(gtk::Orientation::Vertical, 10),
+            sv_my_notes: editor(220),
+            sv_ask: entry("Ask about this meeting…"),
+            sv_reply: gtk::Box::new(gtk::Orientation::Vertical, 6),
+            modes_list: gtk::Box::new(gtk::Orientation::Vertical, 2),
+            me_name: entry("Mode name"),
+            me_active: gtk::Button::with_label("Set active"),
+            me_prompt: editor(150),
+            me_sections: gtk::Box::new(gtk::Orientation::Vertical, 6),
+            me_section_rows: RefCell::new(Vec::new()),
+            me_files: gtk::Box::new(gtk::Orientation::Vertical, 4),
+            me_delete: gtk::Button::with_label("Delete mode"),
+            g_update: wrapped("", &["muted", "small"]),
+            g_update_btn: gtk::Button::with_label("Check for updates"),
+            g_visible: switch(),
+            g_chat: switch(),
+            g_theme: dd(&THEMES.map(|t| t.1)),
+            g_mic: dd(&["Default microphone"]),
+            g_system: dd(&["Default output"]),
+            g_level: gtk::LevelBar::for_interval(0.0, 1.0),
+            g_test: gtk::Button::with_label("Test microphone"),
+            g_screen: switch(),
+            g_hide_all: switch(),
+            g_login: switch(),
+            g_auto: switch(),
+            g_idle: spin(0.0, 240.0),
+            c_url: key(),
+            c_status: wrapped("", &["muted"]),
+            c_remind: spin(0.0, 60.0),
+            c_days: spin(1.0, 60.0),
+            c_list: gtk::Box::new(gtk::Orientation::Vertical, 6),
+            k_rows: RefCell::new(Vec::new()),
+            k_status: wrapped("", &["muted", "small"]),
+            capturing: RefCell::new(None),
+            p_name: entry("Your name"),
+            p_about: editor(140),
+            p_files: gtk::Box::new(gtk::Orientation::Vertical, 4),
+            x_visible: switch(),
+            x_save: switch(),
+            x_keep: dd(&KEEP.map(|k| k.1)),
+            l_stt: dd(&lang_names),
+            l_out: dd(&out_names),
+            m_fast: dd(&[]),
+            m_reason: dd(&[]),
+            m_effort: dd(&EFFORTS),
+            m_reason_effort: dd(&EFFORTS),
+            m_notes_effort: dd(&EFFORTS),
+            m_fast_mode: switch(),
+            m_creds: wrapped("", &["muted", "small", "mono"]),
+            m_keys: [key(), key(), key(), key(), key(), key()],
+            m_custom_url: entry("http://host:8000/v1 (vLLM, llama.cpp, a company proxy)"),
+            m_stt: dd(&STT.map(|s| s.1)),
+            suppress: Cell::new(false),
+            action: RefCell::new(None),
+            state: RefCell::new(DashState {
+                config: Config::default(),
+                modes: Vec::new(),
+                mode: String::new(),
+                listening: false,
+                menu: Vec::new(),
+                fast_ref: String::new(),
+                reasoning_ref: String::new(),
+                meetings: Vec::new(),
+                linked: false,
+                meetings_error: None,
+                sessions: Vec::new(),
+                current: None,
+                editing: None,
+                mic_devices: Vec::new(),
+                sys_devices: Vec::new(),
+                reply_text: String::new(),
+            }),
+        });
+        d.build();
+        d
+    }
+
+    pub fn set_action_handler(&self, f: ActionFn) {
+        *self.action.borrow_mut() = Some(f);
+    }
+
+    fn act(&self, name: &str) {
+        let f = self.action.borrow().clone();
+        if let Some(f) = f {
+            f(name);
+        }
+    }
+
+    fn send(&self, cmd: EngineCmd) {
+        let _ = self.cmd.try_send(cmd);
+    }
+
+    /// Saves config keys unless the widgets are being filled in.
+    fn save(&self, edits: Vec<(&str, &str, String)>) {
+        if self.suppress.get() {
+            return;
+        }
+        self.send(EngineCmd::SaveConfig(edits.into_iter().map(|(s, k, v)| (s.to_string(), k.to_string(), v)).collect()));
+    }
+
+    fn toast(&self, text: &str) {
+        self.toast.set_text(text);
+        self.toast_rev.set_reveal_child(true);
+        let gen = self.toast_gen.get().wrapping_add(1);
+        self.toast_gen.set(gen);
+        let rev = self.toast_rev.clone();
+        let current = self.toast_gen.clone();
+        glib::timeout_add_local_once(std::time::Duration::from_secs(3), move || {
+            if current.get() == gen {
+                rev.set_reveal_child(false);
+            }
+        });
+    }
+
+    fn confirm(self: &Rc<Self>, message: &str, detail: &str, action: &str, then: impl Fn() + 'static) {
+        let dialog = gtk::AlertDialog::builder().message(message).detail(detail).buttons(["Cancel", action]).cancel_button(0).default_button(0).modal(true).build();
+        dialog.choose(Some(&self.window), None::<&gio::Cancellable>, move |res| {
+            if res == Ok(1) {
+                then();
+            }
+        });
+    }
+
+    /// Opens the dashboard: home, modes, settings, or a settings page.
+    pub fn open(self: &Rc<Self>, page: Option<&str>) {
+        let page = page.unwrap_or("home");
+        match page {
+            "home" | "sessions" => self.go("home"),
+            "modes" => self.go("modes"),
+            "settings" => self.go("general"),
+            p if PAGES.iter().any(|(id, _)| *id == p) => self.go(p),
+            _ => self.go("home"),
+        }
+        self.window.present();
+    }
+
+    fn go(self: &Rc<Self>, id: &str) {
+        let settings_page = PAGES.iter().any(|(p, _)| *p == id);
+        if settings_page {
+            self.settings_stack.set_visible_child_name(id);
+            self.stack.set_visible_child_name("settings");
+            self.fill_page(id);
+        } else {
+            self.stack.set_visible_child_name(id);
+        }
+        if id == "home" {
+            self.refresh_sessions();
+        }
+        if id == "modes" {
+            self.render_modes_list();
+            let editing = self.state.borrow().editing.clone();
+            let current = self.state.borrow().mode.clone();
+            self.edit_mode(Some(editing.unwrap_or(current)));
+        }
+        for (name, b) in self.nav.borrow().iter() {
+            if name == id || (id == "session" && name == "home") {
+                b.add_css_class("selected");
+            } else {
+                b.remove_css_class("selected");
+            }
+        }
+    }
+
+    // ----- layout -----
+
+    fn build(self: &Rc<Self>) {
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let sidebar = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        sidebar.add_css_class("sidebar");
+        sidebar.set_size_request(210, -1);
+        let mut nav = Vec::new();
+        let add_nav = |sidebar: &gtk::Box, nav: &mut Vec<(String, gtk::Button)>, id: &str, text: &str| {
+            let b = gtk::Button::new();
+            let l = label(text, &[]);
+            b.set_child(Some(&l));
+            sidebar.append(&b);
+            nav.push((id.to_string(), b));
+        };
+        add_nav(&sidebar, &mut nav, "home", "🏠  Home");
+        add_nav(&sidebar, &mut nav, "modes", "🗂  Manage modes");
+        sidebar.append(&label("SETTINGS", &["side-title"]));
+        let icons = ["⚙", "📅", "⌨", "👤", "🔒", "🌐", "🔑"];
+        for ((id, text), icon) in PAGES.iter().zip(icons) {
+            add_nav(&sidebar, &mut nav, id, &format!("{icon}  {text}"));
+        }
+        let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        spacer.set_vexpand(true);
+        sidebar.append(&spacer);
+        sidebar.append(&label("SUPPORT", &["side-title"]));
+        let help = gtk::Button::new();
+        help.set_child(Some(&label("❓  Help and docs", &[])));
+        let overlay_btn = gtk::Button::new();
+        overlay_btn.set_child(Some(&label("🪟  Show the overlay", &[])));
+        let quit = gtk::Button::new();
+        quit.set_child(Some(&label("⏻  Quit Omarchly", &[])));
+        sidebar.append(&help);
+        sidebar.append(&overlay_btn);
+        sidebar.append(&quit);
+        for (id, b) in &nav {
+            let (d, id) = (self.clone(), id.clone());
+            b.connect_clicked(move |_| d.go(&id));
+        }
+        *self.nav.borrow_mut() = nav;
+        let d = self.clone();
+        help.connect_clicked(move |_| match paths::source_dir() {
+            Some(dir) => open_path(&dir.join("README.md")),
+            None => d.toast("The README is in the folder you installed Omarchly from."),
+        });
+        let d = self.clone();
+        overlay_btn.connect_clicked(move |_| d.act("show-overlay"));
+        let d = self.clone();
+        quit.connect_clicked(move |_| d.act("quit"));
+
+        self.stack.add_named(&self.build_home(), Some("home"));
+        self.stack.add_named(&self.build_session(), Some("session"));
+        self.stack.add_named(&self.build_modes(), Some("modes"));
+        self.settings_stack.add_named(&self.build_general(), Some("general"));
+        self.settings_stack.add_named(&self.build_calendar(), Some("calendar"));
+        self.settings_stack.add_named(&self.build_keybinds(), Some("keybinds"));
+        self.settings_stack.add_named(&self.build_profile(), Some("profile"));
+        self.settings_stack.add_named(&self.build_privacy(), Some("privacy"));
+        self.settings_stack.add_named(&self.build_language(), Some("language"));
+        self.settings_stack.add_named(&self.build_models(), Some("models"));
+        self.stack.add_named(&self.settings_stack, Some("settings"));
+
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&self.stack));
+        self.toast_rev.set_child(Some(&self.toast));
+        overlay.add_overlay(&self.toast_rev);
+        root.append(&sidebar);
+        root.append(&overlay);
+        self.window.set_child(Some(&root));
+
+        // Recording a shortcut takes the next key press.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let d = self.clone();
+        keys.connect_key_pressed(move |_, key, _, mods| d.on_key(key, mods));
+        self.window.add_controller(keys);
+        self.go("home");
+    }
+
+    fn build_home(self: &Rc<Self>) -> gtk::Widget {
+        let col = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let hero = gtk::Box::new(gtk::Orientation::Vertical, 14);
+        hero.add_css_class("hero");
+        let top = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let title = label("Omarchly", &["app-title"]);
+        let refresh = gtk::Button::with_label("⟳");
+        refresh.set_tooltip_text(Some("Refresh meetings and sessions"));
+        refresh.add_css_class("pill");
+        let vis = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        vis.add_css_class("card");
+        vis.append(&label("👁  Detectable", &["small"]));
+        vis.append(&self.home_visible);
+        vis.set_valign(gtk::Align::Center);
+        vis.set_tooltip_text(Some("On: Omarchly shows in screenshots, recordings and screen shares. Off (undetectable): it's a black box there."));
+        let space = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        space.set_hexpand(true);
+        self.start_btn.add_css_class("primary");
+        self.start_btn.add_css_class("pill");
+        top.append(&title);
+        top.append(&refresh);
+        top.append(&vis);
+        top.append(&space);
+        top.append(&self.start_btn);
+        hero.append(&top);
+        hero.append(&label("UPCOMING MEETINGS", &["side-title"]));
+        hero.append(&self.meetings_box);
+        col.append(&hero);
+
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        body.add_css_class("page");
+        body.append(&self.search);
+        body.append(&self.sessions_box);
+        let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&body).build();
+        col.append(&scroll);
+
+        let d = self.clone();
+        self.start_btn.connect_clicked(move |_| {
+            let listening = d.state.borrow().listening;
+            if listening {
+                d.send(EngineCmd::Listen(Switch::Off));
+            } else {
+                d.act("show-overlay");
+                d.send(EngineCmd::Listen(Switch::On));
+            }
+        });
+        let d = self.clone();
+        refresh.connect_clicked(move |_| {
+            d.send(EngineCmd::RefreshCalendar);
+            d.refresh_sessions();
+        });
+        let d = self.clone();
+        self.home_visible.connect_active_notify(move |s| d.save(vec![("privacy", "hide_from_screen_share", (!s.is_active()).to_string())]));
+        let d = self.clone();
+        self.search.connect_search_changed(move |_| d.render_sessions());
+        col.upcast()
+    }
+
+    fn build_session(self: &Rc<Self>) -> gtk::Widget {
+        let (scroll, content) = page("", "");
+        // The page() title label stays empty; the session title replaces it.
+        if let Some(first) = content.first_child() {
+            content.remove(&first);
+        }
+        let back = gtk::Button::with_label("← All sessions");
+        back.set_halign(gtk::Align::Start);
+        back.add_css_class("pill");
+        content.append(&back);
+        let title_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        self.sv_title.set_hexpand(true);
+        self.sv_title.set_wrap(true);
+        self.sv_title_entry.set_visible(false);
+        let rename = gtk::Button::with_label("Rename");
+        title_row.append(&self.sv_title);
+        title_row.append(&self.sv_title_entry);
+        title_row.append(&rename);
+        content.append(&title_row);
+        content.append(&self.sv_meta);
+        content.append(&self.sv_overview);
+
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let copy_sum = gtk::Button::with_label("Copy notes");
+        let copy_tr = gtk::Button::with_label("Copy transcript");
+        let email = gtk::Button::with_label("✉ Follow-up email");
+        let md = gtk::Button::with_label("Open Markdown");
+        let del = gtk::Button::with_label("Delete");
+        del.add_css_class("danger");
+        for b in [&copy_sum, &copy_tr, &email, &md, &del] {
+            actions.append(b);
+        }
+        content.append(&actions);
+
+        let switcher = gtk::StackSwitcher::builder().stack(&self.sv_tabs).halign(gtk::Align::Start).build();
+        content.append(&switcher);
+        self.sv_tabs.add_titled(&self.sv_notes, Some("notes"), "Notes");
+        self.sv_transcript.set_selectable(true);
+        self.sv_tabs.add_titled(&self.sv_transcript, Some("transcript"), "Transcript");
+        self.sv_tabs.add_titled(&self.sv_assistant, Some("assistant"), "Answers");
+        let mine = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        mine.append(&wrapped("Your own notes for this session. Saved with it and included in its Markdown file.", &["muted", "small"]));
+        mine.append(&self.sv_my_notes);
+        let save_mine = gtk::Button::with_label("Save notes");
+        save_mine.set_halign(gtk::Align::Start);
+        mine.append(&save_mine);
+        self.sv_tabs.add_titled(&mine, Some("mine"), "My notes");
+        content.append(&self.sv_tabs);
+
+        content.append(&label("ASK ABOUT THIS MEETING", &["side-title"]));
+        let ask_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let ask_btn = gtk::Button::with_label("Ask");
+        ask_row.append(&self.sv_ask);
+        ask_row.append(&ask_btn);
+        content.append(&ask_row);
+        content.append(&self.sv_reply);
+
+        let d = self.clone();
+        back.connect_clicked(move |_| d.go("home"));
+        let d = self.clone();
+        rename.connect_clicked(move |_| {
+            let editing = WidgetExt::is_visible(&d.sv_title_entry);
+            if editing {
+                d.save_title();
+            } else {
+                d.sv_title_entry.set_text(&d.sv_title.text());
+                d.sv_title.set_visible(false);
+                d.sv_title_entry.set_visible(true);
+                d.sv_title_entry.grab_focus();
+            }
+        });
+        let d = self.clone();
+        self.sv_title_entry.connect_activate(move |_| d.save_title());
+        let d = self.clone();
+        copy_sum.connect_clicked(move |b| {
+            let notes = d.state.borrow().current.as_ref().and_then(|r| r.notes.clone());
+            match notes {
+                Some(n) => {
+                    b.clipboard().set_text(&n);
+                    d.toast("Notes copied.");
+                }
+                None => d.toast("No notes yet: open the Notes tab and write them."),
+            }
+        });
+        let d = self.clone();
+        copy_tr.connect_clicked(move |b| {
+            let text = d.state.borrow().current.as_ref().map(|r| r.transcript_text()).unwrap_or_default();
+            b.clipboard().set_text(&text);
+            d.toast("Transcript copied.");
+        });
+        let d = self.clone();
+        email.connect_clicked(move |_| d.session_ask(SessionAsk::Email));
+        let d = self.clone();
+        md.connect_clicked(move |_| {
+            if let Some(r) = d.state.borrow().current.as_ref() {
+                open_path(&paths::session_markdown(&r.id));
+            }
+        });
+        let d = self.clone();
+        del.connect_clicked(move |_| {
+            let Some(id) = d.state.borrow().current.as_ref().map(|r| r.id.clone()) else { return };
+            let d2 = d.clone();
+            d.confirm("Delete this session?", "Its transcript, notes and answers are deleted from this computer. This can't be undone.", "Delete", move || {
+                paths::delete_session(&id);
+                d2.state.borrow_mut().current = None;
+                d2.go("home");
+                d2.toast("Session deleted.");
+            });
+        });
+        let d = self.clone();
+        save_mine.connect_clicked(move |_| {
+            let text = text_of(&d.sv_my_notes);
+            d.update_current(|r| r.my_notes = text.trim().to_string());
+            d.toast("Notes saved.");
+        });
+        let d = self.clone();
+        self.sv_ask.connect_activate(move |_| d.ask_current());
+        let d = self.clone();
+        ask_btn.connect_clicked(move |_| d.ask_current());
+        scroll.upcast()
+    }
+
+    fn build_modes(self: &Rc<Self>) -> gtk::Widget {
+        let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        let left = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        left.add_css_class("page");
+        left.set_size_request(240, -1);
+        let new_btn = gtk::Button::with_label("＋ New mode");
+        left.append(&label("Modes", &["page-title"]));
+        left.append(&wrapped("A mode tells Omarchly how to help: its instructions, notes template and reference files.", &["muted", "small"]));
+        left.append(&new_btn);
+        left.append(&self.modes_list);
+        let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        spacer.set_vexpand(true);
+        left.append(&spacer);
+        let templates = gtk::MenuButton::builder().label("Templates").build();
+        let tbox = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let pop = gtk::Popover::builder().child(&tbox).build();
+        for t in prompts::templates() {
+            let b = gtk::Button::with_label(&t.label);
+            b.add_css_class("flat");
+            let (d, p) = (self.clone(), pop.clone());
+            b.connect_clicked(move |_| {
+                p.popdown();
+                d.new_from_template(&t);
+            });
+            tbox.append(&b);
+        }
+        templates.set_popover(Some(&pop));
+        left.append(&templates);
+
+        let (scroll, content) = page("", "");
+        if let Some(first) = content.first_child() {
+            content.remove(&first);
+        }
+        let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        self.me_name.add_css_class("page-title");
+        head.append(&self.me_name);
+        head.append(&self.me_active);
+        content.append(&head);
+        content.append(&label("Real-time prompt", &["section-title"]));
+        content.append(&wrapped("Tell Omarchly how to respond during the conversation: who you are in it, what to watch for, how to answer.", &["muted", "small"]));
+        content.append(&self.me_prompt);
+        content.append(&label("Notes template", &["section-title"]));
+        content.append(&wrapped("Sections for this mode's meeting notes. Leave empty for the standard notes (summary, decisions, action items, open questions, follow-up).", &["muted", "small"]));
+        content.append(&self.me_sections);
+        let add_section = gtk::Button::with_label("＋ Add section");
+        add_section.set_halign(gtk::Align::Start);
+        content.append(&add_section);
+        content.append(&label("Reference files", &["section-title"]));
+        content.append(&wrapped("Used as context whenever this mode is active: a product sheet, pricing, an agenda, a syllabus (PDF, Word, Excel, CSV, text; up to 20 MB each). Drop files here too.", &["muted", "small"]));
+        content.append(&self.me_files);
+        let add_files = gtk::Button::with_label("＋ Add files");
+        add_files.set_halign(gtk::Align::Start);
+        content.append(&add_files);
+        let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        bottom.set_margin_top(12);
+        let save = gtk::Button::with_label("Save mode");
+        save.add_css_class("primary");
+        self.me_delete.add_css_class("danger");
+        bottom.append(&save);
+        bottom.append(&self.me_delete);
+        content.append(&bottom);
+        root.append(&left);
+        root.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        root.append(&scroll);
+
+        let d = self.clone();
+        new_btn.connect_clicked(move |_| d.edit_mode(None));
+        let d = self.clone();
+        add_section.connect_clicked(move |_| d.add_section_row("", ""));
+        let d = self.clone();
+        save.connect_clicked(move |_| {
+            if d.save_mode().is_some() {
+                d.toast("Mode saved.");
+            }
+        });
+        let d = self.clone();
+        self.me_active.connect_clicked(move |_| {
+            if let Some(name) = d.save_mode() {
+                d.send(EngineCmd::SetMode(name));
+                d.toast("Mode is active.");
+            }
+        });
+        let d = self.clone();
+        self.me_delete.connect_clicked(move |_| {
+            let Some(name) = d.state.borrow().editing.clone() else { return };
+            let builtin = prompts::builtin_modes().iter().any(|m| m.name == name);
+            let (msg, detail, act) = if builtin {
+                ("Reset this mode?", "Your changes and its reference files are removed and the built-in mode comes back.", "Reset")
+            } else {
+                ("Delete this mode?", "Its instructions, notes template and reference files are deleted. This can't be undone.", "Delete")
+            };
+            let d2 = d.clone();
+            d.confirm(msg, detail, act, move || {
+                if let Err(e) = paths::delete_mode(&name) {
+                    d2.toast(&e);
+                    return;
+                }
+                if !builtin && d2.state.borrow().mode == name {
+                    d2.send(EngineCmd::SetMode("general".into()));
+                }
+                d2.state.borrow_mut().editing = if builtin { Some(name.clone()) } else { None };
+                d2.send(EngineCmd::ModesChanged);
+                d2.toast(if builtin { "Mode reset." } else { "Mode deleted." });
+            });
+        });
+        let d = self.clone();
+        add_files.connect_clicked(move |_| d.pick_mode_files());
+        let drop = gtk::DropTarget::new(gtk::gdk::FileList::static_type(), gtk::gdk::DragAction::COPY);
+        let d = self.clone();
+        drop.connect_drop(move |_, value, _, _| {
+            let Ok(list) = value.get::<gtk::gdk::FileList>() else { return false };
+            let files: Vec<PathBuf> = list.files().iter().filter_map(|f| f.path()).collect();
+            d.add_mode_files(files);
+            true
+        });
+        scroll.add_controller(drop);
+        root.upcast()
+    }
+
+    fn build_general(self: &Rc<Self>) -> gtk::Widget {
+        let (scroll, c) = page("General", "How Omarchly works for you.");
+        let version = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        version.append(&self.g_update_btn);
+        c.append(&setting_row("⬇", &format!("Omarchly {}", env!("CARGO_PKG_VERSION")), "Checks the folder you installed from for new commits.", &version));
+        c.append(&self.g_update);
+        c.append(&setting_row("👁", "Detectable", "On: Omarchly shows in screenshots, recordings and screen shares. Off (undetectable): it's drawn as a black box there, like a banking app.", &self.g_visible));
+        c.append(&setting_row("💬", "Chat outside sessions", "Ask and Assist work even when no session is running.", &self.g_chat));
+        c.append(&setting_row("🌓", "Color theme", "Follow your Omarchy theme, or always dark or light.", &self.g_theme));
+
+        c.append(&label("Audio", &["section-title"]));
+        c.append(&wrapped("Test your microphone before you hop into a call.", &["muted", "small"]));
+        c.append(&setting_row("🎙", "Microphone", "What you say is transcribed as \"You\".", &self.g_mic));
+        c.append(&setting_row("🔊", "Call audio", "What your speakers play (the other people) is transcribed as \"Them\".", &self.g_system));
+        let test = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        self.g_level.set_size_request(160, -1);
+        self.g_level.set_valign(gtk::Align::Center);
+        test.append(&self.g_level);
+        test.append(&self.g_test);
+        c.append(&setting_row("📶", "Test microphone", "Speak and watch the level for up to 30 seconds.", &test));
+
+        let adv = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        adv.set_margin_top(8);
+        adv.append(&setting_row("🖥", "Use the screen", "Attach a screenshot to Assist and questions (slower, but sees what you see).", &self.g_screen));
+        adv.append(&setting_row("🫥", "Hide everything when hiding", "Off: hiding collapses the overlay to its bar instead.", &self.g_hide_all));
+        adv.append(&setting_row("⏻", "Open Omarchly when you log in", "Starts hidden, so the first shortcut is instant.", &self.g_login));
+        adv.append(&setting_row("✨", "Suggest answers by itself", "When the other side asks a question, suggest what to say.", &self.g_auto));
+        adv.append(&setting_row("⏱", "End idle sessions after (minutes)", "No speech and no questions for this long ends the session. 0 never ends it.", &self.g_idle));
+        let expander = gtk::Expander::builder().label("Advanced").child(&adv).build();
+        expander.set_margin_top(12);
+        c.append(&expander);
+
+        let d = self.clone();
+        self.g_update_btn.connect_clicked(move |b| d.check_updates(b));
+        let d = self.clone();
+        self.g_visible.connect_active_notify(move |s| d.save(vec![("privacy", "hide_from_screen_share", (!s.is_active()).to_string())]));
+        let d = self.clone();
+        self.g_chat.connect_active_notify(move |s| d.save(vec![("assistant", "chat_outside_sessions", s.is_active().to_string())]));
+        let d = self.clone();
+        self.g_theme.connect_selected_notify(move |dd| {
+            let v = THEMES.get(dd.selected() as usize).map(|t| t.0).unwrap_or("omarchy");
+            d.save(vec![("ui", "theme", paths::toml_string(v))]);
+        });
+        let d = self.clone();
+        self.g_mic.connect_selected_notify(move |dd| {
+            let name = d.state.borrow().mic_devices.get(dd.selected() as usize).map(|m| m.0.clone());
+            if let Some(n) = name {
+                d.save(vec![("audio", "mic_device", paths::toml_string(&n))]);
+            }
+        });
+        let d = self.clone();
+        self.g_system.connect_selected_notify(move |dd| {
+            let name = d.state.borrow().sys_devices.get(dd.selected() as usize).map(|m| m.0.clone());
+            if let Some(n) = name {
+                d.save(vec![("audio", "system_device", paths::toml_string(&n))]);
+            }
+        });
+        let d = self.clone();
+        self.g_test.connect_clicked(move |b| {
+            if b.label().as_deref() == Some("Stop") {
+                d.send(EngineCmd::TestMic { on: false, device: None });
+            } else {
+                let device = d.state.borrow().mic_devices.get(d.g_mic.selected() as usize).map(|m| m.0.clone());
+                b.set_label("Stop");
+                d.send(EngineCmd::TestMic { on: true, device });
+            }
+        });
+        let d = self.clone();
+        self.g_screen.connect_active_notify(move |s| d.save(vec![("assistant", "include_screen", s.is_active().to_string())]));
+        let d = self.clone();
+        self.g_hide_all.connect_active_notify(move |s| d.save(vec![("ui", "hide_everything", s.is_active().to_string())]));
+        let d = self.clone();
+        self.g_login.connect_active_notify(move |s| {
+            if d.suppress.get() {
+                return;
+            }
+            let marker = paths::no_autostart_file();
+            let res = if s.is_active() {
+                std::fs::remove_file(&marker).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+            } else {
+                std::fs::create_dir_all(paths::config_dir()).and_then(|_| std::fs::write(&marker, "Omarchly doesn't start at login while this file exists.\n"))
+            };
+            match res {
+                Ok(()) => d.toast(if s.is_active() { "Omarchly starts at login." } else { "Omarchly won't start at login." }),
+                Err(e) => d.toast(&format!("Couldn't change it: {e}")),
+            }
+        });
+        let d = self.clone();
+        self.g_auto.connect_active_notify(move |s| d.save(vec![("assistant", "auto_assist", s.is_active().to_string())]));
+        let d = self.clone();
+        self.g_idle.connect_value_changed(move |s| d.save(vec![("assistant", "end_after_idle_mins", s.value_as_int().to_string())]));
+        scroll.upcast()
+    }
+
+    fn build_calendar(self: &Rc<Self>) -> gtk::Widget {
+        let (scroll, c) = page("Calendar", "See upcoming meetings on the home page and get a reminder before they start.");
+        c.append(&self.c_status);
+        let steps = wrapped(
+            "Google Calendar: open calendar.google.com > Settings (gear) > pick your calendar under \"Settings for my calendars\" > \
+             \"Integrate calendar\" > copy \"Secret address in iCal format\".\n\
+             Outlook: Settings > Calendar > Shared calendars > Publish a calendar > copy the ICS link.\n\
+             Proton, Fastmail, Apple and others: any private .ics or webcal:// link works.\n\
+             The address is a password for your calendar: it is kept only in secrets.toml on this computer.",
+            &["muted", "small"],
+        );
+        c.append(&steps);
+        self.c_url.set_placeholder_text(Some("https://calendar.google.com/calendar/ical/…/basic.ics"));
+        c.append(&self.c_url);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let link = gtk::Button::with_label("Save and connect");
+        link.add_css_class("primary");
+        let unlink = gtk::Button::with_label("Disconnect");
+        unlink.add_css_class("danger");
+        row.append(&link);
+        row.append(&unlink);
+        c.append(&row);
+        c.append(&setting_row("⏰", "Reminder (minutes before)", "A notification with a button to start Omarchly. 0 turns reminders off.", &self.c_remind));
+        c.append(&setting_row("📆", "Days ahead", "How far ahead to look for meetings.", &self.c_days));
+        c.append(&label("Next meetings", &["section-title"]));
+        c.append(&self.c_list);
+
+        let d = self.clone();
+        link.connect_clicked(move |_| {
+            let url = d.c_url.text().trim().to_string();
+            if url.is_empty() {
+                d.toast("Paste your calendar's iCal address first.");
+                return;
+            }
+            let mut s: Secrets = paths::load_secrets();
+            s.calendar_ics_url = url;
+            d.send(EngineCmd::SaveSecrets(s));
+            d.send(EngineCmd::Reload);
+            d.c_url.set_text("");
+            d.c_status.set_text("Connecting…");
+        });
+        let d = self.clone();
+        unlink.connect_clicked(move |_| {
+            let mut s: Secrets = paths::load_secrets();
+            s.calendar_ics_url.clear();
+            d.send(EngineCmd::SaveSecrets(s));
+            d.send(EngineCmd::Reload);
+            d.toast("Calendar disconnected.");
+        });
+        let d = self.clone();
+        self.c_remind.connect_value_changed(move |s| d.save(vec![("calendar", "remind_minutes", s.value_as_int().to_string())]));
+        let d = self.clone();
+        self.c_days.connect_value_changed(move |s| d.save(vec![("calendar", "days_ahead", s.value_as_int().to_string())]));
+        scroll.upcast()
+    }
+
+    fn build_keybinds(self: &Rc<Self>) -> gtk::Widget {
+        let (scroll, c) = page("Keybinds", "Global shortcuts work everywhere in Hyprland. Type a shortcut, or click Record and press it. Esc cancels; Backspace turns one off.");
+        let mut rows = Vec::new();
+        for b in keybinds::BINDINGS {
+            let entry = gtk::Entry::builder().width_chars(26).build();
+            entry.add_css_class("mono");
+            let record = gtk::Button::with_label("Record");
+            let reset = gtk::Button::with_label("Reset");
+            let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            controls.append(&entry);
+            controls.append(&record);
+            controls.append(&reset);
+            c.append(&setting_row("⌨", b.label, "", &controls));
+            let id = b.id.to_string();
+            let d = self.clone();
+            let i2 = id.clone();
+            entry.connect_activate(move |e| d.set_binding(&i2, e.text().trim()));
+            let (d, i2) = (self.clone(), id.clone());
+            record.connect_clicked(move |btn| {
+                *d.capturing.borrow_mut() = Some(i2.clone());
+                btn.set_label("Press keys…");
+                d.k_status.set_text("Press the new shortcut now (Esc cancels).");
+            });
+            let (d, i2) = (self.clone(), id.clone());
+            reset.connect_clicked(move |_| d.set_binding(&i2, keybinds::default_for(&i2).unwrap_or("")));
+            rows.push((id, entry, record));
+        }
+        *self.k_rows.borrow_mut() = rows;
+        c.append(&self.k_status);
+        c.append(&label("Inside the overlay", &["section-title"]));
+        for (keys, what) in keybinds::OVERLAY_KEYS {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            let k = label(keys, &["keycap"]);
+            row.append(&k);
+            row.append(&label(what, &["muted"]));
+            c.append(&row);
+        }
+        scroll.upcast()
+    }
+
+    fn build_profile(self: &Rc<Self>) -> gtk::Widget {
+        let (scroll, c) = page("Profile", "Omarchly runs on your computer with your own keys, so there's no account. What you write here goes into every prompt so answers fit you.");
+        c.append(&label("Name", &["section-title"]));
+        c.append(&self.p_name);
+        c.append(&label("About you", &["section-title"]));
+        c.append(&wrapped("Your role, company, what you work on, how you like answers (for example: \"Product manager at a fintech startup. Keep answers short.\").", &["muted", "small"]));
+        c.append(&self.p_about);
+        let save = gtk::Button::with_label("Save profile");
+        save.add_css_class("primary");
+        save.set_halign(gtk::Align::Start);
+        c.append(&save);
+        c.append(&label("Context notes", &["section-title"]));
+        c.append(&wrapped("Markdown or text files in ~/.config/omarchly/context are added to every prompt, in every mode.", &["muted", "small"]));
+        c.append(&self.p_files);
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let add = gtk::Button::with_label("＋ Add notes");
+        let open = gtk::Button::with_label("Open folder");
+        row.append(&add);
+        row.append(&open);
+        c.append(&row);
+
+        let d = self.clone();
+        save.connect_clicked(move |_| {
+            d.send(EngineCmd::SaveConfig(vec![
+                ("profile".into(), "name".into(), paths::toml_string(d.p_name.text().trim())),
+                ("profile".into(), "about".into(), paths::toml_string(text_of(&d.p_about).trim())),
+            ]));
+            d.toast("Profile saved.");
+        });
+        open.connect_clicked(|_| {
+            let _ = std::fs::create_dir_all(paths::context_dir());
+            open_path(&paths::context_dir());
+        });
+        let d = self.clone();
+        add.connect_clicked(move |_| {
+            let filter = gtk::FileFilter::new();
+            filter.set_name(Some("Markdown and text"));
+            for p in ["*.md", "*.txt", "*.markdown"] {
+                filter.add_pattern(p);
+            }
+            let filters = gio::ListStore::new::<gtk::FileFilter>();
+            filters.append(&filter);
+            let dialog = gtk::FileDialog::builder().title("Add context notes").modal(true).filters(&filters).build();
+            let d2 = d.clone();
+            dialog.open_multiple(Some(&d.window), None::<&gio::Cancellable>, move |res| {
+                let Ok(list) = res else { return };
+                let _ = std::fs::create_dir_all(paths::context_dir());
+                for f in (0..list.n_items()).filter_map(|i| list.item(i).and_downcast::<gio::File>()).filter_map(|f| f.path()) {
+                    if let Some(name) = f.file_name() {
+                        let _ = std::fs::copy(&f, paths::context_dir().join(name));
+                    }
+                }
+                d2.fill_page("profile");
+            });
+        });
+        scroll.upcast()
+    }
+
+    fn build_privacy(self: &Rc<Self>) -> gtk::Widget {
+        let (scroll, c) = page("Privacy & data", "Everything stays on this computer except what you send to the model and transcription providers you choose.");
+        c.append(&setting_row("👁", "Detectable", "Off (undetectable): Omarchly is a black box in screenshots, recordings and screen shares. Also the eye button on the overlay, or omarchly detectable.", &self.x_visible));
+        c.append(&setting_row("💾", "Save sessions", "Transcripts, answers and notes go to ~/.local/share/omarchly/sessions.", &self.x_save));
+        c.append(&setting_row("🗓", "Keep sessions for", "Older sessions are deleted when Omarchly starts.", &self.x_keep));
+        let open = gtk::Button::with_label("Open folder");
+        c.append(&setting_row("📁", "Sessions folder", "Each session is a Markdown file plus a JSON copy for the dashboard.", &open));
+        let del_all = gtk::Button::with_label("Delete all…");
+        del_all.add_css_class("danger");
+        c.append(&setting_row("🗑", "Delete all sessions", "Removes every saved session from this computer.", &del_all));
+        let forget = gtk::Button::with_label("Forget…");
+        forget.add_css_class("danger");
+        c.append(&setting_row(
+            "🔑",
+            "Saved keys and calendar address",
+            &format!("Kept in {} (readable only by you).", paths::secrets_file().display()),
+            &forget,
+        ));
+
+        let d = self.clone();
+        self.x_visible.connect_active_notify(move |s| d.save(vec![("privacy", "hide_from_screen_share", (!s.is_active()).to_string())]));
+        let d = self.clone();
+        self.x_save.connect_active_notify(move |s| d.save(vec![("privacy", "save_sessions", s.is_active().to_string())]));
+        let d = self.clone();
+        self.x_keep.connect_selected_notify(move |dd| {
+            let days = KEEP.get(dd.selected() as usize).map(|k| k.0).unwrap_or(0);
+            d.save(vec![("privacy", "keep_days", days.to_string())]);
+        });
+        open.connect_clicked(|_| {
+            let _ = std::fs::create_dir_all(paths::sessions_dir());
+            open_path(&paths::sessions_dir());
+        });
+        let d = self.clone();
+        del_all.connect_clicked(move |_| {
+            let d2 = d.clone();
+            d.confirm("Delete all saved sessions?", "Every transcript, set of notes and answer saved on this computer is deleted. This can't be undone.", "Delete all", move || {
+                let n = paths::delete_all_sessions();
+                d2.refresh_sessions();
+                d2.toast(&format!("Deleted {n} session(s)."));
+            });
+        });
+        let d = self.clone();
+        forget.connect_clicked(move |_| {
+            let d2 = d.clone();
+            d.confirm("Forget saved keys?", "API keys and the calendar address saved in Omarchly are removed. Keys in environment variables and your ant sign-in are not affected.", "Forget", move || {
+                d2.send(EngineCmd::SaveSecrets(Secrets::default()));
+                d2.send(EngineCmd::Reload);
+                d2.toast("Saved keys removed.");
+            });
+        });
+        scroll.upcast()
+    }
+
+    fn build_language(self: &Rc<Self>) -> gtk::Widget {
+        let (scroll, c) = page("Language", "Omarchly's menus are in English. Choose the language you speak and the language for answers and notes.");
+        c.append(&setting_row("🎙", "Transcription language", "The language spoken in your meetings. Setting it helps Whisper; automatic works for most.", &self.l_stt));
+        c.append(&setting_row("💬", "Answer language", "For answers and meeting notes. Changing it mid-session makes answers mix languages.", &self.l_out));
+        let d = self.clone();
+        self.l_stt.connect_selected_notify(move |dd| {
+            let code = LANGS.get(dd.selected() as usize).map(|l| l.0).unwrap_or("");
+            d.save(vec![("transcription", "language", paths::toml_string(code))]);
+        });
+        let d = self.clone();
+        self.l_out.connect_selected_notify(move |dd| {
+            let i = dd.selected() as usize;
+            let name = if i == 0 { "" } else { LANGS.get(i).map(|l| l.1).unwrap_or("") };
+            d.save(vec![("assistant", "answer_language", paths::toml_string(name))]);
+        });
+        scroll.upcast()
+    }
+
+    fn build_models(self: &Rc<Self>) -> gtk::Widget {
+        let (scroll, c) = page("Models & keys", "Bring your own keys: they are saved only on this computer and sent only to their provider. There's no subscription.");
+        for dd in [&self.m_fast, &self.m_reason] {
+            dd.set_enable_search(true);
+            dd.set_expression(Some(gtk::PropertyExpression::new(gtk::StringObject::static_type(), None::<gtk::Expression>, "string")));
+        }
+        c.append(&setting_row("⚡", "Fast model", "Live help: Assist, Say, quick questions.", &self.m_fast));
+        c.append(&setting_row("🧠", "Reasoning model", "Used when Reasoning is on, for hard questions.", &self.m_reason));
+        c.append(&setting_row("🎚", "Claude effort: quick answers", "How hard Claude thinks for live help.", &self.m_effort));
+        c.append(&setting_row("🎚", "Claude effort: reasoning", "When Reasoning is on.", &self.m_reason_effort));
+        c.append(&setting_row("🎚", "Claude effort: notes", "For meeting notes.", &self.m_notes_effort));
+        c.append(&setting_row("🚀", "Claude fast mode", "Faster output from Claude Opus 5.5 at twice the price.", &self.m_fast_mode));
+        c.append(&self.m_creds);
+        c.append(&label("Your keys", &["section-title"]));
+        c.append(&wrapped("Claude also works with your `ant auth login` sign-in. OpenAI, Gemini and OpenRouter need an API key. Ollama and LM Studio need none: start them and their models appear. Leave a field blank to keep the saved key.", &["muted", "small"]));
+        let grid = gtk::Grid::builder().row_spacing(6).column_spacing(10).build();
+        for (i, name) in KEY_NAMES.iter().enumerate() {
+            grid.attach(&label(name, &[]), 0, i as i32, 1, 1);
+            grid.attach(&self.m_keys[i], 1, i as i32, 1, 1);
+        }
+        grid.attach(&label("Custom server URL", &[]), 0, 6, 1, 1);
+        grid.attach(&self.m_custom_url, 1, 6, 1, 1);
+        grid.attach(&label("Transcription", &[]), 0, 7, 1, 1);
+        grid.attach(&self.m_stt, 1, 7, 1, 1);
+        c.append(&grid);
+        let save = gtk::Button::with_label("Save keys");
+        save.add_css_class("primary");
+        save.set_halign(gtk::Align::Start);
+        c.append(&save);
+
+        let d = self.clone();
+        self.m_fast.connect_selected_notify(move |dd| {
+            let r = d.state.borrow().menu.get(dd.selected() as usize).map(|p| p.reference.clone());
+            if let Some(r) = r {
+                d.save(vec![("ai", "fast_model", paths::toml_string(&r))]);
+            }
+        });
+        let d = self.clone();
+        self.m_reason.connect_selected_notify(move |dd| {
+            let r = d.state.borrow().menu.get(dd.selected() as usize).map(|p| p.reference.clone());
+            if let Some(r) = r {
+                d.save(vec![("ai", "reasoning_model", paths::toml_string(&r))]);
+            }
+        });
+        for (w, k) in [(&self.m_effort, "effort"), (&self.m_reason_effort, "reasoning_effort"), (&self.m_notes_effort, "notes_effort")] {
+            let d = self.clone();
+            w.connect_selected_notify(move |dd| {
+                let v = EFFORTS.get(dd.selected() as usize).copied().unwrap_or("low");
+                d.save(vec![("ai", k, paths::toml_string(v))]);
+            });
+        }
+        let d = self.clone();
+        self.m_fast_mode.connect_active_notify(move |s| d.save(vec![("ai", "fast_mode", s.is_active().to_string())]));
+        let d = self.clone();
+        save.connect_clicked(move |_| {
+            let typed: Vec<String> = d.m_keys.iter().map(|e| e.text().trim().to_string()).collect();
+            let mut secrets: Secrets = paths::load_secrets();
+            if typed.iter().any(|k| !k.is_empty()) {
+                let slots = [
+                    &mut secrets.anthropic_api_key,
+                    &mut secrets.openai_api_key,
+                    &mut secrets.gemini_api_key,
+                    &mut secrets.openrouter_api_key,
+                    &mut secrets.groq_api_key,
+                    &mut secrets.custom_api_key,
+                ];
+                for (slot, value) in slots.into_iter().zip(typed) {
+                    if !value.is_empty() {
+                        *slot = value;
+                    }
+                }
+                d.send(EngineCmd::SaveSecrets(secrets));
+            }
+            let stt = STT.get(d.m_stt.selected() as usize).map(|s| s.0).unwrap_or("groq");
+            d.send(EngineCmd::SaveConfig(vec![
+                ("providers".into(), "custom_url".into(), paths::toml_string(d.m_custom_url.text().trim())),
+                ("transcription".into(), "provider".into(), paths::toml_string(stt)),
+            ]));
+            d.fill_page("models");
+            d.toast("Saved.");
+        });
+        scroll.upcast()
+    }
+
+    // ----- filling widgets from the config -----
+
+    /// Fills the toggles and lists that follow the config (safe at any time).
+    fn fill_toggles(&self) {
+        let cfg = self.state.borrow().config.clone();
+        self.suppress.set(true);
+        let visible = !cfg.privacy.hide_from_screen_share;
+        self.home_visible.set_active(visible);
+        self.g_visible.set_active(visible);
+        self.x_visible.set_active(visible);
+        self.g_chat.set_active(cfg.assistant.chat_outside_sessions);
+        self.g_theme.set_selected(THEMES.iter().position(|t| t.0 == cfg.ui.theme).unwrap_or(0) as u32);
+        self.g_screen.set_active(cfg.assistant.include_screen);
+        self.g_hide_all.set_active(cfg.ui.hide_everything);
+        self.g_login.set_active(!paths::no_autostart_file().exists());
+        self.g_auto.set_active(cfg.assistant.auto_assist);
+        self.g_idle.set_value(cfg.assistant.end_after_idle_mins as f64);
+        self.c_remind.set_value(cfg.calendar.remind_minutes as f64);
+        self.c_days.set_value(cfg.calendar.days_ahead.max(1) as f64);
+        self.x_save.set_active(cfg.privacy.save_sessions);
+        self.x_keep.set_selected(KEEP.iter().position(|k| k.0 == cfg.privacy.keep_days).unwrap_or(0) as u32);
+        self.l_stt.set_selected(LANGS.iter().position(|l| l.0 == cfg.transcription.language.trim()).unwrap_or(0) as u32);
+        let out = cfg.assistant.answer_language.trim().to_lowercase();
+        let out_idx = if out.is_empty() { 0 } else { LANGS.iter().skip(1).position(|l| l.1.to_lowercase() == out).map(|i| i + 1).unwrap_or(0) };
+        self.l_out.set_selected(out_idx as u32);
+        let effort = |v: &str| EFFORTS.iter().position(|e| *e == v).unwrap_or(0) as u32;
+        self.m_effort.set_selected(effort(&cfg.ai.effort));
+        self.m_reason_effort.set_selected(effort(&cfg.ai.reasoning_effort));
+        self.m_notes_effort.set_selected(effort(&cfg.ai.notes_effort));
+        self.m_fast_mode.set_active(cfg.ai.fast_mode);
+        let stt = serde_json::to_value(cfg.transcription.provider).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+        self.m_stt.set_selected(STT.iter().position(|s| s.0 == stt).unwrap_or(0) as u32);
+        self.suppress.set(false);
+    }
+
+    /// Fills a page's text fields and lists when it's opened.
+    fn fill_page(self: &Rc<Self>, id: &str) {
+        let cfg = self.state.borrow().config.clone();
+        match id {
+            "general" => {
+                let (mics, sys) = audio_devices();
+                self.suppress.set(true);
+                let set = |dd: &gtk::DropDown, list: &[(String, String)], current: &str| {
+                    let labels: Vec<&str> = list.iter().map(|(_, d)| d.as_str()).collect();
+                    dd.set_model(Some(&gtk::StringList::new(&labels)));
+                    dd.set_selected(list.iter().position(|(n, _)| n == current).unwrap_or(0) as u32);
+                };
+                set(&self.g_mic, &mics, &cfg.audio.mic_device);
+                set(&self.g_system, &sys, &cfg.audio.system_device);
+                self.suppress.set(false);
+                let mut st = self.state.borrow_mut();
+                st.mic_devices = mics;
+                st.sys_devices = sys;
+            }
+            "calendar" => self.render_meetings(),
+            "keybinds" => {
+                let saved = paths::load_keybinds();
+                for (id, entry, _) in self.k_rows.borrow().iter() {
+                    let v = saved.get(id).cloned().unwrap_or_else(|| keybinds::default_for(id).unwrap_or("").to_string());
+                    entry.set_text(&v);
+                }
+                self.k_status.set_text(&format!("Saved in {}.", paths::keybinds_file().display()));
+            }
+            "profile" => {
+                self.p_name.set_text(&cfg.profile.name);
+                self.p_about.buffer().set_text(&cfg.profile.about);
+                clear(&self.p_files);
+                let docs = paths::load_context_docs();
+                if docs.is_empty() {
+                    self.p_files.append(&label("No context notes yet.", &["muted", "small"]));
+                }
+                for doc in docs {
+                    self.p_files.append(&label(&format!("📄 {}  ({} characters)", doc.name, doc.text.chars().count()), &["small"]));
+                }
+            }
+            "models" => {
+                let secrets = paths::load_secrets();
+                let saved = [
+                    &secrets.anthropic_api_key,
+                    &secrets.openai_api_key,
+                    &secrets.gemini_api_key,
+                    &secrets.openrouter_api_key,
+                    &secrets.groq_api_key,
+                    &secrets.custom_api_key,
+                ];
+                for (entry, key) in self.m_keys.iter().zip(saved) {
+                    entry.set_text("");
+                    entry.set_placeholder_text(Some(if key.trim().is_empty() { "not set" } else { "saved (leave blank to keep)" }));
+                }
+                self.m_custom_url.set_text(&cfg.providers.custom_url);
+            }
+            _ => {}
+        }
+    }
+
+    fn render_model_menus(&self) {
+        let (labels, fast, reason) = {
+            let st = self.state.borrow();
+            let labels: Vec<String> = st.menu.iter().map(|p| if p.vision { p.label.clone() } else { format!("{}  (text only)", p.label) }).collect();
+            (labels, st.menu.iter().position(|p| p.reference == st.fast_ref), st.menu.iter().position(|p| p.reference == st.reasoning_ref))
+        };
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        self.suppress.set(true);
+        for (dd, sel) in [(&self.m_fast, fast), (&self.m_reason, reason)] {
+            dd.set_model(Some(&gtk::StringList::new(&refs)));
+            if let Some(i) = sel {
+                dd.set_selected(i as u32);
+            }
+        }
+        self.suppress.set(false);
+    }
+
+    // ----- engine events -----
+
+    pub fn set_config(self: &Rc<Self>, config: &Config, modes: &[Mode]) {
+        {
+            let mut st = self.state.borrow_mut();
+            st.config = config.clone();
+            st.modes = modes.to_vec();
+        }
+        self.fill_toggles();
+        if self.stack.visible_child_name().as_deref() == Some("modes") {
+            self.render_modes_list();
+            let editing = self.state.borrow().editing.clone();
+            if let Some(name) = editing {
+                if modes.iter().any(|m| m.name == name) {
+                    self.edit_mode(Some(name));
+                } else {
+                    let current = self.state.borrow().mode.clone();
+                    self.edit_mode(Some(current));
+                }
+            }
+        }
+    }
+
+    pub fn set_mode(&self, name: &str) {
+        self.state.borrow_mut().mode = name.to_string();
+        self.render_modes_list();
+        self.update_active_button();
+    }
+
+    pub fn set_listening(&self, on: bool) {
+        self.state.borrow_mut().listening = on;
+        self.start_btn.set_label(if on { "● Stop session" } else { "Start session" });
+        if on {
+            self.start_btn.add_css_class("live");
+        } else {
+            self.start_btn.remove_css_class("live");
+        }
+    }
+
+    pub fn set_models(&self, menu: &[Profile], fast: &str, reasoning: &str) {
+        {
+            let mut st = self.state.borrow_mut();
+            st.menu = menu.to_vec();
+            st.fast_ref = fast.to_string();
+            st.reasoning_ref = reasoning.to_string();
+        }
+        self.render_model_menus();
+    }
+
+    pub fn set_credentials(&self, text: &str) {
+        self.m_creds.set_text(text);
+    }
+
+    pub fn apply_palette(&self, p: &Palette) {
+        self.css.load_from_string(&theme::dashboard_css(p));
+    }
+
+    pub fn mic_level(&self, level: Option<f32>) {
+        match level {
+            Some(l) => {
+                // RMS of speech is small; scale it so normal speech fills most of the bar.
+                let v = ((l as f64) * 6.0).sqrt().clamp(0.0, 1.0);
+                self.g_level.set_value(v);
+            }
+            None => {
+                self.g_level.set_value(0.0);
+                self.g_test.set_label("Test microphone");
+            }
+        }
+    }
+
+    pub fn set_meetings(&self, linked: bool, result: Result<Vec<Meeting>, String>) {
+        {
+            let mut st = self.state.borrow_mut();
+            st.linked = linked;
+            match result {
+                Ok(list) => {
+                    st.meetings = list;
+                    st.meetings_error = None;
+                }
+                Err(e) => st.meetings_error = Some(e),
+            }
+        }
+        self.render_meetings();
+    }
+
+    fn render_meetings(&self) {
+        let st = self.state.borrow();
+        let now = jiff::Timestamp::now();
+        let tz = jiff::tz::TimeZone::system();
+        clear(&self.meetings_box);
+        clear(&self.c_list);
+        if !st.linked {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            row.append(&label("No calendar linked.", &["muted"]));
+            let link = gtk::Button::with_label("Link your calendar");
+            link.add_css_class("pill");
+            let stack = self.stack.clone();
+            let settings = self.settings_stack.clone();
+            link.connect_clicked(move |_| {
+                settings.set_visible_child_name("calendar");
+                stack.set_visible_child_name("settings");
+            });
+            row.append(&link);
+            self.meetings_box.append(&row);
+            self.c_status.set_text("Not connected.");
+            self.c_list.append(&label("Connect a calendar to see meetings here.", &["muted"]));
+            return;
+        }
+        match &st.meetings_error {
+            Some(e) => {
+                self.c_status.set_text(&format!("⚠ {e}"));
+                self.meetings_box.append(&wrapped(&format!("⚠ {e}"), &["warn", "small"]));
+            }
+            None => self.c_status.set_text(&format!("Connected. {} meeting(s) in the next {} days.", st.meetings.len(), st.config.calendar.days_ahead.max(1))),
+        }
+        if st.meetings.is_empty() && st.meetings_error.is_none() {
+            self.meetings_box.append(&label("No upcoming meetings.", &["muted"]));
+            self.c_list.append(&label("No upcoming meetings.", &["muted"]));
+        }
+        for (i, m) in st.meetings.iter().enumerate() {
+            for (target, limit) in [(&self.meetings_box, 4), (&self.c_list, 30)] {
+                if i >= limit {
+                    continue;
+                }
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+                let t = label(&m.title, &["row-title"]);
+                t.set_hexpand(true);
+                t.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                row.append(&t);
+                row.append(&label(&calendar::when_label(m, now, &tz), &["muted", "small"]));
+                if let Some(link) = &m.link {
+                    let join = gtk::Button::with_label("Join");
+                    join.add_css_class("pill");
+                    join.set_tooltip_text(Some(link));
+                    let link = link.clone();
+                    join.connect_clicked(move |_| open_uri(&link));
+                    row.append(&join);
+                }
+                target.append(&row);
+            }
+        }
+    }
+
+    // ----- sessions -----
+
+    pub fn refresh_sessions(self: &Rc<Self>) {
+        let list = paths::list_sessions();
+        self.state.borrow_mut().sessions = list;
+        self.render_sessions();
+    }
+
+    fn render_sessions(self: &Rc<Self>) {
+        clear(&self.sessions_box);
+        let query = self.search.text().to_string();
+        let st = self.state.borrow();
+        let shown: Vec<&SessionRecord> = st.sessions.iter().filter(|s| s.matches(&query)).collect();
+        if shown.is_empty() {
+            let text = if st.sessions.is_empty() {
+                "No sessions yet. Press Start session (or SUPER+ALT+M) and they'll appear here, titled and searchable."
+            } else {
+                "No sessions match."
+            };
+            self.sessions_box.append(&wrapped(text, &["muted"]));
+            return;
+        }
+        let mut last_day = String::new();
+        for s in shown {
+            let day = day_label(s.started_unix);
+            if day != last_day {
+                self.sessions_box.append(&label(&day, &["day"]));
+                last_day = day;
+            }
+            let b = gtk::Button::new();
+            b.add_css_class("session-row");
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            let title = label(&s.display_title(), &["row-title"]);
+            title.set_hexpand(true);
+            title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            row.append(&title);
+            if !s.mode.is_empty() {
+                row.append(&label(&s.mode, &["muted", "small"]));
+            }
+            if s.duration_ms > 0 {
+                row.append(&label(&duration_badge(s.duration_ms), &["badge"]));
+            }
+            row.append(&label(&clock(s.started_unix), &["muted", "small"]));
+            b.set_child(Some(&row));
+            if !s.overview.is_empty() {
+                b.set_tooltip_text(Some(&s.overview));
+            }
+            let (d, id) = (self.clone(), s.id.clone());
+            b.connect_clicked(move |_| d.open_session(&id));
+            self.sessions_box.append(&b);
+        }
+    }
+
+    fn open_session(self: &Rc<Self>, id: &str) {
+        let Some(rec) = paths::load_session(id) else {
+            self.toast("That session is gone.");
+            self.refresh_sessions();
+            return;
+        };
+        self.show_record(&rec);
+        self.sv_tabs.set_visible_child_name(if rec.notes.is_some() || rec.transcript.is_empty() { "notes" } else { "transcript" });
+        clear(&self.sv_reply);
+        self.sv_ask.set_text("");
+        self.state.borrow_mut().current = Some(rec);
+        self.go("session");
+    }
+
+    fn show_record(self: &Rc<Self>, rec: &SessionRecord) {
+        self.sv_title.set_text(&rec.display_title());
+        self.sv_title.set_visible(true);
+        self.sv_title_entry.set_visible(false);
+        let mut meta = vec![rec.started.clone()];
+        if rec.duration_ms > 0 {
+            meta.push(duration_badge(rec.duration_ms));
+        }
+        if !rec.mode.is_empty() {
+            meta.push(rec.mode.clone());
+        }
+        meta.push(format!("{} lines", rec.transcript.len()));
+        self.sv_meta.set_text(&meta.join("  ·  "));
+        self.sv_overview.set_text(&rec.overview);
+        self.sv_overview.set_visible(!rec.overview.is_empty());
+        self.render_notes(rec.notes.as_deref(), false);
+        self.sv_transcript.set_text(&if rec.transcript.is_empty() { "No transcript (nothing was transcribed in this session).".to_string() } else { rec.transcript_text() });
+        clear(&self.sv_assistant);
+        if rec.exchanges.is_empty() {
+            self.sv_assistant.append(&label("No questions were asked in this session.", &["muted"]));
+        }
+        for e in &rec.exchanges {
+            let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            card.add_css_class("card");
+            card.append(&wrapped(&format!("{} · {}", e.title, omarchly_core::transcript::format_clock(e.at_ms)), &["muted", "small"]));
+            if !e.request.starts_with('[') {
+                card.append(&wrapped(&e.request, &["row-title"]));
+            }
+            card.append(&markdown_box(&e.answer));
+            self.sv_assistant.append(&card);
+        }
+        self.sv_my_notes.buffer().set_text(&rec.my_notes);
+    }
+
+    fn render_notes(self: &Rc<Self>, notes: Option<&str>, streaming: bool) {
+        clear(&self.sv_notes);
+        match notes {
+            Some(n) if streaming => self.sv_notes.append(&wrapped(n, &[])),
+            Some(n) => {
+                self.sv_notes.append(&markdown_box(n));
+                let again = gtk::Button::with_label("Write the notes again");
+                again.set_halign(gtk::Align::Start);
+                let d = self.clone();
+                again.connect_clicked(move |_| d.write_notes());
+                self.sv_notes.append(&again);
+            }
+            None => {
+                self.sv_notes.append(&wrapped("No notes yet. Omarchly can write them from the transcript, using this session's mode template.", &["muted"]));
+                let write = gtk::Button::with_label("Write notes");
+                write.add_css_class("primary");
+                write.set_halign(gtk::Align::Start);
+                let d = self.clone();
+                write.connect_clicked(move |_| d.write_notes());
+                self.sv_notes.append(&write);
+            }
+        }
+    }
+
+    fn write_notes(self: &Rc<Self>) {
+        clear(&self.sv_notes);
+        self.sv_notes.append(&label("Writing notes…", &["muted"]));
+        self.session_ask(SessionAsk::Notes);
+    }
+
+    fn session_ask(self: &Rc<Self>, kind: SessionAsk) {
+        let Some(id) = self.state.borrow().current.as_ref().map(|r| r.id.clone()) else { return };
+        if matches!(kind, SessionAsk::Email | SessionAsk::Question(_)) {
+            clear(&self.sv_reply);
+            self.sv_reply.append(&label(if kind == SessionAsk::Email { "Drafting a follow-up email…" } else { "Thinking…" }, &["muted"]));
+        }
+        self.send(EngineCmd::SessionAsk { id, kind });
+    }
+
+    fn ask_current(self: &Rc<Self>) {
+        let q = self.sv_ask.text().trim().to_string();
+        if q.is_empty() {
+            return;
+        }
+        self.session_ask(SessionAsk::Question(q));
+    }
+
+    fn save_title(self: &Rc<Self>) {
+        let title = self.sv_title_entry.text().trim().to_string();
+        if !title.is_empty() {
+            self.update_current(|r| r.title = title.clone());
+        }
+        let rec = self.state.borrow().current.clone();
+        if let Some(r) = rec {
+            self.sv_title.set_text(&r.display_title());
+        }
+        self.sv_title.set_visible(true);
+        self.sv_title_entry.set_visible(false);
+    }
+
+    /// Changes the open session and saves it.
+    fn update_current(self: &Rc<Self>, f: impl FnOnce(&mut SessionRecord)) {
+        let Some(id) = self.state.borrow().current.as_ref().map(|r| r.id.clone()) else { return };
+        let Some(mut rec) = paths::load_session(&id) else { return };
+        f(&mut rec);
+        match paths::write_session(&rec) {
+            Ok(_) => {
+                self.state.borrow_mut().current = Some(rec);
+                self.refresh_sessions();
+            }
+            Err(e) => self.toast(&format!("Couldn't save: {e}")),
+        }
+    }
+
+    pub fn on_reply(self: &Rc<Self>, id: &str, kind: &str, text: &str, done: bool, error: Option<&str>) {
+        let current = self.state.borrow().current.as_ref().map(|r| r.id.clone());
+        if current.as_deref() != Some(id) {
+            return;
+        }
+        if let Some(e) = error {
+            let target = if kind == "notes" { &self.sv_notes } else { &self.sv_reply };
+            clear(target);
+            target.append(&wrapped(&format!("⚠ {e}"), &["error"]));
+            return;
+        }
+        match kind {
+            "notes" => {
+                if done {
+                    if let Some(rec) = paths::load_session(id) {
+                        self.state.borrow_mut().current = Some(rec);
+                    }
+                }
+                self.render_notes(Some(text), !done);
+            }
+            "title" if done => {
+                if let Some(rec) = paths::load_session(id) {
+                    self.sv_title.set_text(&rec.display_title());
+                    self.sv_overview.set_text(&rec.overview);
+                    self.sv_overview.set_visible(!rec.overview.is_empty());
+                    self.state.borrow_mut().current = Some(rec);
+                }
+            }
+            "email" | "question" => {
+                self.state.borrow_mut().reply_text = text.to_string();
+                clear(&self.sv_reply);
+                let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+                card.add_css_class("card");
+                card.append(&label(if kind == "email" { "Follow-up email" } else { "Answer" }, &["section-title"]));
+                if done {
+                    card.append(&markdown_box(text));
+                } else {
+                    card.append(&wrapped(text, &[]));
+                }
+                if done {
+                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                    let copy = gtk::Button::with_label("Copy");
+                    let t = text.to_string();
+                    copy.connect_clicked(move |b| b.clipboard().set_text(&t));
+                    row.append(&copy);
+                    if kind == "email" {
+                        let mail = gtk::Button::with_label("Open in mail app");
+                        let (subject, body) = split_email(text);
+                        mail.connect_clicked(move |_| {
+                            let uri = format!(
+                                "mailto:?subject={}&body={}",
+                                glib::Uri::escape_string(&subject, None, false),
+                                glib::Uri::escape_string(&body, None, false)
+                            );
+                            open_uri(&uri);
+                        });
+                        row.append(&mail);
+                    }
+                    card.append(&row);
+                }
+                self.sv_reply.append(&card);
+            }
+            _ => {}
+        }
+    }
+
+    // ----- modes -----
+
+    fn render_modes_list(&self) {
+        clear(&self.modes_list);
+        let st = self.state.borrow();
+        for m in &st.modes {
+            let b = gtk::Button::new();
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let l = label(&format!("📄 {}", m.label), &[]);
+            l.set_hexpand(true);
+            l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            row.append(&l);
+            if m.name == st.mode {
+                row.append(&label("✓", &["ok"]));
+            }
+            b.set_child(Some(&row));
+            b.add_css_class("flat");
+            if st.editing.as_deref() == Some(m.name.as_str()) {
+                b.add_css_class("selected");
+            }
+            let name = m.name.clone();
+            b.connect_clicked(move |btn| {
+                let _ = btn.activate_action("win.edit-mode", Some(&name.to_variant()));
+            });
+            self.modes_list.append(&b);
+        }
+    }
+
+    /// Loads a mode into the editor (None: a new, empty mode).
+    fn edit_mode(self: &Rc<Self>, name: Option<String>) {
+        self.ensure_edit_action();
+        let mode = name.as_ref().and_then(|n| self.state.borrow().modes.iter().find(|m| &m.name == n).cloned());
+        self.state.borrow_mut().editing = mode.as_ref().map(|m| m.name.clone());
+        match &mode {
+            Some(m) => {
+                self.me_name.set_text(&m.label);
+                self.me_prompt.buffer().set_text(&m.prompt);
+            }
+            None => {
+                self.me_name.set_text("");
+                self.me_prompt.buffer().set_text("");
+            }
+        }
+        for (row, _, _) in self.me_section_rows.borrow_mut().drain(..) {
+            self.me_sections.remove(&row);
+        }
+        if let Some(m) = &mode {
+            for n in &m.notes {
+                self.add_section_row(&n.title, &n.instructions);
+            }
+        }
+        self.render_mode_files();
+        self.update_active_button();
+        self.render_modes_list();
+        if mode.is_none() {
+            self.me_name.grab_focus();
+        }
+    }
+
+    /// Mode rows are buttons inside a list that is rebuilt often; a window
+    /// action keeps their handler simple.
+    fn ensure_edit_action(self: &Rc<Self>) {
+        if self.window.lookup_action("edit-mode").is_some() {
+            return;
+        }
+        let action = gio::SimpleAction::new("edit-mode", Some(glib::VariantTy::STRING));
+        let d = Rc::downgrade(self);
+        action.connect_activate(move |_, v| {
+            if let (Some(d), Some(name)) = (d.upgrade(), v.and_then(|v| v.get::<String>())) {
+                d.edit_mode(Some(name));
+            }
+        });
+        self.window.add_action(&action);
+    }
+
+    fn update_active_button(&self) {
+        let st = self.state.borrow();
+        let active = st.editing.is_some() && st.editing.as_deref() == Some(st.mode.as_str());
+        self.me_active.set_label(if active { "✓ Active" } else { "Set active" });
+        self.me_active.set_sensitive(!active);
+        let deletable = st.editing.as_ref().map(|n| paths::mode_has_folder(n)).unwrap_or(false);
+        let builtin = st.editing.as_ref().map(|n| prompts::builtin_modes().iter().any(|m| &m.name == n)).unwrap_or(false);
+        self.me_delete.set_label(if builtin { "Reset to default" } else { "Delete mode" });
+        self.me_delete.set_visible(deletable);
+    }
+
+    fn add_section_row(self: &Rc<Self>, title: &str, instructions: &str) {
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let t = gtk::Entry::builder().placeholder_text("Section title").text(title).width_chars(20).build();
+        let i = gtk::Entry::builder().placeholder_text("Instructions for Omarchly").text(instructions).hexpand(true).build();
+        let x = gtk::Button::with_label("✕");
+        x.set_tooltip_text(Some("Delete section"));
+        row.append(&t);
+        row.append(&i);
+        row.append(&x);
+        self.me_sections.append(&row);
+        let d = Rc::downgrade(self);
+        let r2 = row.clone();
+        x.connect_clicked(move |_| {
+            if let Some(d) = d.upgrade() {
+                d.me_section_rows.borrow_mut().retain(|(r, _, _)| r != &r2);
+                d.me_sections.remove(&r2);
+            }
+        });
+        self.me_section_rows.borrow_mut().push((row, t, i));
+    }
+
+    fn render_mode_files(self: &Rc<Self>) {
+        clear(&self.me_files);
+        let Some(name) = self.state.borrow().editing.clone() else {
+            self.me_files.append(&label("Save the mode to add files.", &["muted", "small"]));
+            return;
+        };
+        let files = paths::mode_files(&name);
+        if files.is_empty() {
+            self.me_files.append(&label("No reference files.", &["muted", "small"]));
+        }
+        for f in files {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            row.add_css_class("card");
+            let size = std::fs::metadata(&f).map(|m| omarchly_core::attach::human_bytes(m.len())).unwrap_or_default();
+            let n = label(&format!("📄 {}", f.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()), &[]);
+            n.set_hexpand(true);
+            n.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+            row.append(&n);
+            row.append(&label(&size, &["muted", "small"]));
+            let x = gtk::Button::with_label("Remove");
+            let d = Rc::downgrade(self);
+            x.connect_clicked(move |_| {
+                let _ = std::fs::remove_file(&f);
+                if let Some(d) = d.upgrade() {
+                    d.render_mode_files();
+                    d.send(EngineCmd::ModesChanged);
+                }
+            });
+            row.append(&x);
+            self.me_files.append(&row);
+        }
+    }
+
+    /// Saves the editor's mode. Returns its name.
+    fn save_mode(self: &Rc<Self>) -> Option<String> {
+        let label_text = self.me_name.text().trim().to_string();
+        if label_text.is_empty() {
+            self.toast("Give the mode a name first.");
+            return None;
+        }
+        let editing = self.state.borrow().editing.clone();
+        let name = match editing {
+            Some(n) => n,
+            None => {
+                let base = prompts::slug(&label_text);
+                let taken: Vec<String> = self.state.borrow().modes.iter().map(|m| m.name.clone()).collect();
+                let mut name = base.clone();
+                let mut i = 2;
+                while taken.contains(&name) {
+                    name = format!("{base}-{i}");
+                    i += 1;
+                }
+                name
+            }
+        };
+        let notes: Vec<NoteSection> = self
+            .me_section_rows
+            .borrow()
+            .iter()
+            .map(|(_, t, i)| NoteSection { title: t.text().trim().to_string(), instructions: i.text().trim().to_string() })
+            .filter(|n| !n.title.is_empty())
+            .collect();
+        let mode = CustomMode { name: name.clone(), label: label_text, prompt: text_of(&self.me_prompt).trim().to_string(), notes };
+        if let Err(e) = paths::save_mode(&mode) {
+            self.toast(&format!("Couldn't save the mode: {e}"));
+            return None;
+        }
+        self.state.borrow_mut().editing = Some(name.clone());
+        self.send(EngineCmd::ModesChanged);
+        self.render_mode_files();
+        self.update_active_button();
+        Some(name)
+    }
+
+    fn new_from_template(self: &Rc<Self>, t: &CustomMode) {
+        self.edit_mode(None);
+        self.me_name.set_text(&t.label);
+        self.me_prompt.buffer().set_text(&t.prompt);
+        for n in &t.notes {
+            self.add_section_row(&n.title, &n.instructions);
+        }
+    }
+
+    fn pick_mode_files(self: &Rc<Self>) {
+        let dialog = gtk::FileDialog::builder().title("Add reference files").modal(true).build();
+        let d = self.clone();
+        dialog.open_multiple(Some(&self.window), None::<&gio::Cancellable>, move |res| {
+            let Ok(list) = res else { return };
+            let files: Vec<PathBuf> = (0..list.n_items()).filter_map(|i| list.item(i).and_downcast::<gio::File>()).filter_map(|f| f.path()).collect();
+            d.add_mode_files(files);
+        });
+    }
+
+    fn add_mode_files(self: &Rc<Self>, files: Vec<PathBuf>) {
+        if files.is_empty() {
+            return;
+        }
+        let Some(name) = self.save_mode() else { return };
+        let mut added = 0;
+        for f in files {
+            match paths::add_mode_file(&name, &f) {
+                Ok(_) => added += 1,
+                Err(e) => self.toast(&e),
+            }
+        }
+        if added > 0 {
+            self.toast(&format!("Added {added} file(s)."));
+        }
+        self.render_mode_files();
+        self.send(EngineCmd::ModesChanged);
+    }
+
+    // ----- keybinds -----
+
+    fn set_binding(&self, id: &str, value: &str) {
+        let value = if value.trim().is_empty() { "none" } else { value.trim() };
+        let mut map: BTreeMap<String, String> = paths::load_keybinds();
+        if Some(value) == keybinds::default_for(id) {
+            map.remove(id);
+        } else {
+            map.insert(id.to_string(), value.to_string());
+        }
+        for (rid, entry, record) in self.k_rows.borrow().iter() {
+            if rid == id {
+                entry.set_text(value);
+                record.set_label("Record");
+            }
+        }
+        match paths::save_keybinds(&map) {
+            Ok(()) => {
+                if hyprland::running() {
+                    hyprland::hyprctl(vec!["reload".into()]);
+                    self.k_status.set_text("Saved. Hyprland reloaded with the new shortcut.");
+                } else {
+                    self.k_status.set_text("Saved. It takes effect the next time Hyprland loads its config.");
+                }
+            }
+            Err(e) => self.k_status.set_text(&format!("Couldn't save: {e}")),
+        }
+    }
+
+    fn on_key(&self, key: gtk::gdk::Key, mods: gtk::gdk::ModifierType) -> glib::Propagation {
+        use gtk::gdk::{Key, ModifierType};
+        let Some(id) = self.capturing.borrow().clone() else { return glib::Propagation::Proceed };
+        match key {
+            Key::Escape => {
+                *self.capturing.borrow_mut() = None;
+                for (_, _, record) in self.k_rows.borrow().iter() {
+                    record.set_label("Record");
+                }
+                self.k_status.set_text("Cancelled.");
+            }
+            Key::BackSpace | Key::Delete => {
+                *self.capturing.borrow_mut() = None;
+                self.set_binding(&id, "none");
+            }
+            _ => {
+                let m = Mods {
+                    super_: mods.intersects(ModifierType::SUPER_MASK | ModifierType::META_MASK | ModifierType::HYPER_MASK),
+                    ctrl: mods.contains(ModifierType::CONTROL_MASK),
+                    alt: mods.contains(ModifierType::ALT_MASK),
+                    shift: mods.contains(ModifierType::SHIFT_MASK),
+                };
+                let name = key.to_lower().name().map(|n| n.to_string()).unwrap_or_default();
+                match keybinds::combo(m, &name) {
+                    Some(c) => {
+                        *self.capturing.borrow_mut() = None;
+                        self.set_binding(&id, &c);
+                    }
+                    None => return glib::Propagation::Stop, // a modifier alone: keep waiting
+                }
+            }
+        }
+        glib::Propagation::Stop
+    }
+
+    // ----- updates -----
+
+    fn check_updates(self: &Rc<Self>, b: &gtk::Button) {
+        let Some(dir) = paths::source_dir() else {
+            self.g_update.set_text("Omarchly doesn't know where it was installed from. Run git pull && ./install.sh in the project folder to update.");
+            return;
+        };
+        if b.label().as_deref() == Some("Update now") {
+            let script = format!(
+                "cd {} && git pull && ./install.sh; echo; read -r -p 'Press Enter to close.'",
+                glib::shell_quote(&dir).to_string_lossy()
+            );
+            let launched = std::process::Command::new("xdg-terminal-exec").args(["bash", "-c", &script]).spawn().is_ok()
+                || std::process::Command::new("alacritty").args(["-e", "bash", "-c", &script]).spawn().is_ok();
+            if !launched {
+                self.g_update.set_text(&format!("Couldn't open a terminal. Run this yourself: cd {} && git pull && ./install.sh", dir.display()));
+            }
+            return;
+        }
+        b.set_sensitive(false);
+        self.g_update.set_text("Checking…");
+        let (d, b) = (self.clone(), b.clone());
+        glib::spawn_future_local(async move {
+            let dir2 = dir.clone();
+            let result = gio::spawn_blocking(move || {
+                let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&dir2).args(args).output();
+                let fetch = git(&["fetch", "--quiet"]).map_err(|e| e.to_string())?;
+                if !fetch.status.success() {
+                    return Err(String::from_utf8_lossy(&fetch.stderr).trim().to_string());
+                }
+                let out = git(&["rev-list", "--count", "HEAD..@{u}"]).map_err(|e| e.to_string())?;
+                String::from_utf8_lossy(&out.stdout).trim().parse::<u32>().map_err(|_| "no upstream branch to compare with".to_string())
+            })
+            .await
+            .unwrap_or_else(|_| Err("the check crashed".into()));
+            b.set_sensitive(true);
+            match result {
+                Ok(0) => d.g_update.set_text("You're up to date."),
+                Ok(n) => {
+                    d.g_update.set_text(&format!("{n} new commit(s) available. Update now opens a terminal that pulls and reinstalls."));
+                    b.set_label("Update now");
+                }
+                Err(e) => d.g_update.set_text(&format!("Couldn't check: {e}")),
+            }
+        });
+    }
+}
+
+/// "Subject: ..." on the first line, the rest is the body.
+fn split_email(text: &str) -> (String, String) {
+    let mut lines = text.trim().lines();
+    match lines.next() {
+        Some(first) if first.to_lowercase().starts_with("subject:") => (first[8..].trim().to_string(), lines.collect::<Vec<_>>().join("\n").trim().to_string()),
+        Some(first) => (String::new(), std::iter::once(first).chain(lines).collect::<Vec<_>>().join("\n")),
+        None => (String::new(), String::new()),
+    }
+}

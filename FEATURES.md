@@ -10,6 +10,7 @@ This map comes from analyzing the Cluely desktop app installed on the Windows si
 - **Audio:** microphone recording through `node-record-lpcm16`/`sox`, plus system-audio capture (an `audiotee` helper on macOS, loopback on Windows).
 - **Screen:** `desktopCapturer` for screenshots.
 - **Other:** tray icon, auto-updater, a custom URL scheme for sign-in, and a hosted account.
+- **Dashboard (2.0.216):** the home window and its settings were mapped from the user interface itself (screenshots) and the labels in the renderer: Home with upcoming meetings and sessions by day; Settings with General, Calendar, Keybinds, Profile, Security, Language, Billing and help pages; Manage Modes with a real-time prompt, notes template and reference files. Profile, Security and Billing are the hosted account (name, email, password, passkeys, devices, subscription).
 
 ### Settings schema (from the main process)
 
@@ -48,24 +49,36 @@ Renderer screens include quick actions ("What should I say", "Follow-up", "Recap
 | "What should I say" | ✅ | the Say button, `omarchly say` |
 | Follow-up questions, recap | ✅ | ⋯ menu, `omarchly followups`, `omarchly recap` |
 | Meeting notes / summary / action items | ✅ | `SUPER+ALT+.`: summary, decisions, action items, open questions, a follow-up message draft |
-| Session history | ✅ | every session saved as Markdown in `~/.local/share/omarchly/sessions/` |
+| Home dashboard and session history | ✅ | dashboard window: sessions grouped by day with AI titles and duration badges, search, and a session page with notes, transcript, answers, your own notes, copy, follow-up email, "ask about this meeting", rename and delete |
 | Screen understanding | ✅ | grim screenshot of the focused monitor, or a region with slurp (`SUPER+ALT+R`) |
-| Screen use off/required | ✅ | Settings → Include the screen (`[assistant] include_screen`), plus a 📷 toggle per question |
-| Ambient mode | ✅ | Settings → Suggest answers by itself (`auto_assist`): suggests what to say when the other side asks a question |
+| Screen use off/required | ✅ | Settings > General > Advanced > Use the screen (`[assistant] include_screen`), plus a 📷 toggle per question |
+| Ambient mode | ✅ | Settings > General > Advanced > Suggest answers by itself (`auto_assist`): suggests what to say when the other side asks a question |
+| Ambient AI chat (outside meetings) | ✅ | Settings > General > Chat outside sessions |
+| Detectable toggle | ✅ | the eye button on the overlay bar (crossed out: undetectable), the Detectable switch on the home page and in General and Privacy, `omarchly detectable [on|off]`, and an optional shortcut. It flips Hyprland's `no_screen_share` on the overlay, which blacks it out in screenshots, recordings and screen shares. Cluely is one app with this toggle, not two builds |
+| Microphone source, Test microphone | ✅ | Settings > General > Audio: PipeWire devices from `pactl`, a live level meter for up to 30 s |
+| Hide widget when hiding | ✅ | Settings > General > Advanced > Hide everything when hiding (off: the overlay collapses to its bar) |
+| Open when you log in | ✅ | Settings > General > Advanced; Hyprland's `launch_on_start` is skipped while `~/.config/omarchly/no-autostart` exists |
+| Restart to update | ✅ | Settings > General > Check for updates: `git fetch` on the checkout you installed from, then Update now runs `git pull && ./install.sh` in a terminal |
+| Inactivity auto-end | ✅ | sessions end after 5 minutes with no speech and no questions (Settings > General > Advanced) |
+| Google Calendar, upcoming meetings, Join meeting | ✅ | Settings > Calendar: a private iCal address (Google, Outlook, Proton, Fastmail, Apple) instead of OAuth; recurring events, exceptions and time zones handled; Join opens Meet/Zoom/Teams links; a reminder notification with **Start Omarchly** |
+| Keybinds tab | ✅ | Settings > Keybinds: every global shortcut, type or record it, reset; written to `keybinds.conf`, which `omarchly.lua` reads, then `hyprctl reload` |
+| Language (app, transcription, output) | ✅ | Settings > Language: transcription and answer language (the app's menus are English only) |
+| Profile, Security, Billing | ↔ local | no hosted account: Profile (name and "about you" for prompts), Privacy & data (retention, delete all, forget keys), Models & keys (your own keys instead of billing) |
+| Manage Modes: real-time prompt, notes template, reference files, Set active, templates | ✅ | dashboard > Manage modes: all of these; templates for sales, recruiting (interviewer side), team meetings, 1:1s, lectures and support |
 | Smart mode | ✅ | the Fast / Reasoning switch, `omarchly reasoning`: a second, deeper model (and higher Claude effort) |
 | Invisible to screen capture | ✅ | Hyprland's `no_screen_share`: the overlay shows as a black box in screen shares and recordings; toggle in Settings |
 | No focus when shown | ✅ | `no_initial_focus`; focus is taken only for typing and handed back afterwards |
 | Context notes | ✅ | Markdown or text files in `~/.config/omarchly/context/` are added to every prompt |
-| Theme | ✅ | follows the current Omarchy theme live: colors (`colors.toml`), text size and control styling (`shell.toml`), Hyprland's window rounding, monospace type and Nerd Font icons like the bar |
-| Answer language | ✅ | Settings → Answer language |
+| Theme | ✅ | follows the current Omarchy theme live: colors (`colors.toml`), text size and control styling (`shell.toml`), Hyprland's window rounding, monospace type and Nerd Font icons like the bar; or always dark or light (Settings > General) |
 | Voice questions | ➕ new | Superwhisper through `omarchy-dictation`: `SUPER+ALT+V`, speak, press again, and it sends itself |
-| Modes (general/meeting/sales/lecture/coding, custom) | ➕ new | mode dropdown, `[[modes]]` in config.toml |
+| Modes on the overlay | ✅ | mode dropdown; custom modes from the dashboard or `[[modes]]` in config.toml |
 | Choice of model | ➕ new | searchable model menu: Claude, OpenAI, Gemini, OpenRouter, Ollama, LM Studio, any OpenAI-style server; models listed live from each provider |
-| Bring your own keys | ➕ new | keys per provider in Settings (saved privately) or environment variables; Claude also via `ant auth login` |
+| Bring your own keys | ➕ new | keys per provider in Settings > Models & keys (saved privately) or environment variables; Claude also via `ant auth login` |
 | Fast vs reasoning models | ➕ new | two slots, each with its own model, one click apart |
 | Files in the chat | ➕ extended | Cluely accepts images and plain text (txt, md, csv, json, html, xml, css). Omarchly adds Excel, PDF, Word, SQL, Python and other code, drag and drop onto the overlay, many files per session that survive mode changes, and full-dataset analysis through Claude's code execution |
 | CLI control | ➕ new | `omarchly <command>` for scripts and keybindings, `omarchly status` as JSON |
 | Tray icon | ➖ skipped | Omarchy has no tray by default; the desktop entry has Listen/Notes/Settings/Quit actions |
-| Accounts, billing, auto-update | ➖ skipped | local app: your own Claude sign-in or API key; update with `git pull && ./install.sh` |
-| Calendar and email integrations | ➖ skipped | tied to Cluely's hosted account |
+| Accounts and billing | ➖ skipped | local app: your own Claude sign-in or API key |
+| Email integration | ↔ local | the follow-up email opens in your own mail app (`mailto:`); no mailbox access |
+| "Looking for work" mode template | ➖ skipped | Omarchly doesn't ship a template for getting live answers in your own job interviews; the recruiting template is for the interviewer |
 | macOS permission flows | ➖ n/a | Linux needs none; PipeWire and grim work directly |

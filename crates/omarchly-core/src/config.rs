@@ -18,6 +18,8 @@ pub struct Config {
     pub ui: UiConfig,
     pub providers: ProvidersConfig,
     pub files: FilesConfig,
+    pub profile: ProfileConfig,
+    pub calendar: CalendarConfig,
     pub modes: Vec<CustomMode>,
     pub models: Vec<ModelEntry>,
 }
@@ -116,6 +118,31 @@ pub struct ModelEntry {
     pub base_url: String,
     pub api_key_env: String,
     pub vision: Option<bool>,
+}
+
+/// Who you are, added to every prompt.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ProfileConfig {
+    pub name: String,
+    pub about: String,
+}
+
+/// Upcoming meetings. The feed's address is private, so it lives in
+/// secrets.toml (`calendar_ics_url`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CalendarConfig {
+    /// Minutes before a meeting to show a reminder (0: none).
+    pub remind_minutes: u32,
+    pub days_ahead: u32,
+    pub refresh_minutes: u32,
+}
+
+impl Default for CalendarConfig {
+    fn default() -> Self {
+        CalendarConfig { remind_minutes: 2, days_ahead: 7, refresh_minutes: 10 }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -240,6 +267,11 @@ pub struct AssistantConfig {
     pub transcript_chars: usize,
     pub answer_language: String,
     pub history_turns: usize,
+    /// Allow questions when no session is running.
+    pub chat_outside_sessions: bool,
+    /// End a session after this many minutes with no speech and no
+    /// questions (0: never).
+    pub end_after_idle_mins: u32,
 }
 
 impl Default for AssistantConfig {
@@ -252,6 +284,8 @@ impl Default for AssistantConfig {
             transcript_chars: 6000,
             answer_language: String::new(),
             history_turns: 8,
+            chat_outside_sessions: true,
+            end_after_idle_mins: 5,
         }
     }
 }
@@ -298,11 +332,13 @@ impl Default for ScreenConfig {
 pub struct PrivacyConfig {
     pub hide_from_screen_share: bool,
     pub save_sessions: bool,
+    /// Delete saved sessions older than this many days (0: keep them).
+    pub keep_days: u32,
 }
 
 impl Default for PrivacyConfig {
     fn default() -> Self {
-        PrivacyConfig { hide_from_screen_share: true, save_sessions: true }
+        PrivacyConfig { hide_from_screen_share: true, save_sessions: true, keep_days: 0 }
     }
 }
 
@@ -334,6 +370,10 @@ pub struct UiConfig {
     pub opacity: f64,
     pub font_size: f64,
     pub follow_omarchy_theme: bool,
+    /// "omarchy" (follow the Omarchy theme), "dark" or "light".
+    pub theme: String,
+    /// Hiding hides the whole overlay; off, it collapses to the bar.
+    pub hide_everything: bool,
 }
 
 impl Default for UiConfig {
@@ -344,6 +384,8 @@ impl Default for UiConfig {
             opacity: 0.96,
             font_size: 0.0,
             follow_omarchy_theme: true,
+            theme: "omarchy".into(),
+            hide_everything: true,
         }
     }
 }
@@ -354,6 +396,16 @@ pub struct CustomMode {
     pub name: String,
     pub label: String,
     pub prompt: String,
+    /// Sections for this mode's meeting notes (empty: the standard ones).
+    pub notes: Vec<NoteSection>,
+}
+
+/// One section of a mode's notes template.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct NoteSection {
+    pub title: String,
+    pub instructions: String,
 }
 
 /// API keys saved from the settings panel (`secrets.toml`, mode 0600).
@@ -367,6 +419,8 @@ pub struct Secrets {
     pub groq_api_key: String,
     /// For a custom OpenAI-style server (chat and transcription).
     pub custom_api_key: String,
+    /// Your calendar's private iCal address (Google: "Secret address in iCal format").
+    pub calendar_ics_url: String,
 }
 
 impl Secrets {

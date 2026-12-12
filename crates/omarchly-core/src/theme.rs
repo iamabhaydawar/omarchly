@@ -138,6 +138,36 @@ fn toml_number(v: &toml::Value) -> Option<f64> {
     }
 }
 
+impl Palette {
+    /// A light palette for `theme = "light"`.
+    pub fn light() -> Self {
+        Palette {
+            dark: false,
+            background: "#f6f6f9".into(),
+            darker_background: "#e9e9ef".into(),
+            lighter_background: "#ffffff".into(),
+            foreground: "#343b58".into(),
+            dark_foreground: "#6c6f85".into(),
+            bright_foreground: "#1a1b26".into(),
+            accent: "#2e5cb8".into(),
+            selection: "#d5dcf0".into(),
+            red: "#c0304a".into(),
+            green: "#3f7d20".into(),
+            yellow: "#946300".into(),
+        }
+    }
+}
+
+/// The palette for a `[ui] theme` value; `omarchy` is the current
+/// Omarchy theme when there is one.
+pub fn pick(theme: &str, omarchy: Option<Palette>) -> Palette {
+    match theme.trim() {
+        "light" => Palette::light(),
+        "dark" => Palette::default(),
+        _ => omarchy.unwrap_or_default(),
+    }
+}
+
 pub fn parse_hex(hex: &str) -> Option<(u8, u8, u8)> {
     let h = hex.trim().trim_start_matches('#');
     let h = if h.len() == 3 { h.chars().flat_map(|c| [c, c]).collect::<String>() } else { h.chars().take(6).collect() };
@@ -367,9 +397,85 @@ tooltip label, tooltip.background label {{ color: {fg}; padding: 0; }}
     )
 }
 
+/// The dashboard window: opaque, roomy, the same colors as the overlay.
+pub fn dashboard_css(p: &Palette) -> String {
+    format!(
+        r#"
+window.omarchly-dashboard {{ background-color: {bg}; color: {fg}; }}
+.omarchly-dashboard label {{ color: {fg}; }}
+.omarchly-dashboard .sidebar {{ background-color: {side}; border-right: 1px solid {line}; padding: 10px 8px; }}
+.omarchly-dashboard .sidebar button {{ background: none; border: none; box-shadow: none; padding: 7px 10px; border-radius: 8px; color: {fg}; }}
+.omarchly-dashboard .sidebar button:hover {{ background: {hover}; }}
+.omarchly-dashboard .sidebar button.selected {{ background: {sel}; color: {bright}; font-weight: 700; }}
+.omarchly-dashboard .side-title {{ color: {muted}; font-size: 0.85em; font-weight: 700; margin: 12px 10px 4px 10px; }}
+.omarchly-dashboard .page {{ padding: 22px 30px; }}
+.omarchly-dashboard .hero {{ background-color: {side}; border-bottom: 1px solid {line}; padding: 20px 30px; }}
+.omarchly-dashboard .app-title {{ font-size: 1.7em; font-weight: 300; color: {bright}; }}
+.omarchly-dashboard .page-title {{ font-size: 1.35em; font-weight: 800; color: {bright}; }}
+.omarchly-dashboard .section-title {{ font-weight: 800; color: {bright}; margin-top: 14px; }}
+.omarchly-dashboard .muted, .omarchly-dashboard label.muted {{ color: {muted}; }}
+.omarchly-dashboard .small {{ font-size: 0.9em; }}
+.omarchly-dashboard .day {{ color: {muted}; font-weight: 700; font-size: 0.9em; margin-top: 16px; margin-bottom: 4px; }}
+.omarchly-dashboard .card {{ background-color: {card}; border: 1px solid {line}; border-radius: 12px; padding: 12px 14px; }}
+.omarchly-dashboard .setting {{ background-color: {card}; border: 1px solid {line}; border-radius: 12px; padding: 10px 14px; }}
+.omarchly-dashboard .setting-icon {{ background-color: {hover}; border-radius: 10px; min-width: 40px; min-height: 40px; font-size: 1.2em; }}
+.omarchly-dashboard .setting-title {{ font-weight: 700; color: {bright}; }}
+.omarchly-dashboard button.session-row {{ background: none; border: none; box-shadow: none; border-radius: 10px; padding: 9px 12px; }}
+.omarchly-dashboard button.session-row:hover {{ background: {hover}; }}
+.omarchly-dashboard .row-title {{ font-weight: 700; color: {bright}; }}
+.omarchly-dashboard .badge {{ background-color: {hover}; border-radius: 8px; padding: 1px 8px; font-family: monospace; font-weight: 700; color: {bright}; }}
+.omarchly-dashboard button {{ border-radius: 9px; }}
+.omarchly-dashboard button.primary {{ background: {accent}; color: {on_accent}; font-weight: 700; padding: 8px 22px; border: none; box-shadow: 0 2px 12px {glow}; }}
+.omarchly-dashboard button.primary label {{ color: {on_accent}; }}
+.omarchly-dashboard button.primary.live {{ background: {red}; box-shadow: 0 2px 12px {red_glow}; }}
+.omarchly-dashboard button.danger, .omarchly-dashboard button.danger label {{ color: {red}; }}
+.omarchly-dashboard button.pill {{ border-radius: 999px; padding: 4px 12px; }}
+.omarchly-dashboard .live-dot {{ color: {red}; }}
+.omarchly-dashboard .ok {{ color: {green}; }}
+.omarchly-dashboard .warn {{ color: {yellow}; }}
+.omarchly-dashboard .error {{ color: {red}; }}
+.omarchly-dashboard .mono {{ font-family: monospace; }}
+.omarchly-dashboard textview, .omarchly-dashboard textview text {{ background-color: {input}; color: {bright}; }}
+.omarchly-dashboard .editor {{ border: 1px solid {line}; border-radius: 10px; padding: 8px; background-color: {input}; }}
+.omarchly-dashboard .keycap {{ font-family: monospace; background-color: {hover}; border: 1px solid {line}; border-radius: 6px; padding: 2px 8px; color: {bright}; }}
+.omarchly-dashboard levelbar block.filled {{ background-color: {green}; }}
+.omarchly-dashboard .news {{ background-color: {news_bg}; color: {green}; border-radius: 8px; padding: 3px 10px; }}
+"#,
+        bg = p.background,
+        side = p.darker_background,
+        card = p.lighter_background,
+        input = rgba(&p.darker_background, 0.7),
+        fg = p.foreground,
+        bright = p.bright_foreground,
+        muted = p.dark_foreground,
+        accent = p.accent,
+        on_accent = if p.dark { p.darker_background.clone() } else { "#ffffff".to_string() },
+        glow = rgba(&p.accent, 0.35),
+        red = p.red,
+        red_glow = rgba(&p.red, 0.35),
+        green = p.green,
+        yellow = p.yellow,
+        line = rgba(&p.foreground, 0.12),
+        hover = rgba(&p.foreground, 0.08),
+        sel = rgba(&p.accent, 0.22),
+        news_bg = rgba(&p.green, 0.14),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn theme_choice_and_dashboard_css() {
+        assert!(!pick("light", None).dark);
+        assert_eq!(pick("dark", Some(Palette::light())), Palette::default());
+        assert_eq!(pick("omarchy", Some(Palette::light())), Palette::light());
+        assert_eq!(pick("omarchy", None), Palette::default());
+        let css = dashboard_css(&Palette::light());
+        assert!(css.contains("window.omarchly-dashboard { background-color: #f6f6f9;"));
+        assert!(css.contains("color: #ffffff; font-weight: 700"));
+    }
 
     const TOKYO: &str = include_str!("../tests/fixtures/colors.toml");
 

@@ -7,10 +7,12 @@
 
 pub mod attach;
 pub mod audio;
+pub mod calendar;
 pub mod claude;
 pub mod cli;
 pub mod config;
 pub mod hypr;
+pub mod keybinds;
 pub mod markdown;
 pub mod models;
 pub mod openai;
@@ -23,5 +25,7 @@ pub mod vad;
 
 /// The GApplication id, Wayland app id and desktop-file name.
 pub const APP_ID: &str = "dev.omarchly.Omarchly";
-/// The overlay window title (Hyprland rules can match it too).
+/// The overlay window title (Hyprland rules match it).
 pub const WINDOW_TITLE: &str = "Omarchly";
+/// The dashboard window title (a normal window, not pinned like the overlay).
+pub const DASHBOARD_TITLE: &str = "Omarchly Dashboard";

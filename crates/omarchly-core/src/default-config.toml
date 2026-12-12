@@ -86,6 +86,10 @@ transcript_chars = 6000
 answer_language = ""
 # Earlier questions and answers remembered in a session.
 history_turns = 8
+# Allow questions when no session is running (off: Start a session first).
+chat_outside_sessions = true
+# End a session after this many minutes with no speech or questions (0: never).
+end_after_idle_mins = 5
 
 [screen]
 # "monitor" (the focused one) or "all"
@@ -101,6 +105,8 @@ overlay_during_capture = "collapse"
 hide_from_screen_share = true
 # Save transcripts, answers and notes to ~/.local/share/omarchly/sessions.
 save_sessions = true
+# Delete saved sessions older than this many days (0: keep them).
+keep_days = 0
 
 [voice]
 # Voice questions go through Omarchy's dictation, which uses Superwhisper
@@ -123,8 +129,26 @@ font_size = 0
 # Follow the current Omarchy theme, text size and window rounding, and
 # update when they change.
 follow_omarchy_theme = true
+# "omarchy" (your Omarchy theme), "dark" or "light".
+theme = "omarchy"
+# Hiding hides everything; false collapses the overlay to its bar instead.
+hide_everything = true
+
+[profile]
+# Who you are. Added to every prompt so answers fit you.
+name = ""
+about = ""
+
+[calendar]
+# Paste your calendar's private iCal address in the dashboard
+# (Settings > Calendar); it is kept in secrets.toml.
+# Minutes before a meeting to show a reminder (0: none).
+remind_minutes = 2
+days_ahead = 7
+refresh_minutes = 10
 
 # Add your own modes. Their prompt is added to Omarchly's base instructions.
+# Modes made in the dashboard (Manage modes) live in ~/.config/omarchly/modes/.
 # [[modes]]
 # name = "standup"
 # label = "Standup"
