@@ -835,10 +835,17 @@ impl Dashboard {
         let root = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         let left = gtk::Box::new(gtk::Orientation::Vertical, 6);
         left.add_css_class("page");
-        left.set_size_request(240, -1);
+        // A fixed column: its rows ask to expand, which would otherwise
+        // split the width with the editor and squeeze the mode's name.
+        left.set_size_request(260, -1);
+        left.set_hexpand(false);
         let new_btn = gtk::Button::with_label("＋ New mode");
         left.append(&label("Modes", &["page-title"]));
-        left.append(&wrapped("A mode tells Omarchly how to help: its instructions, notes template and reference files.", &["muted", "small"]));
+        // A wrapping label asks for its whole text on one line, which would
+        // make this column as wide as the sentence.
+        let about = wrapped("A mode tells Omarchly how to help: its instructions, notes template and reference files.", &["muted", "small"]);
+        about.set_max_width_chars(28);
+        left.append(&about);
         left.append(&new_btn);
         left.append(&self.modes_list);
         let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -866,6 +873,7 @@ impl Dashboard {
         }
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         self.me_name.add_css_class("page-title");
+        self.me_name.set_hexpand(true);
         head.append(&self.me_name);
         head.append(&self.me_active);
         content.append(&head);
@@ -1273,6 +1281,8 @@ impl Dashboard {
         let (scroll, c) = page("Models & keys", "Bring your own keys: they are saved only on this computer and sent only to their provider. There's no subscription.");
         for dd in [&self.m_fast, &self.m_reason] {
             dd.set_enable_search(true);
+            // Match anywhere in "Provider · model", not just the start.
+            dd.set_search_match_mode(gtk::StringFilterMatchMode::Substring);
             dd.set_expression(Some(gtk::PropertyExpression::new(gtk::StringObject::static_type(), None::<gtk::Expression>, "string")));
         }
         c.append(&setting_row("\u{f0e7}", "Fast model", "Live help: Assist, Say, quick questions.", &self.m_fast));

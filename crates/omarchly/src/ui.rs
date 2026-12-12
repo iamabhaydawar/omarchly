@@ -309,6 +309,10 @@ impl Ui {
         slot.append(&reason_btn);
         let model_dd = gtk::DropDown::new(Some(gtk::StringList::new(&[])), None::<gtk::Expression>);
         model_dd.set_enable_search(true);
+        // GTK matches from the start of the label by default, and every
+        // label starts with its provider ("Claude · …"), so typing "opus"
+        // found nothing. Match anywhere instead.
+        model_dd.set_search_match_mode(gtk::StringFilterMatchMode::Substring);
         model_dd.set_expression(Some(gtk::PropertyExpression::new(gtk::StringObject::static_type(), None::<gtk::Expression>, "string")));
         model_dd.set_factory(Some(&ellipsizing_factory(28)));
         model_dd.set_list_factory(Some(&ellipsizing_factory(60)));
