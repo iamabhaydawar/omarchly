@@ -10,7 +10,7 @@ An AI meeting copilot overlay for [Omarchy](https://omarchy.org) and Hyprland, w
 - writes meeting notes and saves every session, titled and searchable;
 - has a dashboard with upcoming meetings from your calendar, session history, a modes manager and every setting.
 
-It follows your Omarchy theme, never takes focus unless you're typing, and has a **detectable / undetectable** switch: undetectable (the default), it's drawn as a black box in screenshots, recordings and screen shares, the way banking apps hide themselves; detectable, it shows like any other window. Flip it with the eye button on the overlay (crossed out means undetectable), on the dashboard's home page, with `omarchly detectable`, or with a shortcut you choose. See [FEATURES.md](FEATURES.md) for how each feature maps to Cluely's, and [TESTING.md](TESTING.md) for a step-by-step test on Omarchy.
+It follows your Omarchy theme, never takes focus unless you're typing, and has a **detectable / undetectable** switch: undetectable (the default), every Omarchly window, the overlay and the dashboard alike, is drawn as a black box in screenshots, recordings and screen shares, the way banking apps hide themselves; detectable, it shows like any other window. Flip it with the eye button on the overlay (crossed out means undetectable), on the dashboard's home page, with `omarchly detectable`, or with a shortcut you choose. See [FEATURES.md](FEATURES.md) for how each feature maps to Cluely's, and [TESTING.md](TESTING.md) for a step-by-step test on Omarchy.
 
 > **Recording consent.** Omarchly transcribes other people's voices. Many places require everyone's consent before a conversation is recorded or transcribed. Tell the people you're talking to, and follow your workplace's and school's rules.
 

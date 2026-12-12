@@ -109,6 +109,8 @@ pub struct Dashboard {
     pub window: gtk::ApplicationWindow,
     cmd: async_channel::Sender<EngineCmd>,
     css: gtk::CssProvider,
+    mark: gtk::DrawingArea,
+    mark_colors: Rc<Cell<(gtk::gdk::RGBA, gtk::gdk::RGBA)>>,
     nav: RefCell<Vec<(String, gtk::Button)>>,
     stack: gtk::Stack,
     settings_stack: gtk::Stack,
@@ -215,6 +217,18 @@ fn label(text: &str, classes: &[&str]) -> gtk::Label {
         l.add_css_class(c);
     }
     l
+}
+
+/// A Nerd Font icon in a fixed-width cell, then the text, so a column of
+/// them lines up however wide each glyph is.
+fn icon_text(icon: &str, text: &str) -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    let i = gtk::Label::new(Some(icon));
+    i.add_css_class("icon");
+    i.set_xalign(0.0);
+    b.append(&i);
+    b.append(&label(text, &[]));
+    b
 }
 
 fn wrapped(text: &str, classes: &[&str]) -> gtk::Label {
@@ -374,7 +388,9 @@ impl Dashboard {
             nav: RefCell::new(Vec::new()),
             stack: gtk::Stack::builder().transition_type(gtk::StackTransitionType::Crossfade).transition_duration(120).hexpand(true).build(),
             settings_stack: gtk::Stack::builder().hexpand(true).vexpand(true).build(),
-            toast: label("", &["card"]),
+            toast: label("", &["toast"]),
+            mark: gtk::DrawingArea::new(),
+            mark_colors: Rc::new(Cell::new((gtk::gdk::RGBA::WHITE, gtk::gdk::RGBA::WHITE))),
             toast_rev: gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideUp).halign(gtk::Align::Center).valign(gtk::Align::End).margin_bottom(16).build(),
             toast_gen: Rc::new(Cell::new(0)),
             start_btn: gtk::Button::with_label("Start session"),
@@ -560,30 +576,29 @@ impl Dashboard {
         sidebar.add_css_class("sidebar");
         sidebar.set_size_request(210, -1);
         let mut nav = Vec::new();
-        let add_nav = |sidebar: &gtk::Box, nav: &mut Vec<(String, gtk::Button)>, id: &str, text: &str| {
+        let add_nav = |sidebar: &gtk::Box, nav: &mut Vec<(String, gtk::Button)>, id: &str, icon: &str, text: &str| {
             let b = gtk::Button::new();
-            let l = label(text, &[]);
-            b.set_child(Some(&l));
+            b.set_child(Some(&icon_text(icon, text)));
             sidebar.append(&b);
             nav.push((id.to_string(), b));
         };
-        add_nav(&sidebar, &mut nav, "home", "🏠  Home");
-        add_nav(&sidebar, &mut nav, "modes", "🗂  Manage modes");
+        add_nav(&sidebar, &mut nav, "home", "\u{f015}", "Home");
+        add_nav(&sidebar, &mut nav, "modes", "\u{f07c}", "Manage modes");
         sidebar.append(&label("SETTINGS", &["side-title"]));
-        let icons = ["⚙", "📅", "⌨", "👤", "🔒", "🌐", "🔑"];
+        let icons = ["\u{f013}", "\u{f073}", "\u{f11c}", "\u{f007}", "\u{f023}", "\u{f0ac}", "\u{f084}"];
         for ((id, text), icon) in PAGES.iter().zip(icons) {
-            add_nav(&sidebar, &mut nav, id, &format!("{icon}  {text}"));
+            add_nav(&sidebar, &mut nav, id, icon, text);
         }
         let spacer = gtk::Box::new(gtk::Orientation::Vertical, 0);
         spacer.set_vexpand(true);
         sidebar.append(&spacer);
         sidebar.append(&label("SUPPORT", &["side-title"]));
         let help = gtk::Button::new();
-        help.set_child(Some(&label("❓  Help and docs", &[])));
+        help.set_child(Some(&icon_text("\u{f059}", "Help and docs")));
         let overlay_btn = gtk::Button::new();
-        overlay_btn.set_child(Some(&label("🪟  Show the overlay", &[])));
+        overlay_btn.set_child(Some(&icon_text("\u{f2d0}", "Show the overlay")));
         let quit = gtk::Button::new();
-        quit.set_child(Some(&label("⏻  Quit Omarchly", &[])));
+        quit.set_child(Some(&icon_text("\u{f011}", "Quit Omarchly")));
         sidebar.append(&help);
         sidebar.append(&overlay_btn);
         sidebar.append(&quit);
@@ -636,13 +651,17 @@ impl Dashboard {
         let hero = gtk::Box::new(gtk::Orientation::Vertical, 14);
         hero.add_css_class("hero");
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        self.mark.add_css_class("mark");
+        self.mark.set_valign(gtk::Align::Center);
+        let colors = self.mark_colors.clone();
+        self.mark.set_draw_func(move |_, cr, w, h| crate::ui::draw_mark(cr, w, h, colors.get()));
         let title = label("Omarchly", &["app-title"]);
-        let refresh = gtk::Button::with_label("⟳");
+        let refresh = gtk::Button::with_label("\u{f021}");
         refresh.set_tooltip_text(Some("Refresh meetings and sessions"));
         refresh.add_css_class("pill");
         let vis = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         vis.add_css_class("card");
-        vis.append(&label("👁  Detectable", &["small"]));
+        vis.append(&icon_text("\u{f06e}", "Detectable"));
         vis.append(&self.home_visible);
         vis.set_valign(gtk::Align::Center);
         vis.set_tooltip_text(Some("On: Omarchly shows in screenshots, recordings and screen shares. Off (undetectable): it's a black box there."));
@@ -650,6 +669,7 @@ impl Dashboard {
         space.set_hexpand(true);
         self.start_btn.add_css_class("primary");
         self.start_btn.add_css_class("pill");
+        top.append(&self.mark);
         top.append(&title);
         top.append(&refresh);
         top.append(&vis);
@@ -695,7 +715,7 @@ impl Dashboard {
         if let Some(first) = content.first_child() {
             content.remove(&first);
         }
-        let back = gtk::Button::with_label("← All sessions");
+        let back = gtk::Button::with_label("\u{f060} All sessions");
         back.set_halign(gtk::Align::Start);
         back.add_css_class("pill");
         content.append(&back);
@@ -714,7 +734,7 @@ impl Dashboard {
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let copy_sum = gtk::Button::with_label("Copy notes");
         let copy_tr = gtk::Button::with_label("Copy transcript");
-        let email = gtk::Button::with_label("✉ Follow-up email");
+        let email = gtk::Button::with_label("\u{f0e0} Follow-up email");
         let md = gtk::Button::with_label("Open Markdown");
         let del = gtk::Button::with_label("Delete");
         del.add_css_class("danger");
@@ -934,30 +954,30 @@ impl Dashboard {
         let (scroll, c) = page("General", "How Omarchly works for you.");
         let version = gtk::Box::new(gtk::Orientation::Vertical, 2);
         version.append(&self.g_update_btn);
-        c.append(&setting_row("⬇", &format!("Omarchly {}", env!("CARGO_PKG_VERSION")), "Checks the folder you installed from for new commits.", &version));
+        c.append(&setting_row("\u{f019}", &format!("Omarchly {}", env!("CARGO_PKG_VERSION")), "Checks the folder you installed from for new commits.", &version));
         c.append(&self.g_update);
-        c.append(&setting_row("👁", "Detectable", "On: Omarchly shows in screenshots, recordings and screen shares. Off (undetectable): it's drawn as a black box there, like a banking app.", &self.g_visible));
-        c.append(&setting_row("💬", "Chat outside sessions", "Ask and Assist work even when no session is running.", &self.g_chat));
-        c.append(&setting_row("🌓", "Color theme", "Follow your Omarchy theme, or always dark or light.", &self.g_theme));
+        c.append(&setting_row("\u{f06e}", "Detectable", "On: Omarchly shows in screenshots, recordings and screen shares. Off (undetectable): it's drawn as a black box there, like a banking app.", &self.g_visible));
+        c.append(&setting_row("\u{f075}", "Chat outside sessions", "Ask and Assist work even when no session is running.", &self.g_chat));
+        c.append(&setting_row("\u{f042}", "Color theme", "Follow your Omarchy theme, or always dark or light.", &self.g_theme));
 
         c.append(&label("Audio", &["section-title"]));
         c.append(&wrapped("Test your microphone before you hop into a call.", &["muted", "small"]));
-        c.append(&setting_row("🎙", "Microphone", "What you say is transcribed as \"You\".", &self.g_mic));
-        c.append(&setting_row("🔊", "Call audio", "What your speakers play (the other people) is transcribed as \"Them\".", &self.g_system));
+        c.append(&setting_row("\u{f130}", "Microphone", "What you say is transcribed as \"You\".", &self.g_mic));
+        c.append(&setting_row("\u{f028}", "Call audio", "What your speakers play (the other people) is transcribed as \"Them\".", &self.g_system));
         let test = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         self.g_level.set_size_request(160, -1);
         self.g_level.set_valign(gtk::Align::Center);
         test.append(&self.g_level);
         test.append(&self.g_test);
-        c.append(&setting_row("📶", "Test microphone", "Speak and watch the level for up to 30 seconds.", &test));
+        c.append(&setting_row("\u{f012}", "Test microphone", "Speak and watch the level for up to 30 seconds.", &test));
 
         let adv = gtk::Box::new(gtk::Orientation::Vertical, 8);
         adv.set_margin_top(8);
-        adv.append(&setting_row("🖥", "Use the screen", "Attach a screenshot to Assist and questions (slower, but sees what you see).", &self.g_screen));
-        adv.append(&setting_row("🫥", "Hide everything when hiding", "Off: hiding collapses the overlay to its bar instead.", &self.g_hide_all));
-        adv.append(&setting_row("⏻", "Open Omarchly when you log in", "Starts hidden, so the first shortcut is instant.", &self.g_login));
-        adv.append(&setting_row("✨", "Suggest answers by itself", "When the other side asks a question, suggest what to say.", &self.g_auto));
-        adv.append(&setting_row("⏱", "End idle sessions after (minutes)", "No speech and no questions for this long ends the session. 0 never ends it.", &self.g_idle));
+        adv.append(&setting_row("\u{f108}", "Use the screen", "Attach a screenshot to Assist and questions (slower, but sees what you see).", &self.g_screen));
+        adv.append(&setting_row("\u{f070}", "Hide everything when hiding", "Off: hiding collapses the overlay to its bar instead.", &self.g_hide_all));
+        adv.append(&setting_row("\u{f011}", "Open Omarchly when you log in", "Starts hidden, so the first shortcut is instant.", &self.g_login));
+        adv.append(&setting_row("\u{f0d0}", "Suggest answers by itself", "When the other side asks a question, suggest what to say.", &self.g_auto));
+        adv.append(&setting_row("\u{f017}", "End idle sessions after (minutes)", "No speech and no questions for this long ends the session. 0 never ends it.", &self.g_idle));
         let expander = gtk::Expander::builder().label("Advanced").child(&adv).build();
         expander.set_margin_top(12);
         c.append(&expander);
@@ -1046,8 +1066,8 @@ impl Dashboard {
         row.append(&link);
         row.append(&unlink);
         c.append(&row);
-        c.append(&setting_row("⏰", "Reminder (minutes before)", "A notification with a button to start Omarchly. 0 turns reminders off.", &self.c_remind));
-        c.append(&setting_row("📆", "Days ahead", "How far ahead to look for meetings.", &self.c_days));
+        c.append(&setting_row("\u{f0f3}", "Reminder (minutes before)", "A notification with a button to start Omarchly. 0 turns reminders off.", &self.c_remind));
+        c.append(&setting_row("\u{f133}", "Days ahead", "How far ahead to look for meetings.", &self.c_days));
         c.append(&label("Next meetings", &["section-title"]));
         c.append(&self.c_list);
 
@@ -1092,7 +1112,7 @@ impl Dashboard {
             controls.append(&entry);
             controls.append(&record);
             controls.append(&reset);
-            c.append(&setting_row("⌨", b.label, "", &controls));
+            c.append(&setting_row("\u{f11c}", b.label, "", &controls));
             let id = b.id.to_string();
             let d = self.clone();
             let i2 = id.clone();
@@ -1180,18 +1200,18 @@ impl Dashboard {
 
     fn build_privacy(self: &Rc<Self>) -> gtk::Widget {
         let (scroll, c) = page("Privacy & data", "Everything stays on this computer except what you send to the model and transcription providers you choose.");
-        c.append(&setting_row("👁", "Detectable", "Off (undetectable): Omarchly is a black box in screenshots, recordings and screen shares. Also the eye button on the overlay, or omarchly detectable.", &self.x_visible));
-        c.append(&setting_row("💾", "Save sessions", "Transcripts, answers and notes go to ~/.local/share/omarchly/sessions.", &self.x_save));
-        c.append(&setting_row("🗓", "Keep sessions for", "Older sessions are deleted when Omarchly starts.", &self.x_keep));
+        c.append(&setting_row("\u{f06e}", "Detectable", "Off (undetectable): Omarchly is a black box in screenshots, recordings and screen shares. Also the eye button on the overlay, or omarchly detectable.", &self.x_visible));
+        c.append(&setting_row("\u{f0c7}", "Save sessions", "Transcripts, answers and notes go to ~/.local/share/omarchly/sessions.", &self.x_save));
+        c.append(&setting_row("\u{f133}", "Keep sessions for", "Older sessions are deleted when Omarchly starts.", &self.x_keep));
         let open = gtk::Button::with_label("Open folder");
-        c.append(&setting_row("📁", "Sessions folder", "Each session is a Markdown file plus a JSON copy for the dashboard.", &open));
+        c.append(&setting_row("\u{f07b}", "Sessions folder", "Each session is a Markdown file plus a JSON copy for the dashboard.", &open));
         let del_all = gtk::Button::with_label("Delete all…");
         del_all.add_css_class("danger");
-        c.append(&setting_row("🗑", "Delete all sessions", "Removes every saved session from this computer.", &del_all));
+        c.append(&setting_row("\u{f1f8}", "Delete all sessions", "Removes every saved session from this computer.", &del_all));
         let forget = gtk::Button::with_label("Forget…");
         forget.add_css_class("danger");
         c.append(&setting_row(
-            "🔑",
+            "\u{f084}",
             "Saved keys and calendar address",
             &format!("Kept in {} (readable only by you).", paths::secrets_file().display()),
             &forget,
@@ -1233,8 +1253,8 @@ impl Dashboard {
 
     fn build_language(self: &Rc<Self>) -> gtk::Widget {
         let (scroll, c) = page("Language", "Omarchly's menus are in English. Choose the language you speak and the language for answers and notes.");
-        c.append(&setting_row("🎙", "Transcription language", "The language spoken in your meetings. Setting it helps Whisper; automatic works for most.", &self.l_stt));
-        c.append(&setting_row("💬", "Answer language", "For answers and meeting notes. Changing it mid-session makes answers mix languages.", &self.l_out));
+        c.append(&setting_row("\u{f130}", "Transcription language", "The language spoken in your meetings. Setting it helps Whisper; automatic works for most.", &self.l_stt));
+        c.append(&setting_row("\u{f075}", "Answer language", "For answers and meeting notes. Changing it mid-session makes answers mix languages.", &self.l_out));
         let d = self.clone();
         self.l_stt.connect_selected_notify(move |dd| {
             let code = LANGS.get(dd.selected() as usize).map(|l| l.0).unwrap_or("");
@@ -1255,12 +1275,12 @@ impl Dashboard {
             dd.set_enable_search(true);
             dd.set_expression(Some(gtk::PropertyExpression::new(gtk::StringObject::static_type(), None::<gtk::Expression>, "string")));
         }
-        c.append(&setting_row("⚡", "Fast model", "Live help: Assist, Say, quick questions.", &self.m_fast));
-        c.append(&setting_row("🧠", "Reasoning model", "Used when Reasoning is on, for hard questions.", &self.m_reason));
-        c.append(&setting_row("🎚", "Claude effort: quick answers", "How hard Claude thinks for live help.", &self.m_effort));
-        c.append(&setting_row("🎚", "Claude effort: reasoning", "When Reasoning is on.", &self.m_reason_effort));
-        c.append(&setting_row("🎚", "Claude effort: notes", "For meeting notes.", &self.m_notes_effort));
-        c.append(&setting_row("🚀", "Claude fast mode", "Faster output from Claude Opus 5.5 at twice the price.", &self.m_fast_mode));
+        c.append(&setting_row("\u{f0e7}", "Fast model", "Live help: Assist, Say, quick questions.", &self.m_fast));
+        c.append(&setting_row("\u{f0eb}", "Reasoning model", "Used when Reasoning is on, for hard questions.", &self.m_reason));
+        c.append(&setting_row("\u{f1de}", "Claude effort: quick answers", "How hard Claude thinks for live help.", &self.m_effort));
+        c.append(&setting_row("\u{f1de}", "Claude effort: reasoning", "When Reasoning is on.", &self.m_reason_effort));
+        c.append(&setting_row("\u{f1de}", "Claude effort: notes", "For meeting notes.", &self.m_notes_effort));
+        c.append(&setting_row("\u{f135}", "Claude fast mode", "Faster output from Claude Opus 5.5 at twice the price.", &self.m_fast_mode));
         c.append(&self.m_creds);
         c.append(&label("Your keys", &["section-title"]));
         c.append(&wrapped("Claude also works with your `ant auth login` sign-in. OpenAI, Gemini and OpenRouter need an API key. Ollama and LM Studio need none: start them and their models appear. Leave a field blank to keep the saved key.", &["muted", "small"]));
@@ -1405,7 +1425,7 @@ impl Dashboard {
                     self.p_files.append(&label("No context notes yet.", &["muted", "small"]));
                 }
                 for doc in docs {
-                    self.p_files.append(&label(&format!("📄 {}  ({} characters)", doc.name, doc.text.chars().count()), &["small"]));
+                    self.p_files.append(&label(&format!("\u{f15b} {}  ({} characters)", doc.name, doc.text.chars().count()), &["small"]));
                 }
             }
             "models" => {
@@ -1498,8 +1518,11 @@ impl Dashboard {
         self.m_creds.set_text(text);
     }
 
-    pub fn apply_palette(&self, p: &Palette) {
-        self.css.load_from_string(&theme::dashboard_css(p));
+    pub fn apply_palette(&self, p: &Palette, shell: &theme::Shell) {
+        self.css.load_from_string(&theme::dashboard_css(p, shell));
+        let color = |hex: &str| gtk::gdk::RGBA::parse(hex).unwrap_or(gtk::gdk::RGBA::WHITE);
+        self.mark_colors.set((color(&p.accent), color(&p.bright_foreground)));
+        self.mark.queue_draw();
     }
 
     pub fn mic_level(&self, level: Option<f32>) {
@@ -1556,8 +1579,8 @@ impl Dashboard {
         }
         match &st.meetings_error {
             Some(e) => {
-                self.c_status.set_text(&format!("⚠ {e}"));
-                self.meetings_box.append(&wrapped(&format!("⚠ {e}"), &["warn", "small"]));
+                self.c_status.set_text(&format!("\u{f071} {e}"));
+                self.meetings_box.append(&wrapped(&format!("\u{f071} {e}"), &["warn", "small"]));
             }
             None => self.c_status.set_text(&format!("Connected. {} meeting(s) in the next {} days.", st.meetings.len(), st.config.calendar.days_ahead.max(1))),
         }
@@ -1772,7 +1795,7 @@ impl Dashboard {
         if let Some(e) = error {
             let target = if kind == "notes" { &self.sv_notes } else { &self.sv_reply };
             clear(target);
-            target.append(&wrapped(&format!("⚠ {e}"), &["error"]));
+            target.append(&wrapped(&format!("\u{f071} {e}"), &["error"]));
             return;
         }
         match kind {
@@ -1838,12 +1861,12 @@ impl Dashboard {
         for m in &st.modes {
             let b = gtk::Button::new();
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let l = label(&format!("📄 {}", m.label), &[]);
+            let l = label(&format!("\u{f15b} {}", m.label), &[]);
             l.set_hexpand(true);
             l.set_ellipsize(gtk::pango::EllipsizeMode::End);
             row.append(&l);
             if m.name == st.mode {
-                row.append(&label("✓", &["ok"]));
+                row.append(&label("\u{f00c}", &["ok"]));
             }
             b.set_child(Some(&row));
             b.add_css_class("flat");
@@ -1908,7 +1931,7 @@ impl Dashboard {
     fn update_active_button(&self) {
         let st = self.state.borrow();
         let active = st.editing.is_some() && st.editing.as_deref() == Some(st.mode.as_str());
-        self.me_active.set_label(if active { "✓ Active" } else { "Set active" });
+        self.me_active.set_label(if active { "\u{f00c} Active" } else { "Set active" });
         self.me_active.set_sensitive(!active);
         let deletable = st.editing.as_ref().map(|n| paths::mode_has_folder(n)).unwrap_or(false);
         let builtin = st.editing.as_ref().map(|n| prompts::builtin_modes().iter().any(|m| &m.name == n)).unwrap_or(false);
@@ -1920,7 +1943,7 @@ impl Dashboard {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let t = gtk::Entry::builder().placeholder_text("Section title").text(title).width_chars(20).build();
         let i = gtk::Entry::builder().placeholder_text("Instructions for Omarchly").text(instructions).hexpand(true).build();
-        let x = gtk::Button::with_label("✕");
+        let x = gtk::Button::with_label("\u{f00d}");
         x.set_tooltip_text(Some("Delete section"));
         row.append(&t);
         row.append(&i);
@@ -1951,7 +1974,7 @@ impl Dashboard {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             row.add_css_class("card");
             let size = std::fs::metadata(&f).map(|m| omarchly_core::attach::human_bytes(m.len())).unwrap_or_default();
-            let n = label(&format!("📄 {}", f.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()), &[]);
+            let n = label(&format!("\u{f15b} {}", f.file_name().map(|x| x.to_string_lossy().into_owned()).unwrap_or_default()), &[]);
             n.set_hexpand(true);
             n.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
             row.append(&n);

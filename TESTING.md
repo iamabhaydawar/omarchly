@@ -89,6 +89,7 @@ If nothing starts, run `omarchy-dictation start` in a terminal to check the back
 | share your screen in a browser call (or record with OBS) | the overlay is a black rectangle in the shared image |
 | click the crossed-out eye on the overlay bar (it turns into an open eye) | a notice says it's detectable; the overlay now shows in the share |
 | press Omarchy's screenshot key (or `grim /tmp/t.png`) with the eye crossed out, then open | crossed out: the overlay is a black box in the image; open: it's in the image |
+| open the dashboard (SUPER+ALT+D) and take a screenshot with the eye crossed out, then open | crossed out: the dashboard is a black box too, even right after it opens; open: it's in the image |
 | `omarchly detectable off`, `omarchly detectable on`, `omarchly detectable` | hidden, shown, toggled; the overlay button and the dashboard switch follow |
 | Settings > Keybinds → give "Detectable / undetectable" a key, press it | it toggles |
 | Settings > Privacy & data → Save sessions off | nothing new is written to the sessions folder |

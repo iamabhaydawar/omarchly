@@ -221,6 +221,9 @@ pub fn parse_colors_toml(text: &str) -> Palette {
 
 /// The overlay stylesheet for a palette and the shell's tokens.
 ///
+/// GTK's Adwaita paints controls with `background-image`, which covers a
+/// `background-color`, so every fill here clears the image first.
+///
 /// Type sizes are the shell's scale off `base-size` (caption 0.833, body
 /// 1, title 1.167, heading 1.333), spacing grows with it the way the
 /// shell's does, and every corner takes Hyprland's rounding, with small
@@ -243,7 +246,7 @@ pub fn css(p: &Palette, ui: &UiConfig, shell: &Shell) -> String {
         r#"
 window.omarchly-window {{ background: transparent; box-shadow: none; }}
 .omarchly-panel {{
-  background-color: {bg};
+  background-image: none; background-color: {bg};
   color: {fg};
   border: {frame_w}px solid {accent};
   border-radius: {radius}px;
@@ -253,7 +256,7 @@ window.omarchly-window {{ background: transparent; box-shadow: none; }}
 }}
 .omarchly-panel * {{ outline-style: none; outline-width: 0; }}
 .omarchly-panel.drop {{ border-style: dashed; }}
-.omarchly-panel selection, .omarchly-panel entry selection {{ background-color: {sel_fill}; color: {bright}; }}
+.omarchly-panel selection, .omarchly-panel entry selection {{ background-image: none; background-color: {sel_fill}; color: {bright}; }}
 
 .bar {{ min-height: {control_h}px; }}
 .mark {{ min-width: {heading}px; min-height: {heading}px; margin-right: {pad_y}px; }}
@@ -265,18 +268,18 @@ window.omarchly-window {{ background: transparent; box-shadow: none; }}
 .omarchly-panel button, .omarchly-panel dropdown > button, .omarchly-panel menubutton > button {{
   min-height: {control_h}px; min-width: 0; padding: 0 {pad_x}px;
   border-radius: {radius}px;
-  background-color: {n_fill}; color: {fg};
+  background-image: none; background-color: {n_fill}; color: {fg};
   border: {border_w}px solid {n_border};
   box-shadow: none; text-shadow: none; -gtk-icon-shadow: none;
   font-weight: 400; font-size: {body}px;
   transition: background-color 120ms ease-out, border-color 120ms ease-out;
 }}
 .omarchly-panel button:hover, .omarchly-panel dropdown > button:hover, .omarchly-panel menubutton > button:hover {{
-  background-color: {h_fill}; border-color: {h_border};
+  background-image: none; background-color: {h_fill}; border-color: {h_border};
 }}
-.omarchly-panel button:active, .omarchly-panel dropdown > button:active {{ background-color: {p_fill}; }}
+.omarchly-panel button:active, .omarchly-panel dropdown > button:active {{ background-image: none; background-color: {p_fill}; }}
 .omarchly-panel button.active, .omarchly-panel button:checked {{
-  background-color: {s_fill}; color: {accent}; font-weight: 700; border-color: transparent;
+  background-image: none; background-color: {s_fill}; color: {accent}; font-weight: 700; border-color: transparent;
 }}
 .omarchly-panel button.active:hover, .omarchly-panel button:checked:hover {{ border-color: {h_border}; }}
 .omarchly-panel button.icon {{ padding: 0 {icon_pad}px; }}
@@ -292,7 +295,7 @@ window.omarchly-window {{ background: transparent; box-shadow: none; }}
 .chips {{ margin-top: {gap}px; }}
 .chip {{ border: {border_w}px solid {n_border}; border-radius: {small_radius}px; padding: 0 2px 0 {pad_y}px; font-size: {small}px; }}
 .chip .uploaded {{ color: {accent}; }}
-.chip button.icon {{ min-height: {small_h}px; padding: 0 {pad_y}px; border-color: transparent; background-color: transparent; }}
+.chip button.icon {{ min-height: {small_h}px; padding: 0 {pad_y}px; border-color: transparent; background-image: none; background-color: transparent; }}
 
 .notice {{ color: {yellow}; margin-top: {pad_y}px; font-size: {small}px; }}
 .error {{ color: {red}; }}
@@ -308,17 +311,17 @@ window.omarchly-window {{ background: transparent; box-shadow: none; }}
 .md-h2 {{ font-size: {title}px; font-weight: 700; }}
 .md-h3, .md-h4 {{ font-size: {subtitle}px; font-weight: 700; }}
 .md-quote {{ border-left: 2px solid {accent}; padding-left: {pad_x}px; color: {muted}; }}
-.md-code {{ background-color: {code_bg}; border: 1px solid {line}; border-radius: {small_radius}px; padding: {pad_y}px {pad_x}px; }}
+.md-code {{ background-image: none; background-color: {code_bg}; border: 1px solid {line}; border-radius: {small_radius}px; padding: {pad_y}px {pad_x}px; }}
 .md-code-lang {{ color: {muted}; font-size: {caption}px; }}
 .md-code .code {{ color: {bright}; font-size: {small}px; }}
 .md-code button {{ min-height: {small_h}px; padding: 0 {pad_y}px; font-size: {caption}px; }}
 .md-table {{ border: 1px solid {line}; border-radius: {small_radius}px; padding: 2px; }}
 .md-table label {{ padding: 2px {pad_y}px; }}
 .md-table label.head {{ font-weight: 700; color: {accent}; }}
-separator {{ background-color: {line}; min-height: 1px; margin: {pad_y}px 0; }}
+separator {{ background-image: none; background-color: {line}; min-height: 1px; margin: {pad_y}px 0; }}
 
 entry {{
-  background-color: {n_fill}; color: {bright};
+  background-image: none; background-color: {n_fill}; color: {bright};
   border: {border_w}px solid {n_border}; border-radius: {radius}px;
   min-height: {control_h}px; padding: 0 {pad_x}px;
   caret-color: {accent}; box-shadow: none; font-size: {body}px;
@@ -329,41 +332,41 @@ entry > image {{ color: {muted}; }}
 
 switch {{
   min-height: {switch_h}px; min-width: {switch_w}px;
-  background-color: {s_fill}; border: {border_w}px solid {n_border}; border-radius: 999px;
+  background-image: none; background-color: {s_fill}; border: {border_w}px solid {n_border}; border-radius: 999px;
   box-shadow: none; transition: background-color 120ms ease-out;
 }}
-switch:checked {{ background-color: {accent}; border-color: {accent}; }}
+switch:checked {{ background-image: none; background-color: {accent}; border-color: {accent}; }}
 switch > slider {{
   min-width: {knob}px; min-height: {knob}px; margin: 2px;
-  background-color: {fg}; border: none; border-radius: 999px; box-shadow: none;
+  background-image: none; background-color: {fg}; border: none; border-radius: 999px; box-shadow: none;
 }}
-switch:checked > slider {{ background-color: {bg_solid}; }}
+switch:checked > slider {{ background-image: none; background-color: {bg_solid}; }}
 switch > image {{ color: transparent; -gtk-icon-size: 0; }}
 
 .settings .section {{ font-weight: 700; color: {accent}; margin-top: {gap}px; }}
 .settings .hint {{ color: {muted}; font-size: {small}px; }}
 
 scrollbar, scrollbar > range, scrollbar > range > trough {{ background: transparent; border: none; box-shadow: none; }}
-scrollbar > range > trough > slider {{ min-width: 4px; min-height: {control_h}px; margin: 0; background-color: {line_strong}; border: none; border-radius: 999px; }}
-scrollbar > range > trough > slider:hover {{ background-color: {fg}; }}
+scrollbar > range > trough > slider {{ min-width: 4px; min-height: {control_h}px; margin: 0; background-image: none; background-color: {line_strong}; border: none; border-radius: 999px; }}
+scrollbar > range > trough > slider:hover {{ background-image: none; background-color: {fg}; }}
 
 popover {{ background: transparent; }}
 popover > contents {{
-  background-color: {bg_solid}; color: {fg};
+  background-image: none; background-color: {bg_solid}; color: {fg};
   border: {frame_w}px solid {accent}; border-radius: {radius}px;
   padding: {pad_y}px; box-shadow: none;
   font-family: monospace; font-size: {body}px;
 }}
-popover > contents button.flat {{ background-color: transparent; border-color: transparent; border-radius: {small_radius}px; }}
-popover > contents button.flat:hover {{ background-color: {h_fill}; }}
+popover > contents button.flat {{ background-image: none; background-color: transparent; border-color: transparent; border-radius: {small_radius}px; }}
+popover > contents button.flat:hover {{ background-image: none; background-color: {h_fill}; }}
 popover.menu listview > row {{ padding: {pad_y}px {pad_x}px; border-radius: {small_radius}px; color: {fg}; }}
-popover.menu listview > row:hover {{ background-color: {h_fill}; }}
-popover.menu listview > row:selected {{ background-color: {s_fill}; color: {accent}; font-weight: 700; }}
+popover.menu listview > row:hover {{ background-image: none; background-color: {h_fill}; }}
+popover.menu listview > row:selected {{ background-image: none; background-color: {s_fill}; color: {accent}; font-weight: 700; }}
 popover.menu listview > row:selected label {{ color: {accent}; }}
 popover.menu entry {{ margin-bottom: {pad_y}px; }}
 
 tooltip, tooltip.background {{
-  background-color: {tip_bg}; color: {fg};
+  background-image: none; background-color: {tip_bg}; color: {fg};
   border: 1px solid {fg}; border-radius: {radius}px;
   padding: {pad_y}px {pad_x}px; box-shadow: none;
   font-family: monospace; font-size: {small}px;
@@ -397,68 +400,126 @@ tooltip label, tooltip.background label {{ color: {fg}; padding: 0; }}
     )
 }
 
-/// The dashboard window: opaque, roomy, the same colors as the overlay.
-pub fn dashboard_css(p: &Palette) -> String {
+/// The dashboard's stylesheet: the same Omarchy look as the overlay (the
+/// shell's type scale off `base-size`, monospace, Hyprland's rounding, the
+/// control states from `shell.toml`), laid out as a normal window. The
+/// selected page reads like a selected row in Omarchy's launcher.
+pub fn dashboard_css(p: &Palette, shell: &Shell) -> String {
+    let base = shell.base_size.clamp(6.0, 48.0);
+    let px = |mult: f64| (base * mult).round().max(1.0) as i32;
+    let (caption, small, body, subtitle, title, heading, display) = (px(0.833), px(0.917), px(1.0), px(1.083), px(1.167), px(1.333), px(2.0));
+    let scale = (base / 12.0).max(1.0 / 12.0);
+    let sp = |n: f64| (n * scale).round().max(0.0) as i32;
+    let radius = shell.radius.max(0);
+    let small_radius = radius.min(4);
+    let bw = shell.normal_border_width.max(0);
     format!(
         r#"
-window.omarchly-dashboard {{ background-color: {bg}; color: {fg}; }}
-.omarchly-dashboard label {{ color: {fg}; }}
-.omarchly-dashboard .sidebar {{ background-color: {side}; border-right: 1px solid {line}; padding: 10px 8px; }}
-.omarchly-dashboard .sidebar button {{ background: none; border: none; box-shadow: none; padding: 7px 10px; border-radius: 8px; color: {fg}; }}
-.omarchly-dashboard .sidebar button:hover {{ background: {hover}; }}
-.omarchly-dashboard .sidebar button.selected {{ background: {sel}; color: {bright}; font-weight: 700; }}
-.omarchly-dashboard .side-title {{ color: {muted}; font-size: 0.85em; font-weight: 700; margin: 12px 10px 4px 10px; }}
-.omarchly-dashboard .page {{ padding: 22px 30px; }}
-.omarchly-dashboard .hero {{ background-color: {side}; border-bottom: 1px solid {line}; padding: 20px 30px; }}
-.omarchly-dashboard .app-title {{ font-size: 1.7em; font-weight: 300; color: {bright}; }}
-.omarchly-dashboard .page-title {{ font-size: 1.35em; font-weight: 800; color: {bright}; }}
-.omarchly-dashboard .section-title {{ font-weight: 800; color: {bright}; margin-top: 14px; }}
+window.omarchly-dashboard {{ background-image: none; background-color: {bg}; color: {fg}; font-family: monospace; font-size: {body}px; }}
+.omarchly-dashboard * {{ outline-style: none; outline-width: 0; }}
+
+.omarchly-dashboard .sidebar {{ background-image: none; background-color: {side}; border-right: 1px solid {line}; padding: {pad_x}px {pad_y}px; }}
+.omarchly-dashboard .sidebar button {{
+  background-image: none; background-color: transparent; border: {bw}px solid transparent; box-shadow: none;
+  border-radius: {radius}px; min-height: {control_h}px; padding: 0 {pad_x}px;
+}}
+.omarchly-dashboard .sidebar button:hover {{ background-image: none; background-color: {h_fill}; border-color: {h_border}; }}
+.omarchly-dashboard .sidebar button.selected {{ background-image: none; background-color: {h_fill}; border-color: {h_border}; }}
+.omarchly-dashboard .sidebar button.selected label {{ color: {accent}; font-weight: 700; }}
+.omarchly-dashboard .icon {{ min-width: {icon_w}px; color: {muted}; }}
+.omarchly-dashboard .sidebar button.selected .icon {{ color: {accent}; }}
+.omarchly-dashboard .side-title {{ color: {muted}; font-size: {caption}px; font-weight: 700; margin: {gap}px {pad_x}px {xs}px {pad_x}px; }}
+
+.omarchly-dashboard .page {{ padding: {page_y}px {page_x}px; }}
+.omarchly-dashboard .hero {{ border-bottom: 1px solid {line}; padding: {page_y}px {page_x}px; }}
+.omarchly-dashboard .app-title {{ font-size: {display}px; font-weight: 700; color: {accent}; }}
+.omarchly-dashboard .mark {{ min-width: {display}px; min-height: {display}px; }}
+.omarchly-dashboard .page-title {{ font-size: {heading}px; font-weight: 700; color: {accent}; }}
+.omarchly-dashboard .section-title {{ font-size: {subtitle}px; font-weight: 700; color: {bright}; margin-top: {gap}px; }}
 .omarchly-dashboard .muted, .omarchly-dashboard label.muted {{ color: {muted}; }}
-.omarchly-dashboard .small {{ font-size: 0.9em; }}
-.omarchly-dashboard .day {{ color: {muted}; font-weight: 700; font-size: 0.9em; margin-top: 16px; margin-bottom: 4px; }}
-.omarchly-dashboard .card {{ background-color: {card}; border: 1px solid {line}; border-radius: 12px; padding: 12px 14px; }}
-.omarchly-dashboard .setting {{ background-color: {card}; border: 1px solid {line}; border-radius: 12px; padding: 10px 14px; }}
-.omarchly-dashboard .setting-icon {{ background-color: {hover}; border-radius: 10px; min-width: 40px; min-height: 40px; font-size: 1.2em; }}
+.omarchly-dashboard .small {{ font-size: {small}px; }}
+.omarchly-dashboard .day {{ color: {muted}; font-weight: 700; font-size: {caption}px; margin-top: {page_y}px; margin-bottom: {xs}px; }}
+.omarchly-dashboard .card, .omarchly-dashboard .setting {{
+  background-image: none; background-color: {n_fill}; border: 1px solid {line}; border-radius: {radius}px; padding: {pad_y}px {pad_x}px;
+}}
+.omarchly-dashboard .setting {{ padding: {pad_x}px {pad_x}px; }}
+.omarchly-dashboard .setting-icon {{ min-width: {icon_box}px; font-size: {title}px; color: {accent}; }}
 .omarchly-dashboard .setting-title {{ font-weight: 700; color: {bright}; }}
-.omarchly-dashboard button.session-row {{ background: none; border: none; box-shadow: none; border-radius: 10px; padding: 9px 12px; }}
-.omarchly-dashboard button.session-row:hover {{ background: {hover}; }}
+.omarchly-dashboard .toast {{ background-image: none; background-color: {bg}; border: {frame}px solid {accent}; border-radius: {radius}px; padding: {pad_y}px {pad_x}px; }}
 .omarchly-dashboard .row-title {{ font-weight: 700; color: {bright}; }}
-.omarchly-dashboard .badge {{ background-color: {hover}; border-radius: 8px; padding: 1px 8px; font-family: monospace; font-weight: 700; color: {bright}; }}
-.omarchly-dashboard button {{ border-radius: 9px; }}
-.omarchly-dashboard button.primary {{ background: {accent}; color: {on_accent}; font-weight: 700; padding: 8px 22px; border: none; box-shadow: 0 2px 12px {glow}; }}
-.omarchly-dashboard button.primary label {{ color: {on_accent}; }}
-.omarchly-dashboard button.primary.live {{ background: {red}; box-shadow: 0 2px 12px {red_glow}; }}
-.omarchly-dashboard button.danger, .omarchly-dashboard button.danger label {{ color: {red}; }}
-.omarchly-dashboard button.pill {{ border-radius: 999px; padding: 4px 12px; }}
+.omarchly-dashboard .badge {{ border: 1px solid {n_border}; border-radius: {small_radius}px; padding: 0 {pad_y}px; font-weight: 700; color: {bright}; }}
+.omarchly-dashboard .keycap {{ border: 1px solid {n_border}; border-radius: {small_radius}px; padding: 0 {pad_y}px; color: {bright}; }}
+.omarchly-dashboard .news {{ border: 1px solid {green}; border-radius: {small_radius}px; padding: 0 {pad_y}px; color: {green}; }}
 .omarchly-dashboard .live-dot {{ color: {red}; }}
 .omarchly-dashboard .ok {{ color: {green}; }}
 .omarchly-dashboard .warn {{ color: {yellow}; }}
 .omarchly-dashboard .error {{ color: {red}; }}
-.omarchly-dashboard .mono {{ font-family: monospace; }}
-.omarchly-dashboard textview, .omarchly-dashboard textview text {{ background-color: {input}; color: {bright}; }}
-.omarchly-dashboard .editor {{ border: 1px solid {line}; border-radius: 10px; padding: 8px; background-color: {input}; }}
-.omarchly-dashboard .keycap {{ font-family: monospace; background-color: {hover}; border: 1px solid {line}; border-radius: 6px; padding: 2px 8px; color: {bright}; }}
-.omarchly-dashboard levelbar block.filled {{ background-color: {green}; }}
-.omarchly-dashboard .news {{ background-color: {news_bg}; color: {green}; border-radius: 8px; padding: 3px 10px; }}
+
+.omarchly-dashboard button, .omarchly-dashboard dropdown > button, .omarchly-dashboard menubutton > button {{
+  min-height: {control_h}px; min-width: 0; padding: 0 {pad_x}px; border-radius: {radius}px;
+  background-image: none; background-color: {n_fill}; color: {fg}; border: {bw}px solid {n_border};
+  box-shadow: none; text-shadow: none; -gtk-icon-shadow: none; font-weight: 400;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out;
+}}
+.omarchly-dashboard button:hover, .omarchly-dashboard dropdown > button:hover {{ background-image: none; background-color: {h_fill}; border-color: {h_border}; }}
+.omarchly-dashboard button:active {{ background-image: none; background-color: {p_fill}; }}
+.omarchly-dashboard button:checked {{ background-image: none; background-color: {s_fill}; color: {accent}; font-weight: 700; }}
+.omarchly-dashboard button.flat {{ background-image: none; background-color: transparent; border-color: transparent; }}
+.omarchly-dashboard button.flat:hover {{ background-image: none; background-color: {h_fill}; border-color: {h_border}; }}
+.omarchly-dashboard button.primary {{ background-image: none; background-color: {accent}; border-color: {accent}; color: {on_accent}; font-weight: 700; padding: 0 {page_x}px; }}
+.omarchly-dashboard button.primary label {{ color: {on_accent}; }}
+.omarchly-dashboard button.primary:hover {{ background-image: none; background-color: {accent_hover}; border-color: {accent_hover}; }}
+.omarchly-dashboard button.primary.live {{ background-image: none; background-color: {red}; border-color: {red}; }}
+.omarchly-dashboard button.danger, .omarchly-dashboard button.danger label {{ color: {red}; }}
+.omarchly-dashboard button.danger:hover {{ border-color: {red}; }}
+.omarchly-dashboard button.session-row {{ background-image: none; background-color: transparent; border-color: transparent; padding: {pad_y}px {pad_x}px; }}
+.omarchly-dashboard button.session-row:hover {{ background-image: none; background-color: {h_fill}; border-color: {h_border}; }}
+.omarchly-dashboard dropdown arrow, .omarchly-dashboard menubutton arrow {{ color: {muted}; min-width: {small}px; min-height: {small}px; }}
+
+.omarchly-dashboard spinbutton {{
+  background-image: none; background-color: {n_fill}; color: {bright}; border: {bw}px solid {n_border}; border-radius: {radius}px;
+  min-height: {control_h}px; box-shadow: none;
+}}
+.omarchly-dashboard spinbutton:focus-within {{ border-color: {accent}; }}
+.omarchly-dashboard spinbutton > text {{ padding: 0 {pad_y}px; }}
+.omarchly-dashboard spinbutton > button {{ background-image: none; background-color: transparent; border: none; border-radius: 0; min-height: 0; padding: 0 {pad_y}px; color: {muted}; }}
+.omarchly-dashboard spinbutton > button:hover {{ background-image: none; background-color: {h_fill}; color: {fg}; }}
+.omarchly-dashboard textview, .omarchly-dashboard textview text {{ background-image: none; background-color: transparent; color: {bright}; }}
+.omarchly-dashboard .editor {{ background-image: none; background-color: {n_fill}; border: {bw}px solid {n_border}; border-radius: {radius}px; padding: {pad_y}px; }}
+.omarchly-dashboard .editor:focus-within {{ border-color: {accent}; }}
+.omarchly-dashboard levelbar trough {{ background-image: none; background-color: {line}; border: none; border-radius: 0; min-height: {xs}px; }}
+.omarchly-dashboard levelbar block {{ border: none; border-radius: 0; min-height: {xs}px; }}
+.omarchly-dashboard levelbar block.filled {{ background-image: none; background-color: {accent}; }}
+.omarchly-dashboard levelbar block.empty {{ background-image: none; background-color: transparent; }}
 "#,
         bg = p.background,
         side = p.darker_background,
-        card = p.lighter_background,
-        input = rgba(&p.darker_background, 0.7),
         fg = p.foreground,
         bright = p.bright_foreground,
         muted = p.dark_foreground,
         accent = p.accent,
-        on_accent = if p.dark { p.darker_background.clone() } else { "#ffffff".to_string() },
-        glow = rgba(&p.accent, 0.35),
+        accent_hover = rgba(&p.accent, 0.85),
+        on_accent = p.background,
         red = p.red,
-        red_glow = rgba(&p.red, 0.35),
         green = p.green,
         yellow = p.yellow,
         line = rgba(&p.foreground, 0.12),
-        hover = rgba(&p.foreground, 0.08),
-        sel = rgba(&p.accent, 0.22),
-        news_bg = rgba(&p.green, 0.14),
+        n_fill = rgba(&p.foreground, shell.normal_fill),
+        n_border = rgba(&p.foreground, shell.normal_border),
+        h_fill = rgba(&p.foreground, shell.hover_fill),
+        h_border = rgba(&p.foreground, shell.hover_border),
+        s_fill = rgba(&p.foreground, shell.selected_fill),
+        p_fill = rgba(&p.foreground, shell.pressed_fill),
+        frame = shell.popup_border_width.max(0),
+        control_h = sp(28.0),
+        pad_x = sp(10.0),
+        pad_y = sp(6.0),
+        gap = sp(14.0),
+        xs = sp(4.0),
+        page_x = sp(24.0),
+        page_y = sp(18.0),
+        icon_w = px(1.6),
+        icon_box = px(2.4),
     )
 }
 
@@ -472,9 +533,14 @@ mod tests {
         assert_eq!(pick("dark", Some(Palette::light())), Palette::default());
         assert_eq!(pick("omarchy", Some(Palette::light())), Palette::light());
         assert_eq!(pick("omarchy", None), Palette::default());
-        let css = dashboard_css(&Palette::light());
-        assert!(css.contains("window.omarchly-dashboard { background-color: #f6f6f9;"));
-        assert!(css.contains("color: #ffffff; font-weight: 700"));
+        let css = dashboard_css(&Palette::light(), &Shell::default());
+        assert!(css.contains("window.omarchly-dashboard { background-image: none; background-color: #f6f6f9; color:"));
+        assert!(!css.contains("; background-color: rgba(") || css.matches("background-image: none; background-color: ").count() == css.matches("background-color: ").count());
+        assert!(css.contains("font-family: monospace; font-size: 12px"));
+        // Text on the accent is the background color, so it reads on light themes too.
+        assert!(css.contains(&format!("color: {}; font-weight: 700; padding", Palette::light().background)));
+        let rounded = dashboard_css(&Palette::default(), &Shell { radius: 8, ..Shell::default() });
+        assert!(rounded.contains("border-radius: 8px"));
     }
 
     const TOKYO: &str = include_str!("../tests/fixtures/colors.toml");
@@ -552,3 +618,4 @@ mod tests {
         assert!(css(&Palette::default(), &UiConfig::default(), &round).contains("border-radius: 10px"));
     }
 }
+

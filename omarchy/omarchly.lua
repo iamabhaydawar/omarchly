@@ -33,9 +33,12 @@ o.window({ class = "^dev\\.omarchly\\.Omarchly$", title = "^Omarchly$" }, {
 })
 
 -- The dashboard: a normal floating window in the middle of the screen.
+-- Undetectable mode covers it too, so it opens blacked out in screen
+-- shares and recordings until Omarchly applies what you chose.
 o.window({ class = "^dev\\.omarchly\\.Omarchly$", title = "^Omarchly Dashboard$" }, {
   float = true,
   center = true,
+  no_screen_share = true,
   size = { 1060, 740 },
 })
 

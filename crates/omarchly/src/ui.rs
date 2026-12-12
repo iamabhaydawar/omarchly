@@ -70,6 +70,8 @@ pub struct Ui {
     mark: gtk::DrawingArea,
     /// The mark's frame and fill colors, from the theme.
     mark_colors: Rc<Cell<(gtk::gdk::RGBA, gtk::gdk::RGBA)>>,
+    /// Omarchy's shell tokens, for the dashboard's stylesheet.
+    shell: RefCell<theme::Shell>,
     panel: gtk::Box,
 
     status: gtk::Label,
@@ -181,7 +183,7 @@ fn strip_popover_arrows(w: &gtk::Widget) {
 /// Omarchly's mark, as in `packaging/omarchly.svg` without the tile: the
 /// overlay's frame with its corner cut for a block cursor, and three bars
 /// of voice inside. Drawn here so it takes the theme's colors.
-fn draw_mark(cr: &gtk::cairo::Context, w: i32, h: i32, (frame, fill): (gtk::gdk::RGBA, gtk::gdk::RGBA)) {
+pub(crate) fn draw_mark(cr: &gtk::cairo::Context, w: i32, h: i32, (frame, fill): (gtk::gdk::RGBA, gtk::gdk::RGBA)) {
     let size = w.min(h) as f64;
     let u = size / 72.0;
     cr.translate((w as f64 - size) / 2.0, (h as f64 - size) / 2.0);
@@ -420,6 +422,7 @@ impl Ui {
             css,
             mark,
             mark_colors,
+            shell: RefCell::new(theme::Shell::default()),
             panel: panel.clone(),
             status,
             listen_btn,
@@ -727,7 +730,14 @@ impl Ui {
                 if let Some(UiEvent::Meetings { linked, result }) = self.meetings.borrow().as_ref() {
                     d.set_meetings(*linked, result.clone());
                 }
-                d.apply_palette(&self.palette());
+                d.apply_palette(&self.palette(), &self.shell.borrow());
+                // Undetectable covers the dashboard too. Its window rule
+                // starts it blacked out; this sets what the user chose.
+                let u = self.clone();
+                d.window.connect_map(move |_| {
+                    let hidden = u.state.borrow().config.privacy.hide_from_screen_share;
+                    glib::timeout_add_local_once(Duration::from_millis(250), move || hyprland::set_hidden_from_capture(hidden));
+                });
                 *self.dashboard.borrow_mut() = Some(d.clone());
                 d
             }
@@ -1101,8 +1111,9 @@ impl Ui {
         self.mark_colors.set((color(&palette.accent), color(&palette.bright_foreground)));
         self.mark.queue_draw();
         if let Some(d) = self.dash() {
-            d.apply_palette(&palette);
+            d.apply_palette(&palette, &shell);
         }
+        *self.shell.borrow_mut() = shell;
         self.state.borrow_mut().theme_sig = sig;
     }
 
@@ -1144,9 +1155,9 @@ impl Ui {
                     d.set_config(&st.config, &st.modes);
                 }
                 self.apply_theme(true);
-                if self.window.is_visible() {
-                    hyprland::set_hidden_from_capture(hidden);
-                }
+                // Every window, the dashboard included, whether or not the
+                // overlay is showing.
+                hyprland::set_hidden_from_capture(hidden);
                 self.render_detectable();
                 if let Some(w) = warning {
                     self.notify(&w, true);

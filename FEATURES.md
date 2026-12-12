@@ -54,7 +54,7 @@ Renderer screens include quick actions ("What should I say", "Follow-up", "Recap
 | Screen use off/required | ✅ | Settings > General > Advanced > Use the screen (`[assistant] include_screen`), plus a 📷 toggle per question |
 | Ambient mode | ✅ | Settings > General > Advanced > Suggest answers by itself (`auto_assist`): suggests what to say when the other side asks a question |
 | Ambient AI chat (outside meetings) | ✅ | Settings > General > Chat outside sessions |
-| Detectable toggle | ✅ | the eye button on the overlay bar (crossed out: undetectable), the Detectable switch on the home page and in General and Privacy, `omarchly detectable [on|off]`, and an optional shortcut. It flips Hyprland's `no_screen_share` on the overlay, which blacks it out in screenshots, recordings and screen shares. Cluely is one app with this toggle, not two builds |
+| Detectable toggle | ✅ | the eye button on the overlay bar (crossed out: undetectable), the Detectable switch on the home page and in General and Privacy, `omarchly detectable [on|off]`, and an optional shortcut. It flips Hyprland's `no_screen_share` on every Omarchly window (the overlay and the dashboard, which also opens blacked out until the setting is applied), so they're black boxes in screenshots, recordings and screen shares. Cluely is one app with this toggle, not two builds |
 | Microphone source, Test microphone | ✅ | Settings > General > Audio: PipeWire devices from `pactl`, a live level meter for up to 30 s |
 | Hide widget when hiding | ✅ | Settings > General > Advanced > Hide everything when hiding (off: the overlay collapses to its bar) |
 | Open when you log in | ✅ | Settings > General > Advanced; Hyprland's `launch_on_start` is skipped while `~/.config/omarchly/no-autostart` exists |
@@ -66,7 +66,7 @@ Renderer screens include quick actions ("What should I say", "Follow-up", "Recap
 | Profile, Security, Billing | ↔ local | no hosted account: Profile (name and "about you" for prompts), Privacy & data (retention, delete all, forget keys), Models & keys (your own keys instead of billing) |
 | Manage Modes: real-time prompt, notes template, reference files, Set active, templates | ✅ | dashboard > Manage modes: all of these; templates for sales, recruiting (interviewer side), team meetings, 1:1s, lectures and support |
 | Smart mode | ✅ | the Fast / Reasoning switch, `omarchly reasoning`: a second, deeper model (and higher Claude effort) |
-| Invisible to screen capture | ✅ | Hyprland's `no_screen_share`: the overlay shows as a black box in screen shares and recordings; toggle in Settings |
+| Invisible to screen capture | ✅ | Hyprland's `no_screen_share`: the overlay and the dashboard show as black boxes in screenshots, screen shares and recordings; toggle in Settings |
 | No focus when shown | ✅ | `no_initial_focus`; focus is taken only for typing and handed back afterwards |
 | Context notes | ✅ | Markdown or text files in `~/.config/omarchly/context/` are added to every prompt |
 | Theme | ✅ | follows the current Omarchy theme live: colors (`colors.toml`), text size and control styling (`shell.toml`), Hyprland's window rounding, monospace type and Nerd Font icons like the bar; or always dark or light (Settings > General) |

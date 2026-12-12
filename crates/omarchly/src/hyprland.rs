@@ -50,9 +50,20 @@ pub fn focus_self() {
     hyprctl(hypr::focus_window(syntax(), &selector()));
 }
 
-/// Shows or hides the overlay in screen shares and recordings.
+/// Shows or hides every Omarchly window (the overlay and the dashboard)
+/// in screenshots, recordings and screen shares. Hidden, Hyprland draws
+/// them as black boxes there, the way banking apps are.
 pub fn set_hidden_from_capture(hidden: bool) {
-    hyprctl(hypr::set_prop(syntax(), &selector(), "no_screen_share", hidden));
+    if !running() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let Some(json) = hyprctl_output(&["-j", "clients"]) else { return };
+        for c in hypr::find_clients(&json, std::process::id()) {
+            let args = hypr::set_prop(syntax(), &format!("address:{}", c.address), "no_screen_share", hidden);
+            let _ = Command::new("hyprctl").args(&args).stdout(Stdio::null()).stderr(Stdio::null()).status();
+        }
+    });
 }
 
 /// The address of the window focused before the overlay took focus, so it

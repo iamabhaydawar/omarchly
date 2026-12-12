@@ -88,6 +88,23 @@ pub fn find_client(clients_json: &str, pid: u32) -> Option<Client> {
     })
 }
 
+/// Every window this process has (the overlay and the dashboard).
+pub fn find_clients(clients_json: &str, pid: u32) -> Vec<Client> {
+    let Ok(v) = serde_json::from_str::<Value>(clients_json) else { return Vec::new() };
+    let Some(list) = v.as_array() else { return Vec::new() };
+    list.iter()
+        .filter(|c| c["pid"].as_i64() == Some(pid as i64))
+        .map(|c| Client {
+            address: c["address"].as_str().unwrap_or("").to_string(),
+            pid: c["pid"].as_i64().unwrap_or(0),
+            at: pair(&c["at"]),
+            size: pair(&c["size"]),
+            monitor: c["monitor"].as_i64().unwrap_or(-1),
+        })
+        .filter(|c| !c.address.is_empty())
+        .collect()
+}
+
 /// The address of the focused window from `hyprctl -j activewindow`.
 pub fn active_address(activewindow_json: &str) -> Option<String> {
     let v: Value = serde_json::from_str(activewindow_json).ok()?;
@@ -206,6 +223,10 @@ mod tests {
         assert_eq!(screenshot_scale(2880, 2.0, 1920), Some(1.333));
         assert_eq!(screenshot_scale(1600, 1.0, 1920), None);
         assert_eq!(find_client(clients, 9).unwrap().monitor, -1);
+        let two = r#"[{"address":"0x1","pid":7,"title":"Omarchly"},{"address":"0x2","pid":9},{"address":"0x3","pid":7,"title":"Omarchly Dashboard"}]"#;
+        let mine: Vec<String> = find_clients(two, 7).into_iter().map(|c| c.address).collect();
+        assert_eq!(mine, vec!["0x1", "0x3"]);
+        assert!(find_clients("junk", 7).is_empty());
         let mons = r#"[{"id":1,"x":1536,"y":0,"width":1920,"height":1080,"scale":1.25,"transform":0},{"id":2,"y":-900,"width":1080,"height":1920,"scale":1.0,"transform":1}]"#;
         assert_eq!(monitor_span(mons, 1), Some(Span { y: 0, height: 864 }));
         assert_eq!(monitor_span(mons, 2), Some(Span { y: -900, height: 1080 }));
