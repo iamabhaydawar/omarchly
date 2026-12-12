@@ -66,6 +66,7 @@ pub struct Client {
     pub pid: i64,
     pub at: (i32, i32),
     pub size: (i32, i32),
+    pub monitor: i64,
 }
 
 fn pair(v: &Value) -> (i32, i32) {
@@ -80,6 +81,7 @@ pub fn find_client(clients_json: &str, pid: u32) -> Option<Client> {
         pid: c["pid"].as_i64().unwrap_or(0),
         at: pair(&c["at"]),
         size: pair(&c["size"]),
+        monitor: c["monitor"].as_i64().unwrap_or(-1),
     })
 }
 
@@ -114,6 +116,40 @@ pub fn focused_monitor(monitors_json: &str) -> Option<Monitor> {
         height: m["height"].as_u64().unwrap_or(1080) as u32,
         scale: m["scale"].as_f64().filter(|s| *s > 0.0).unwrap_or(1.0),
     })
+}
+
+/// A monitor's vertical extent in layout coordinates (logical pixels).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Span {
+    pub y: i32,
+    pub height: i32,
+}
+
+/// The vertical extent of monitor `id` from `hyprctl -j monitors`.
+pub fn monitor_span(monitors_json: &str, id: i64) -> Option<Span> {
+    let v: Value = serde_json::from_str(monitors_json).ok()?;
+    let m = v.as_array()?.iter().find(|m| m["id"].as_i64() == Some(id))?;
+    let scale = m["scale"].as_f64().filter(|s| *s > 0.0).unwrap_or(1.0);
+    // Transforms 1, 3, 5 and 7 turn the panel on its side.
+    let rotated = m["transform"].as_i64().unwrap_or(0) % 2 == 1;
+    let physical = if rotated { m["width"].as_i64()? } else { m["height"].as_i64()? };
+    Some(Span { y: m["y"].as_i64().unwrap_or(0) as i32, height: (physical as f64 / scale).round() as i32 })
+}
+
+/// Where the overlay's top edge belongs after its height changed from
+/// `old_h` to `new_h`. Hyprland keeps a floating window's centre when the
+/// app resizes it, so a panel opening below the bar pushes the bar up and
+/// off the screen. The top edge it had before is `anchor` when the window
+/// hasn't been moved since (or Hyprland left it in place); otherwise it is
+/// worked back from the re-centred position. The result stays on the
+/// window's monitor, bottom edge first, then top.
+pub fn top_after_resize(at_y: i32, old_h: i32, new_h: i32, anchor: i32, span: Option<Span>) -> i32 {
+    let recentred = at_y + (new_h - old_h) / 2;
+    let top = if (at_y - anchor).abs() <= 2 || (recentred - anchor).abs() <= 2 { anchor } else { recentred };
+    match span {
+        Some(s) => top.min(s.y + s.height - new_h).max(s.y),
+        None => top,
+    }
 }
 
 /// The `grim -s` factor that keeps a monitor screenshot at most `max_width`
@@ -164,5 +200,29 @@ mod tests {
         assert_eq!(screenshot_scale(3840, 1.0, 1920), Some(0.5));
         assert_eq!(screenshot_scale(2880, 2.0, 1920), Some(1.333));
         assert_eq!(screenshot_scale(1600, 1.0, 1920), None);
+        assert_eq!(find_client(clients, 9).unwrap().monitor, -1);
+        let mons = r#"[{"id":1,"x":1536,"y":0,"width":1920,"height":1080,"scale":1.25,"transform":0},{"id":2,"y":-900,"width":1080,"height":1920,"scale":1.0,"transform":1}]"#;
+        assert_eq!(monitor_span(mons, 1), Some(Span { y: 0, height: 864 }));
+        assert_eq!(monitor_span(mons, 2), Some(Span { y: -900, height: 1080 }));
+        assert_eq!(monitor_span(mons, 3), None);
+    }
+
+    #[test]
+    fn keeps_the_top_edge_when_resized() {
+        let span = Some(Span { y: 0, height: 864 });
+        // Settings open: 100 -> 655 tall, Hyprland re-centred it at -135.
+        assert_eq!(top_after_resize(-135, 100, 655, 142, span), 142);
+        // And closing again: 655 -> 100, re-centred 277 lower.
+        assert_eq!(top_after_resize(142 + 277, 655, 100, 142, span), 142);
+        // Hyprland left it where it was.
+        assert_eq!(top_after_resize(26, 100, 655, 26, span), 26);
+        // Moved since the last look (dragged or nudged): worked back from the centre.
+        assert_eq!(top_after_resize(-100, 100, 400, 300, span), 50);
+        // Too tall to fit below the top: lifted until the bottom is on screen.
+        assert_eq!(top_after_resize(400 - 277, 100, 655, 400, span), 864 - 655);
+        // Taller than the screen: the top stays visible.
+        assert_eq!(top_after_resize(-500, 100, 1000, 26, span), 0);
+        // Unknown monitor: no clamping.
+        assert_eq!(top_after_resize(-135, 100, 655, 142, None), 142);
     }
 }

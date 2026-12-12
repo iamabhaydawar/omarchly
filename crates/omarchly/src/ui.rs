@@ -54,6 +54,9 @@ struct State {
     prev_focus: Option<String>,
     before_capture: Option<(bool, bool, bool, bool, bool)>,
     theme_sig: Vec<(PathBuf, SystemTime)>,
+    /// The overlay's top edge and height when last seen, to put the top
+    /// back after a resize. Forgotten when the window is hidden.
+    geometry: Option<(i32, i32)>,
     last_session: Option<PathBuf>,
 }
 
@@ -87,6 +90,7 @@ pub struct Ui {
     answer_scroll: gtk::ScrolledWindow,
     stop_btn: gtk::Button,
     render_pending: Cell<bool>,
+    keep_top_pending: Cell<bool>,
 
     ask_rev: gtk::Revealer,
     ask_entry: gtk::Entry,
@@ -447,6 +451,7 @@ impl Ui {
             answer_scroll,
             stop_btn,
             render_pending: Cell::new(false),
+            keep_top_pending: Cell::new(false),
             ask_rev,
             ask_entry,
             ask_screen,
@@ -487,6 +492,7 @@ impl Ui {
                 prev_focus: None,
                 before_capture: None,
                 theme_sig: Vec::new(),
+                geometry: None,
                 last_session: None,
             }),
         });
@@ -612,8 +618,20 @@ impl Ui {
             u.hide();
             glib::Propagation::Stop
         });
+        // Panels open below the bar, so the bar stays put while the window
+        // grows down: Hyprland would keep the centre and push it up.
+        let u = ui.clone();
+        ui.window.connect_realize(move |w| {
+            if let Some(surface) = w.surface() {
+                let u = u.clone();
+                surface.connect_layout(move |_, _, _| u.schedule_keep_top());
+            }
+        });
         let u = ui.clone();
         ui.window.connect_map(move |_| {
+            // The window rule places it afresh each time it is shown.
+            u.state.borrow_mut().geometry = None;
+            u.schedule_keep_top();
             let hidden = u.state.borrow().config.privacy.hide_from_screen_share;
             glib::timeout_add_local_once(Duration::from_millis(250), move || hyprland::set_hidden_from_capture(hidden));
         });
@@ -636,6 +654,40 @@ impl Ui {
         });
         ui.apply_theme(true);
         ui
+    }
+
+    /// Checks the window's position shortly after its size changes,
+    /// a few times a frame at most while a panel slides open.
+    fn schedule_keep_top(self: &Rc<Self>) {
+        if !hyprland::running() || self.keep_top_pending.replace(true) {
+            return;
+        }
+        let u = self.clone();
+        glib::timeout_add_local_once(Duration::from_millis(30), move || {
+            u.keep_top_pending.set(false);
+            u.keep_top();
+        });
+    }
+
+    fn keep_top(&self) {
+        if !self.window.is_visible() {
+            return;
+        }
+        let Some((c, span)) = hyprland::self_geometry() else { return };
+        let (y, h) = (c.at.1, c.size.1);
+        let known = self.state.borrow().geometry;
+        let top = match known {
+            Some((anchor, old_h)) if old_h != h => {
+                let top = omarchly_core::hypr::top_after_resize(y, old_h, h, anchor, span);
+                if top != y {
+                    hyprland::move_now(&c.address, c.at.0, top);
+                }
+                top
+            }
+            // Same height: it was only moved, by a drag or a nudge.
+            _ => y,
+        };
+        self.state.borrow_mut().geometry = Some((top, h));
     }
 
     fn send(&self, cmd: EngineCmd) {

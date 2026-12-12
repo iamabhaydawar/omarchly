@@ -63,6 +63,22 @@ pub fn focus_address(address: &str) {
     hyprctl(hypr::focus_window(syntax(), &format!("address:{address}")));
 }
 
+/// The overlay's window and the monitor it is on, read now.
+pub fn self_geometry() -> Option<(hypr::Client, Option<hypr::Span>)> {
+    let clients = hyprctl_output(&["-j", "clients"])?;
+    let c = hypr::find_client(&clients, std::process::id())?;
+    let span = hyprctl_output(&["-j", "monitors"]).and_then(|m| hypr::monitor_span(&m, c.monitor));
+    Some((c, span))
+}
+
+/// Moves a window and waits for Hyprland to do it, so the next look at
+/// the geometry sees the new position.
+pub fn move_now(address: &str, x: i32, y: i32) {
+    let args = hypr::move_window(syntax(), &format!("address:{address}"), x, y);
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    let _ = hyprctl_output(&refs);
+}
+
 /// Moves the overlay by (dx, dy) pixels.
 pub fn nudge(dx: i32, dy: i32) {
     let Some(json) = hyprctl_output(&["-j", "clients"]) else { return };
