@@ -16,14 +16,14 @@ end
 
 -- The overlay: floating, on every workspace, top-centre, never stealing
 -- focus when it appears, and drawn as a black box in screen shares and
--- recordings (turn that off in Omarchly's settings).
+-- recordings (turn that off in Omarchly's settings). Hyprland blurs what
+-- is behind it when [ui] opacity is below 1, like Omarchy's glass windows.
 o.window("^dev\\.omarchly\\.Omarchly$", {
   float = true,
   pin = true,
   no_initial_focus = true,
   no_screen_share = true,
   no_shadow = true,
-  no_blur = true,
   no_dim = true,
   border_size = 0,
   rounding = 0,

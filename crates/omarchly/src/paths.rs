@@ -44,6 +44,18 @@ pub fn theme_colors_file() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.exists())
 }
 
+/// The theme's `shell.toml` (type scale and control states), next to its
+/// `colors.toml`, then the user's overrides in `~/.config/omarchy/shell.toml`.
+/// Only the ones that exist.
+pub fn shell_files() -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    if let Some(theme) = theme_colors_file().and_then(|p| p.parent().map(|d| d.join("shell.toml"))) {
+        files.push(theme);
+    }
+    files.push(dirs::config_dir().unwrap_or_else(|| home().join(".config")).join("omarchy/shell.toml"));
+    files.into_iter().filter(|p| p.is_file()).collect()
+}
+
 /// Loads the config, writing the commented template first if there is none.
 /// A broken file falls back to defaults with a warning, so a typo never
 /// stops the overlay from starting.

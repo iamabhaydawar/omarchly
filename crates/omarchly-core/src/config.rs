@@ -341,8 +341,8 @@ impl Default for UiConfig {
         UiConfig {
             width: 660,
             max_answer_height: 460,
-            opacity: 0.86,
-            font_size: 10.5,
+            opacity: 0.96,
+            font_size: 0.0,
             follow_omarchy_theme: true,
         }
     }

@@ -115,10 +115,13 @@ auto_submit_delay_ms = 1200
 [ui]
 width = 660
 max_answer_height = 460
-# Background opacity of the panel (Hyprland blurs what is behind it).
-opacity = 0.86
-font_size = 10.5
-# Follow the current Omarchy theme and update when it changes.
+# Background opacity of the panel. Omarchy's own cards are solid; its
+# launcher is 0.95.
+opacity = 0.96
+# Text size in points. 0 follows Omarchy's text size (`omarchy display text size`).
+font_size = 0
+# Follow the current Omarchy theme, text size and window rounding, and
+# update when they change.
 follow_omarchy_theme = true
 
 # Add your own modes. Their prompt is added to Omarchly's base instructions.

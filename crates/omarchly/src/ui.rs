@@ -23,6 +23,16 @@ const TRANSCRIPT_LINES: usize = 3;
 const STT_PROVIDERS: [&str; 5] = ["groq", "openai", "openai-compatible", "whisper-cpp", "off"];
 const KEY_NAMES: [&str; 6] = ["Anthropic (Claude)", "OpenAI", "Gemini", "OpenRouter", "Groq (transcription)", "Custom server"];
 
+// Nerd Font glyphs (the Font Awesome range), which Omarchy's monospace
+// fallback always carries.
+const ICON_SETTINGS: &str = "\u{f013}";
+const ICON_MORE: &str = "\u{f141}";
+const ICON_ATTACH: &str = "\u{f0c6}";
+const ICON_SCREENSHOT: &str = "\u{f030}";
+const ICON_MIC: &str = "\u{f130}";
+const ICON_FILE: &str = "\u{f15b}";
+const ICON_DATA: &str = "\u{f1c0}";
+
 struct State {
     config: Config,
     modes: Vec<Mode>,
@@ -43,7 +53,7 @@ struct State {
     session_start: Instant,
     prev_focus: Option<String>,
     before_capture: Option<(bool, bool, bool, bool, bool)>,
-    theme_sig: Option<(PathBuf, SystemTime)>,
+    theme_sig: Vec<(PathBuf, SystemTime)>,
     last_session: Option<PathBuf>,
 }
 
@@ -149,6 +159,19 @@ fn ellipsizing_factory(chars: i32) -> gtk::SignalListItemFactory {
     factory
 }
 
+/// Omarchy's cards have no arrows. A DropDown builds its own popover, so
+/// find it among the widget's children.
+fn strip_popover_arrows(w: &gtk::Widget) {
+    let mut child = w.first_child();
+    while let Some(c) = child {
+        if let Some(p) = c.downcast_ref::<gtk::Popover>() {
+            p.set_has_arrow(false);
+        }
+        strip_popover_arrows(&c);
+        child = c.next_sibling();
+    }
+}
+
 fn level_bar(rms: f32) -> char {
     const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     let idx = ((rms.max(1.0).log10() - 1.8) / 0.3).clamp(0.0, 7.0) as usize;
@@ -204,12 +227,14 @@ impl Ui {
         let say_btn = button("Say", "What should I say next?");
         let ask_btn = button("Ask", "Type or dictate a question (SUPER+ALT+Q)");
         let screen_btn = button("Screen", "Explain or solve what's on screen. Right-click: pick a region (SUPER+ALT+R)");
-        let more_btn = gtk::MenuButton::builder().label("⋯").tooltip_text("Follow-ups, recap, notes").focus_on_click(false).build();
+        // Icons are Nerd Font glyphs, as on Omarchy's bar, so they take the
+        // theme's color instead of arriving as colored emoji.
+        let more_btn = gtk::MenuButton::builder().label(ICON_MORE).tooltip_text("Follow-ups, recap, notes").focus_on_click(false).build();
         let mode_dd = gtk::DropDown::from_strings(&["Meeting"]);
         mode_dd.set_tooltip_text(Some("Mode"));
         mode_dd.set_focus_on_click(false);
         mode_dd.set_valign(gtk::Align::Center);
-        let settings_btn = button("⚙", "Settings");
+        let settings_btn = button(ICON_SETTINGS, "Settings");
         settings_btn.add_css_class("icon");
         let hide_btn = button("✕", "Hide (SUPER+ALT+\\)");
         hide_btn.add_css_class("icon");
@@ -241,7 +266,8 @@ impl Ui {
         model_dd.set_tooltip_text(Some("Model for this slot. Type to search. Add keys in ⚙ to see more providers."));
         model_dd.set_focus_on_click(false);
         model_dd.set_hexpand(true);
-        let attach_btn = button("📎", "Attach files: CSV, Excel, PDF, Word, JSON, SQL, code (or drop them here)");
+        let attach_btn = button(ICON_ATTACH, "Attach files: CSV, Excel, PDF, Word, JSON, SQL, code (or drop them here)");
+        attach_btn.add_css_class("icon");
         models_row.append(&slot);
         models_row.append(&model_dd);
         models_row.append(&mode_dd);
@@ -254,7 +280,8 @@ impl Ui {
         let chips_rev = gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideDown).transition_duration(120).child(&chips).build();
         panel.append(&chips_rev);
 
-        // "More" popover with the remaining quick actions.
+        // "More" popover with the remaining quick actions, a menu card like
+        // the shell's: rows read from the left, no arrow.
         let more_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
         let followups_btn = gtk::Button::with_label("Follow-up questions");
         let recap_btn = gtk::Button::with_label("Recap so far");
@@ -262,10 +289,17 @@ impl Ui {
         let clear_btn = gtk::Button::with_label("New session");
         for b in [&followups_btn, &recap_btn, &notes_btn, &clear_btn] {
             b.add_css_class("flat");
+            b.set_focus_on_click(false);
+            if let Some(l) = b.child().and_downcast::<gtk::Label>() {
+                l.set_xalign(0.0);
+            }
             more_box.append(b);
         }
-        let popover = gtk::Popover::builder().child(&more_box).build();
+        let popover = gtk::Popover::builder().child(&more_box).has_arrow(false).build();
         more_btn.set_popover(Some(&popover));
+        for dd in [&mode_dd, &model_dd] {
+            strip_popover_arrows(dd.upcast_ref());
+        }
 
         // --- notices ---
         let notice = label("", &["notice"]);
@@ -314,8 +348,10 @@ impl Ui {
         ask_row.add_css_class("ask");
         ask_row.set_margin_top(6);
         let ask_entry = gtk::Entry::builder().placeholder_text("Ask anything. Enter sends, Esc closes.").hexpand(true).build();
-        let ask_screen = gtk::ToggleButton::builder().label("📷").tooltip_text("Include a screenshot").focus_on_click(false).build();
-        let voice_btn = button("🎙", "Dictate with Superwhisper (SUPER+ALT+V)");
+        let ask_screen = gtk::ToggleButton::builder().label(ICON_SCREENSHOT).tooltip_text("Include a screenshot").focus_on_click(false).build();
+        ask_screen.add_css_class("icon");
+        let voice_btn = button(ICON_MIC, "Dictate with Superwhisper (SUPER+ALT+V)");
+        voice_btn.add_css_class("icon");
         let send_btn = button("Send", "Send (Enter)");
         ask_row.append(&ask_entry);
         ask_row.append(&ask_screen);
@@ -450,7 +486,7 @@ impl Ui {
                 session_start: Instant::now(),
                 prev_focus: None,
                 before_capture: None,
-                theme_sig: None,
+                theme_sig: Vec::new(),
                 last_session: None,
             }),
         });
@@ -780,7 +816,7 @@ impl Ui {
         for a in &atts {
             let chip = gtk::Box::new(gtk::Orientation::Horizontal, 4);
             chip.add_css_class("chip");
-            let icon = if a.uploaded { "🧮" } else { "📄" };
+            let icon = if a.uploaded { ICON_DATA } else { ICON_FILE };
             let l = gtk::Label::new(Some(&format!("{icon} {}", a.name)));
             l.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
             l.set_max_width_chars(24);
@@ -962,7 +998,7 @@ impl Ui {
         let text = if let Some(b) = &st.busy {
             b.clone()
         } else if self.voice_active.get() {
-            "🎙 dictating".to_string()
+            format!("{ICON_MIC} dictating")
         } else if st.listening {
             let elapsed = format_clock(st.session_start.elapsed().as_millis() as u64);
             let (you, them) = st.levels;
@@ -987,19 +1023,33 @@ impl Ui {
         }
     }
 
-    /// Re-reads Omarchy's theme colors when they change.
+    /// Re-reads Omarchy's theme (colors, `shell.toml`, Hyprland's rounding)
+    /// when any of its files change. A theme switch rewrites them all, so
+    /// asking Hyprland for the rounding then, rather than on every tick,
+    /// keeps the overlay from polling it.
     fn apply_theme(&self, force: bool) {
         let (follow, ui_cfg) = {
             let st = self.state.borrow();
             (st.config.ui.follow_omarchy_theme, st.config.ui.clone())
         };
-        let file = if follow { paths::theme_colors_file() } else { None };
-        let sig = file.as_ref().and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok().map(|t| (p.clone(), t)));
+        let colors = if follow { paths::theme_colors_file() } else { None };
+        let shells = if follow { paths::shell_files() } else { Vec::new() };
+        let modified = |p: &PathBuf| std::fs::metadata(p).and_then(|m| m.modified()).ok();
+        let sig: Vec<(PathBuf, SystemTime)> = colors.iter().chain(&shells).filter_map(|p| modified(p).map(|t| (p.clone(), t))).collect();
         if !force && sig == self.state.borrow().theme_sig {
             return;
         }
-        let palette = file.and_then(|p| std::fs::read_to_string(p).ok()).map(|t| theme::parse_colors_toml(&t)).unwrap_or_default();
-        self.css.load_from_string(&theme::css(&palette, &ui_cfg));
+        let palette = colors.and_then(|p| std::fs::read_to_string(p).ok()).map(|t| theme::parse_colors_toml(&t)).unwrap_or_default();
+        let mut shell = theme::Shell::default();
+        for text in shells.iter().filter_map(|p| std::fs::read_to_string(p).ok()) {
+            shell.apply_shell_toml(&text);
+        }
+        if follow {
+            if let Some(json) = hyprland::hyprctl_output(&["-j", "getoption", "decoration:rounding"]) {
+                shell.apply_rounding_json(&json);
+            }
+        }
+        self.css.load_from_string(&theme::css(&palette, &ui_cfg, &shell));
         self.state.borrow_mut().theme_sig = sig;
     }
 

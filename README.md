@@ -111,7 +111,7 @@ Superwhisper isn't used for meeting listening. It's built for dictating into the
 - `[screen]`: monitor or all monitors, size and quality, and what the overlay does during a screenshot.
 - `[privacy]`: hide from screen share, save sessions.
 - `[voice]`: the dictation start and stop commands.
-- `[ui]`: width, maximum answer height, opacity, font size.
+- `[ui]`: width, maximum answer height, opacity, font size (0 follows Omarchy's text size). The overlay also follows the theme's `shell.toml` and Hyprland's window rounding, so it looks like the rest of the shell.
 - `[[modes]]`: your own modes, each with its own prompt.
 - `[[models]]`: your own named models.
 

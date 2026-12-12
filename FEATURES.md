@@ -56,7 +56,7 @@ Renderer screens include quick actions ("What should I say", "Follow-up", "Recap
 | Invisible to screen capture | ✅ | Hyprland's `no_screen_share`: the overlay shows as a black box in screen shares and recordings; toggle in Settings |
 | No focus when shown | ✅ | `no_initial_focus`; focus is taken only for typing and handed back afterwards |
 | Context notes | ✅ | Markdown or text files in `~/.config/omarchly/context/` are added to every prompt |
-| Theme | ✅ | follows the current Omarchy theme live (`colors.toml`) |
+| Theme | ✅ | follows the current Omarchy theme live: colors (`colors.toml`), text size and control styling (`shell.toml`), Hyprland's window rounding, monospace type and Nerd Font icons like the bar |
 | Answer language | ✅ | Settings → Answer language |
 | Voice questions | ➕ new | Superwhisper through `omarchy-dictation`: `SUPER+ALT+V`, speak, press again, and it sends itself |
 | Modes (general/meeting/sales/lecture/coding, custom) | ➕ new | mode dropdown, `[[modes]]` in config.toml |

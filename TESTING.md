@@ -32,7 +32,9 @@ omarchly quit; RUST_BACKTRACE=1 omarchly show
 |---|---|
 | `SUPER+ALT+\` | the bar appears top-centre in your theme's colors, and focus stays in your current app |
 | switch workspace | the bar follows (pinned) |
-| switch theme from the Omarchy menu | colors change within about 2 s |
+| switch theme from the Omarchy menu | colors change within about 2 s; the accent frame, buttons and switches follow |
+| `omarchy display text size` | the overlay's text grows or shrinks with the bar's (with `[ui] font_size = 0`) |
+| a theme with rounded windows | the overlay's corners round to match |
 | `SUPER+ALT+\` again, or Esc while focused | it hides |
 | `omarchly status` | JSON with `"running":true` |
 
