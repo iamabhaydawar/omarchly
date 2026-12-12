@@ -1,0 +1,137 @@
+# Omarchly configuration.
+# Lives at ~/.config/omarchly/config.toml. Changes apply on the next request;
+# run `omarchly reload` (or restart Omarchly) for audio and UI changes.
+#
+# API keys do not belong here: paste them in Omarchly's settings (they are
+# saved to ~/.config/omarchly/secrets.toml, readable only by you) or export
+# them: ANTHROPIC_API_KEY, OPENAI_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY,
+# GROQ_API_KEY, OMARCHLY_CUSTOM_API_KEY. Claude also works with `ant auth login`.
+
+[ai]
+# Two models, switched with the Fast/Reasoning button (or `omarchly reasoning`).
+# Pick them from the model menu in the overlay, or write a reference here:
+#   anthropic:claude-opus-5-5   openai:<model>   gemini:<model>   openrouter:<vendor/model>
+#   ollama:<model>   lmstudio:<model>   custom:<model>   or the name of a [[models]] entry
+fast_model = "anthropic:claude-opus-5-5"
+reasoning_model = "anthropic:claude-opus-5-5"
+reasoning = false
+# How hard Claude thinks: low | medium | high | xhigh | max.
+# effort is for quick answers, reasoning_effort when Reasoning is on.
+effort = "low"
+reasoning_effort = "high"
+notes_effort = "medium"
+max_tokens = 16000
+# Claude Opus 5.5 fast mode: faster output at twice the price.
+fast_mode = false
+# If Claude declines a request, let the API retry it on a fallback model.
+fallbacks = true
+
+[providers]
+# List the models each provider offers (with a key, or running locally)
+# and put them in the model menu.
+discover = true
+ollama_url = "http://localhost:11434/v1"
+lmstudio_url = "http://localhost:1234/v1"
+# Any other OpenAI-style server (vLLM, llama.cpp server, a company proxy).
+custom_url = ""
+
+[files]
+# Attached files (drag them onto the overlay) go with every request.
+# Characters of attached text per request, for cloud and for local models.
+max_inline_chars = 300000
+local_max_inline_chars = 24000
+# Let Claude run Python over attached CSV, Excel and JSON files to analyse
+# every row (Claude's code execution tool; 1,550 free hours a month per
+# organisation, then $0.05 an hour).
+code_execution = true
+
+[transcription]
+# "groq" (fast, free tier), "openai", "openai-compatible", "whisper-cpp" (local) or "off"
+provider = "groq"
+model = "whisper-large-v3-turbo"
+# Override the provider's URL (for example http://127.0.0.1:8080 for whisper-cpp).
+base_url = ""
+# Spoken language as an ISO code like "en" or "hi"; empty detects it.
+language = ""
+# Names and jargon Whisper should spell correctly, comma-separated.
+vocabulary = ""
+api_key_env = ""
+
+[audio]
+# Your microphone ("You") and everything your speakers play ("Them").
+capture_mic = true
+capture_system = true
+mic_device = "@DEFAULT_SOURCE@"
+system_device = "@DEFAULT_MONITOR@"
+# "parec" (from libpulse) or "pw-record" (from pipewire)
+backend = "parec"
+# Pause length that ends a sentence, and the longest single chunk.
+silence_ms = 700
+max_segment_secs = 15
+min_speech_ms = 350
+# Higher hears quieter speech (and more noise). 1.0 is the default.
+sensitivity = 1.0
+
+[assistant]
+# general | meeting | sales | lecture | coding, or a [[modes]] name below
+mode = "meeting"
+# Suggest an answer by itself when the other side asks a question.
+auto_assist = false
+auto_assist_cooldown_secs = 10
+# Attach a screenshot to Assist and Ask.
+include_screen = true
+# How much recent conversation goes with each request.
+transcript_chars = 6000
+# Reply language, like "English"; empty matches the conversation.
+answer_language = ""
+# Earlier questions and answers remembered in a session.
+history_turns = 8
+
+[screen]
+# "monitor" (the focused one) or "all"
+capture = "monitor"
+# Screenshots are scaled down to this width before upload.
+max_width = 1920
+jpeg_quality = 80
+# What the overlay does while a screenshot is taken: collapse | hide | keep
+overlay_during_capture = "collapse"
+
+[privacy]
+# Black out Omarchly in screen shares and recordings (Hyprland no_screen_share).
+hide_from_screen_share = true
+# Save transcripts, answers and notes to ~/.local/share/omarchly/sessions.
+save_sessions = true
+
+[voice]
+# Voice questions go through Omarchy's dictation, which uses Superwhisper
+# when it is your dictation backend (`omarchy-dictation-use superwhisper`).
+# To call Superwhisper directly, use "superwhisper start" / "superwhisper stop".
+start_command = "omarchy-dictation start"
+stop_command = "omarchy-dictation stop"
+# Send the question once the dictated text has landed and stopped changing.
+auto_submit = true
+auto_submit_delay_ms = 1200
+
+[ui]
+width = 660
+max_answer_height = 460
+# Background opacity of the panel (Hyprland blurs what is behind it).
+opacity = 0.86
+font_size = 10.5
+# Follow the current Omarchy theme and update when it changes.
+follow_omarchy_theme = true
+
+# Add your own modes. Their prompt is added to Omarchly's base instructions.
+# [[modes]]
+# name = "standup"
+# label = "Standup"
+# prompt = "This is my team's daily standup. Keep track of blockers and who owns what."
+
+# Name your own models. They appear first in the model menu.
+# [[models]]
+# name = "Work GPU"
+# provider = "custom"            # or anthropic, openai, gemini, openrouter, ollama, lmstudio
+# model = "qwen3-32b"
+# base_url = "http://gpu.lan:8000/v1"
+# api_key_env = "WORK_GPU_KEY"   # optional
+# vision = false                 # optional: whether it accepts images

@@ -1,0 +1,72 @@
+//! Talking to Hyprland about the overlay window.
+
+use omarchly_core::hypr::{self, Syntax};
+use std::process::{Command, Stdio};
+
+pub fn running() -> bool {
+    std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE").is_some()
+}
+
+/// Omarchy 4 configures Hyprland in Lua; older setups use hyprlang.
+pub fn syntax() -> Syntax {
+    let lua = dirs::config_dir().map(|d| d.join("hypr/hyprland.lua").exists()).unwrap_or(false);
+    if lua {
+        Syntax::Lua
+    } else {
+        Syntax::Legacy
+    }
+}
+
+fn selector() -> String {
+    format!("pid:{}", std::process::id())
+}
+
+/// Runs hyprctl in the background; the overlay never waits on it.
+pub fn hyprctl(args: Vec<String>) {
+    if !running() {
+        return;
+    }
+    std::thread::spawn(move || {
+        let _ = Command::new("hyprctl").args(&args).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    });
+}
+
+pub fn hyprctl_output(args: &[&str]) -> Option<String> {
+    if !running() {
+        return None;
+    }
+    let out = Command::new("hyprctl").args(args).stderr(Stdio::null()).output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// Gives the overlay keyboard focus (window rules open it without focus).
+pub fn focus_self() {
+    hyprctl(hypr::focus_window(syntax(), &selector()));
+}
+
+/// Shows or hides the overlay in screen shares and recordings.
+pub fn set_hidden_from_capture(hidden: bool) {
+    hyprctl(hypr::set_prop(syntax(), &selector(), "no_screen_share", hidden));
+}
+
+/// The address of the window focused before the overlay took focus, so it
+/// can be given back.
+pub fn active_window_address() -> Option<String> {
+    let json = hyprctl_output(&["-j", "activewindow"])?;
+    if hypr::active_pid(&json) == Some(std::process::id() as i64) {
+        return None;
+    }
+    hypr::active_address(&json)
+}
+
+pub fn focus_address(address: &str) {
+    hyprctl(hypr::focus_window(syntax(), &format!("address:{address}")));
+}
+
+/// Moves the overlay by (dx, dy) pixels.
+pub fn nudge(dx: i32, dy: i32) {
+    let Some(json) = hyprctl_output(&["-j", "clients"]) else { return };
+    if let Some(c) = hypr::find_client(&json, std::process::id()) {
+        hyprctl(hypr::move_window(syntax(), &format!("address:{}", c.address), c.at.0 + dx, c.at.1 + dy));
+    }
+}

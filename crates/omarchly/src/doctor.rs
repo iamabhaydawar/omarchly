@@ -1,0 +1,164 @@
+//! `omarchly doctor`: checks everything Omarchly relies on and says how to
+//! fix what's missing.
+
+use crate::creds::CredentialCache;
+use crate::{ai, hyprland, paths, stt};
+use gtk::glib::ExitCode;
+use omarchly_core::config::SttProvider;
+use omarchly_core::models::{self, Provider, ALL_PROVIDERS};
+use std::path::PathBuf;
+
+fn which(cmd: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path).map(|d| d.join(cmd)).find(|p| p.is_file())
+}
+
+struct Report {
+    problems: usize,
+}
+
+impl Report {
+    fn ok(&self, what: &str, detail: &str) {
+        println!("  ok    {what}{}", if detail.is_empty() { String::new() } else { format!(": {detail}") });
+    }
+    fn warn(&mut self, what: &str, fix: &str) {
+        println!("  warn  {what}\n        -> {fix}");
+    }
+    fn fail(&mut self, what: &str, fix: &str) {
+        self.problems += 1;
+        println!("  FAIL  {what}\n        -> {fix}");
+    }
+    fn tool(&mut self, cmd: &str, purpose: &str, package: &str, required: bool) {
+        match which(cmd) {
+            Some(p) => self.ok(cmd, &p.display().to_string()),
+            None if required => self.fail(&format!("{cmd} not found ({purpose})"), &format!("sudo pacman -S {package}")),
+            None => self.warn(&format!("{cmd} not found ({purpose})"), &format!("sudo pacman -S {package}")),
+        }
+    }
+}
+
+pub fn run() -> ExitCode {
+    let mut r = Report { problems: 0 };
+    println!("Omarchly {} doctor\n", env!("CARGO_PKG_VERSION"));
+
+    println!("Desktop");
+    if hyprland::running() {
+        let version = hyprland::hyprctl_output(&["version", "-j"])
+            .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok())
+            .and_then(|v| v["tag"].as_str().map(str::to_string))
+            .unwrap_or_default();
+        r.ok("Hyprland session", &version);
+    } else {
+        r.warn("not running under Hyprland", "Omarchly works best on Omarchy/Hyprland; window rules and focus control are Hyprland-only.");
+    }
+    let hypr_dir = dirs::config_dir().unwrap_or_default().join("hypr");
+    let lua = hypr_dir.join("hyprland.lua");
+    if lua.exists() {
+        let main = std::fs::read_to_string(&lua).unwrap_or_default();
+        if main.contains("omarchly") && hypr_dir.join("omarchly.lua").exists() {
+            r.ok("Hyprland rules and keybindings", &hypr_dir.join("omarchly.lua").display().to_string());
+        } else {
+            r.fail("Omarchly's Hyprland rules aren't loaded", "run ./install.sh again (it adds require(\"omarchly\") to hyprland.lua)");
+        }
+    } else if hypr_dir.join("hyprland.conf").exists() {
+        r.warn("hyprlang config detected (pre-Lua Hyprland)", "install.sh targets Omarchy 4 Lua configs; add equivalent window rules and binds to hyprland.conf yourself");
+    }
+    if paths::theme_colors_file().is_some() {
+        r.ok("Omarchy theme colors", &paths::theme_colors_file().unwrap().display().to_string());
+    } else {
+        r.warn("no Omarchy theme found", "Omarchly will use Tokyo Night colors");
+    }
+
+    println!("\nTools");
+    r.tool("grim", "screenshots", "grim", true);
+    r.tool("slurp", "region screenshots", "slurp", false);
+    if which("parec").is_some() || which("pw-record").is_some() {
+        r.tool(if which("parec").is_some() { "parec" } else { "pw-record" }, "audio capture", "libpulse", true);
+    } else {
+        r.fail("neither parec nor pw-record found (audio capture)", "sudo pacman -S libpulse");
+    }
+    r.tool("xdg-open", "opening files from Settings", "xdg-utils", false);
+    r.tool("pdftotext", "PDF text for non-Claude models", "poppler", false);
+
+    let (cfg, warning) = paths::load_config();
+    println!("\nConfig");
+    match warning {
+        Some(w) => r.fail(&w, &format!("fix {}", paths::config_file().display())),
+        None => r.ok("config.toml", &paths::config_file().display().to_string()),
+    }
+    let docs = paths::load_context_docs();
+    r.ok("context notes", &format!("{} file(s) in {}", docs.len(), paths::context_dir().display()));
+
+    println!("\nVoice (Superwhisper through Omarchy dictation)");
+    let start = cfg.voice.start_command.split_whitespace().next().unwrap_or("");
+    if start.is_empty() {
+        r.warn("no [voice] start_command", "set it to \"omarchy-dictation start\" or \"superwhisper start\"");
+    } else if which(start).is_some() {
+        r.ok(start, "");
+        if start == "omarchy-dictation" {
+            let backend = dirs::config_dir().unwrap_or_default().join("omarchy/defaults/dictation");
+            match std::fs::read_to_string(&backend) {
+                Ok(b) => r.ok("dictation backend", b.trim()),
+                Err(_) => r.warn("no dictation backend chosen", "choose Superwhisper as the dictation backend in the Omarchy menu"),
+            }
+        }
+    } else {
+        r.warn(&format!("{start} not found"), "install Superwhisper for Linux and choose it as Omarchy's dictation backend");
+    }
+    if which("superwhisper").is_some() {
+        r.ok("superwhisper", "");
+    }
+
+    println!("\nAI and transcription");
+    let secrets = paths::load_secrets();
+    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    for (slot, reference) in [("fast model", &cfg.ai.fast_model), ("reasoning model", &cfg.ai.reasoning_model)] {
+        match models::resolve(&cfg, reference) {
+            Ok(p) => r.ok(slot, &p.label),
+            Err(e) => r.fail(&format!("{slot} '{reference}'"), &e),
+        }
+    }
+    let mut cache = CredentialCache::default();
+    let uses = |prov: Provider| {
+        [&cfg.ai.fast_model, &cfg.ai.reasoning_model].iter().any(|m| models::resolve(&cfg, m).map(|p| p.provider == prov).unwrap_or(false))
+    };
+    match rt.block_on(cache.resolve(&secrets, None)) {
+        Ok((_, source)) => r.ok("Claude credentials", source.describe()),
+        Err(_) if uses(Provider::Anthropic) => r.fail(
+            "no Claude credentials",
+            "run `ant auth login` (https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart), or paste an API key in Settings",
+        ),
+        Err(_) => r.warn("no Claude credentials", "only needed for Claude models"),
+    }
+    for prov in ALL_PROVIDERS.into_iter().filter(|p| !matches!(p, Provider::Anthropic)) {
+        let probe = models::resolve(&cfg, &format!("{}:probe", prov.id())).expect("provider reference");
+        if prov.is_local() {
+            r.ok(prov.label(), &format!("server expected at {} (only if you use it)", prov.base_url(&cfg.providers)));
+        } else if prov == Provider::Custom && cfg.providers.custom_url.trim().is_empty() {
+            continue;
+        } else if ai::provider_key(&probe, &secrets).is_some() {
+            r.ok(&format!("{} key", prov.label()), "found");
+        } else if uses(prov) {
+            r.fail(&format!("no {} key", prov.label()), &format!("paste it in Settings or set {}", prov.key_env()));
+        }
+    }
+    let t = &cfg.transcription;
+    match t.provider {
+        SttProvider::Off => r.warn("transcription is off", "listening won't work until [transcription] provider is set"),
+        SttProvider::WhisperCpp => r.ok("transcription", &format!("whisper.cpp at {}", t.effective_base_url())),
+        p => match stt::api_key(t, &secrets) {
+            Some(_) => r.ok("transcription key", &format!("{p:?}")),
+            None if p == SttProvider::OpenaiCompatible => r.ok("transcription", &t.effective_base_url()),
+            None => r.fail(&format!("no {p:?} transcription key"), &format!("set {} or paste it in Settings", t.effective_key_env())),
+        },
+    }
+
+    println!();
+    if r.problems == 0 {
+        println!("All good.");
+        ExitCode::SUCCESS
+    } else {
+        println!("{} problem(s) to fix.", r.problems);
+        ExitCode::FAILURE
+    }
+}

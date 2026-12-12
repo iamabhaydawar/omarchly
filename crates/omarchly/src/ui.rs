@@ -1,0 +1,1477 @@
+//! The GTK4 overlay: a slim bar, a live transcript strip, the streamed
+//! answer, a question box (typed or dictated with Superwhisper) and an
+//! inline settings panel.
+
+use crate::engine::{AttachInfo, Detach, EngineCmd, ScreenUse, UiEvent};
+use crate::{hyprland, paths};
+use gtk::glib;
+use gtk::prelude::*;
+use omarchly_core::cli::{Command, Direction, Switch};
+use omarchly_core::config::{Config, OverlayDuringCapture, Secrets, SttProvider};
+use omarchly_core::markdown::{self, Block};
+use omarchly_core::models::Profile;
+use omarchly_core::prompts::{Action, Mode};
+use omarchly_core::theme;
+use omarchly_core::transcript::{format_clock, Speaker, Utterance};
+use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime};
+
+const TRANSCRIPT_LINES: usize = 3;
+const STT_PROVIDERS: [&str; 5] = ["groq", "openai", "openai-compatible", "whisper-cpp", "off"];
+const KEY_NAMES: [&str; 6] = ["Anthropic (Claude)", "OpenAI", "Gemini", "OpenRouter", "Groq (transcription)", "Custom server"];
+
+struct State {
+    config: Config,
+    modes: Vec<Mode>,
+    mode: String,
+    reasoning: bool,
+    menu: Vec<Profile>,
+    fast_ref: String,
+    reasoning_ref: String,
+    attachments: Vec<AttachInfo>,
+    listening: bool,
+    answering: bool,
+    answer_text: String,
+    rendered: Vec<(Block, gtk::Widget)>,
+    lines: VecDeque<Utterance>,
+    line_count: usize,
+    levels: (f32, f32),
+    busy: Option<String>,
+    session_start: Instant,
+    prev_focus: Option<String>,
+    before_capture: Option<(bool, bool, bool, bool, bool)>,
+    theme_sig: Option<(PathBuf, SystemTime)>,
+    last_session: Option<PathBuf>,
+}
+
+pub struct Ui {
+    app: gtk::Application,
+    window: gtk::ApplicationWindow,
+    cmd: async_channel::Sender<EngineCmd>,
+    _hold: gio::ApplicationHoldGuard,
+    css: gtk::CssProvider,
+    panel: gtk::Box,
+
+    status: gtk::Label,
+    listen_btn: gtk::Button,
+    fast_btn: gtk::Button,
+    reason_btn: gtk::Button,
+    model_dd: gtk::DropDown,
+    mode_dd: gtk::DropDown,
+    chips: gtk::FlowBox,
+    chips_rev: gtk::Revealer,
+    notice: gtk::Label,
+    notice_rev: gtk::Revealer,
+    notice_gen: Rc<Cell<u64>>,
+
+    transcript_rev: gtk::Revealer,
+    transcript_box: gtk::Box,
+
+    answer_rev: gtk::Revealer,
+    answer_title: gtk::Label,
+    answer_meta: gtk::Label,
+    answer_body: gtk::Box,
+    answer_scroll: gtk::ScrolledWindow,
+    stop_btn: gtk::Button,
+    render_pending: Cell<bool>,
+
+    ask_rev: gtk::Revealer,
+    ask_entry: gtk::Entry,
+    ask_screen: gtk::ToggleButton,
+    voice_btn: gtk::Button,
+    voice_active: Cell<bool>,
+    voice_waiting: Cell<u64>,
+    voice_last_change: Cell<Instant>,
+
+    settings_rev: gtk::Revealer,
+    set_keys: [gtk::PasswordEntry; 6],
+    set_stt: gtk::DropDown,
+    set_custom_url: gtk::Entry,
+    set_language: gtk::Entry,
+    set_auto: gtk::Switch,
+    set_screen: gtk::Switch,
+    set_private: gtk::Switch,
+    set_save: gtk::Switch,
+    set_hint: gtk::Label,
+
+    suppress_mode: Cell<bool>,
+    suppress_model: Cell<bool>,
+    state: RefCell<State>,
+}
+
+fn label(text: &str, classes: &[&str]) -> gtk::Label {
+    let l = gtk::Label::new(Some(text));
+    l.set_xalign(0.0);
+    for c in classes {
+        l.add_css_class(c);
+    }
+    l
+}
+
+/// Wraps a label to whatever width the panel has. A tiny natural width keeps
+/// long text from stretching the window (it is sized to its content).
+fn wrap(l: &gtk::Label) {
+    l.set_wrap(true);
+    l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    l.set_max_width_chars(1);
+    l.set_hexpand(true);
+}
+
+fn button(text: &str, tooltip: &str) -> gtk::Button {
+    let b = gtk::Button::with_label(text);
+    b.set_tooltip_text(Some(tooltip));
+    b.set_focus_on_click(false);
+    b.set_valign(gtk::Align::Center);
+    b
+}
+
+/// Labels that ellipsize, so long model names don't widen the overlay.
+fn ellipsizing_factory(chars: i32) -> gtk::SignalListItemFactory {
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(move |_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+        let l = gtk::Label::new(None);
+        l.set_xalign(0.0);
+        l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        l.set_max_width_chars(chars);
+        item.set_child(Some(&l));
+    });
+    factory.connect_bind(|_, item| {
+        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
+        let text = item.item().and_downcast::<gtk::StringObject>().map(|o| o.string().to_string()).unwrap_or_default();
+        if let Some(l) = item.child().and_downcast::<gtk::Label>() {
+            l.set_text(&text);
+        }
+    });
+    factory
+}
+
+fn level_bar(rms: f32) -> char {
+    const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let idx = ((rms.max(1.0).log10() - 1.8) / 0.3).clamp(0.0, 7.0) as usize;
+    BARS[idx]
+}
+
+fn open_path(path: &std::path::Path) {
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn().map(|mut c| {
+        std::thread::spawn(move || {
+            let _ = c.wait();
+        })
+    });
+}
+
+fn run_shell(cmd: &str) -> Result<(), String> {
+    if cmd.trim().is_empty() {
+        return Err("no voice command configured in [voice]".into());
+    }
+    let mut child = std::process::Command::new("sh").arg("-c").arg(cmd).spawn().map_err(|e| e.to_string())?;
+    std::thread::spawn(move || {
+        let _ = child.wait();
+    });
+    Ok(())
+}
+
+impl Ui {
+    pub fn new(app: &gtk::Application, cmd: async_channel::Sender<EngineCmd>) -> Rc<Ui> {
+        let config = Config::default();
+        let window = gtk::ApplicationWindow::builder()
+            .application(app)
+            .title(omarchly_core::WINDOW_TITLE)
+            .decorated(false)
+            .resizable(false)
+            .default_width(config.ui.width)
+            .css_classes(["omarchly-window"])
+            .build();
+
+        let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        panel.add_css_class("omarchly-panel");
+        panel.set_size_request(config.ui.width, -1);
+        window.set_child(Some(&panel));
+
+        // --- bar ---
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        bar.add_css_class("bar");
+        let brand = label("Omarchly", &["brand"]);
+        let status = label("ready", &["status"]);
+        status.set_hexpand(true);
+        status.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        status.set_width_chars(6);
+        let listen_btn = button("Listen", "Transcribe the mic and the call (SUPER+ALT+M)");
+        let assist_btn = button("Assist", "Help now with the screen and the conversation (SUPER+ALT+A)");
+        let say_btn = button("Say", "What should I say next?");
+        let ask_btn = button("Ask", "Type or dictate a question (SUPER+ALT+Q)");
+        let screen_btn = button("Screen", "Explain or solve what's on screen. Right-click: pick a region (SUPER+ALT+R)");
+        let more_btn = gtk::MenuButton::builder().label("⋯").tooltip_text("Follow-ups, recap, notes").focus_on_click(false).build();
+        let mode_dd = gtk::DropDown::from_strings(&["Meeting"]);
+        mode_dd.set_tooltip_text(Some("Mode"));
+        mode_dd.set_focus_on_click(false);
+        mode_dd.set_valign(gtk::Align::Center);
+        let settings_btn = button("⚙", "Settings");
+        settings_btn.add_css_class("icon");
+        let hide_btn = button("✕", "Hide (SUPER+ALT+\\)");
+        hide_btn.add_css_class("icon");
+        for w in [brand.upcast_ref::<gtk::Widget>(), status.upcast_ref()] {
+            bar.append(w);
+        }
+        for b in [&listen_btn, &assist_btn, &say_btn, &ask_btn, &screen_btn] {
+            bar.append(b);
+        }
+        bar.append(&more_btn);
+        bar.append(&settings_btn);
+        bar.append(&hide_btn);
+        panel.append(&bar);
+
+        // --- model row: Fast / Reasoning, the model for that slot, mode, files ---
+        let models_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        models_row.add_css_class("models");
+        let fast_btn = button("Fast", "Quick answers with your fast model");
+        let reason_btn = button("Reasoning", "Deeper answers with your reasoning model (omarchly reasoning)");
+        let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        slot.add_css_class("linked");
+        slot.append(&fast_btn);
+        slot.append(&reason_btn);
+        let model_dd = gtk::DropDown::new(Some(gtk::StringList::new(&[])), None::<gtk::Expression>);
+        model_dd.set_enable_search(true);
+        model_dd.set_expression(Some(gtk::PropertyExpression::new(gtk::StringObject::static_type(), None::<gtk::Expression>, "string")));
+        model_dd.set_factory(Some(&ellipsizing_factory(28)));
+        model_dd.set_list_factory(Some(&ellipsizing_factory(60)));
+        model_dd.set_tooltip_text(Some("Model for this slot. Type to search. Add keys in ⚙ to see more providers."));
+        model_dd.set_focus_on_click(false);
+        model_dd.set_hexpand(true);
+        let attach_btn = button("📎", "Attach files: CSV, Excel, PDF, Word, JSON, SQL, code (or drop them here)");
+        models_row.append(&slot);
+        models_row.append(&model_dd);
+        models_row.append(&mode_dd);
+        models_row.append(&attach_btn);
+        panel.append(&models_row);
+
+        // --- attached files ---
+        let chips = gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).max_children_per_line(3).column_spacing(4).row_spacing(4).homogeneous(false).build();
+        chips.add_css_class("chips");
+        let chips_rev = gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideDown).transition_duration(120).child(&chips).build();
+        panel.append(&chips_rev);
+
+        // "More" popover with the remaining quick actions.
+        let more_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let followups_btn = gtk::Button::with_label("Follow-up questions");
+        let recap_btn = gtk::Button::with_label("Recap so far");
+        let notes_btn = gtk::Button::with_label("Meeting notes");
+        let clear_btn = gtk::Button::with_label("New session");
+        for b in [&followups_btn, &recap_btn, &notes_btn, &clear_btn] {
+            b.add_css_class("flat");
+            more_box.append(b);
+        }
+        let popover = gtk::Popover::builder().child(&more_box).build();
+        more_btn.set_popover(Some(&popover));
+
+        // --- notices ---
+        let notice = label("", &["notice"]);
+        wrap(&notice);
+        let notice_rev = gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideDown).transition_duration(120).child(&notice).build();
+        panel.append(&notice_rev);
+
+        // --- transcript strip ---
+        let transcript_box = gtk::Box::new(gtk::Orientation::Vertical, 1);
+        transcript_box.add_css_class("transcript");
+        let transcript_rev = gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideDown).transition_duration(120).child(&transcript_box).build();
+        panel.append(&transcript_rev);
+
+        // --- answer ---
+        let answer_box = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        answer_box.add_css_class("answer");
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        header.add_css_class("answer-header");
+        let answer_title = label("", &["answer-title"]);
+        let answer_meta = label("", &["answer-meta"]);
+        answer_meta.set_hexpand(true);
+        answer_meta.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        let stop_btn = button("Stop", "Stop this answer");
+        let copy_btn = button("Copy", "Copy the answer as Markdown");
+        let close_btn = button("✕", "Close the answer");
+        close_btn.add_css_class("icon");
+        header.append(&answer_title);
+        header.append(&answer_meta);
+        header.append(&stop_btn);
+        header.append(&copy_btn);
+        header.append(&close_btn);
+        let answer_body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let answer_scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_height(true)
+            .max_content_height(config.ui.max_answer_height)
+            .child(&answer_body)
+            .build();
+        answer_box.append(&header);
+        answer_box.append(&answer_scroll);
+        let answer_rev = gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideDown).transition_duration(120).child(&answer_box).build();
+        panel.append(&answer_rev);
+
+        // --- ask row ---
+        let ask_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        ask_row.add_css_class("ask");
+        ask_row.set_margin_top(6);
+        let ask_entry = gtk::Entry::builder().placeholder_text("Ask anything. Enter sends, Esc closes.").hexpand(true).build();
+        let ask_screen = gtk::ToggleButton::builder().label("📷").tooltip_text("Include a screenshot").focus_on_click(false).build();
+        let voice_btn = button("🎙", "Dictate with Superwhisper (SUPER+ALT+V)");
+        let send_btn = button("Send", "Send (Enter)");
+        ask_row.append(&ask_entry);
+        ask_row.append(&ask_screen);
+        ask_row.append(&voice_btn);
+        ask_row.append(&send_btn);
+        let ask_rev = gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideDown).transition_duration(120).child(&ask_row).build();
+        panel.append(&ask_rev);
+
+        // --- settings ---
+        let settings = gtk::Grid::builder().row_spacing(4).column_spacing(8).build();
+        settings.add_css_class("settings");
+        let mut row = 0;
+        let section = |grid: &gtk::Grid, row: &mut i32, text: &str| {
+            grid.attach(&label(text, &["section"]), 0, *row, 2, 1);
+            *row += 1;
+        };
+        let field = |grid: &gtk::Grid, row: &mut i32, name: &str, w: &gtk::Widget| {
+            grid.attach(&label(name, &[]), 0, *row, 1, 1);
+            w.set_hexpand(true);
+            grid.attach(w, 1, *row, 1, 1);
+            *row += 1;
+        };
+        let key_entry = || gtk::PasswordEntry::builder().show_peek_icon(true).hexpand(true).build();
+        let set_keys = [key_entry(), key_entry(), key_entry(), key_entry(), key_entry(), key_entry()];
+        section(&settings, &mut row, "Your keys (saved in ~/.config/omarchly/secrets.toml, only you can read it)");
+        for (i, name) in KEY_NAMES.iter().enumerate() {
+            field(&settings, &mut row, name, set_keys[i].upcast_ref());
+        }
+        let set_custom_url = gtk::Entry::builder().placeholder_text("http://host:8000/v1 (vLLM, llama.cpp, a proxy)").build();
+        field(&settings, &mut row, "Custom server URL", set_custom_url.upcast_ref());
+        section(&settings, &mut row, "Listening & answers");
+        let set_stt = gtk::DropDown::from_strings(&STT_PROVIDERS);
+        field(&settings, &mut row, "Transcription", set_stt.upcast_ref());
+        let set_language = gtk::Entry::builder().placeholder_text("same as the question").build();
+        field(&settings, &mut row, "Answer language", set_language.upcast_ref());
+        let switch = || {
+            let s = gtk::Switch::new();
+            s.set_halign(gtk::Align::Start);
+            s.set_valign(gtk::Align::Center);
+            s
+        };
+        let (set_auto, set_screen, set_private, set_save) = (switch(), switch(), switch(), switch());
+        field(&settings, &mut row, "Suggest answers by itself", set_auto.upcast_ref());
+        field(&settings, &mut row, "Include the screen", set_screen.upcast_ref());
+        field(&settings, &mut row, "Hide from screen sharing", set_private.upcast_ref());
+        field(&settings, &mut row, "Save sessions", set_save.upcast_ref());
+        let set_hint = label("", &["hint"]);
+        wrap(&set_hint);
+        settings.attach(&set_hint, 0, row, 2, 1);
+        row += 1;
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let save_btn = button("Save", "Save settings");
+        let cfg_btn = button("config.toml", "Open the full config file");
+        let ctx_btn = button("Context", "Folder of notes added to every prompt");
+        let ses_btn = button("Sessions", "Saved transcripts and notes");
+        let close_settings = button("Close", "Close settings");
+        for b in [&save_btn, &cfg_btn, &ctx_btn, &ses_btn, &close_settings] {
+            actions.append(b);
+        }
+        settings.attach(&actions, 0, row, 2, 1);
+        let settings_rev = gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideDown).transition_duration(120).child(&settings).build();
+        panel.append(&settings_rev);
+
+        let css = gtk::CssProvider::new();
+        if let Some(display) = gtk::gdk::Display::default() {
+            gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_USER);
+        }
+
+        let ui = Rc::new(Ui {
+            app: app.clone(),
+            _hold: app.hold(),
+            window,
+            cmd,
+            css,
+            panel: panel.clone(),
+            status,
+            listen_btn,
+            fast_btn,
+            reason_btn,
+            model_dd,
+            mode_dd,
+            chips,
+            chips_rev,
+            notice,
+            notice_rev,
+            notice_gen: Rc::new(Cell::new(0)),
+            transcript_rev,
+            transcript_box,
+            answer_rev,
+            answer_title,
+            answer_meta,
+            answer_body,
+            answer_scroll,
+            stop_btn,
+            render_pending: Cell::new(false),
+            ask_rev,
+            ask_entry,
+            ask_screen,
+            voice_btn,
+            voice_active: Cell::new(false),
+            voice_waiting: Cell::new(0),
+            voice_last_change: Cell::new(Instant::now()),
+            settings_rev,
+            set_keys,
+            set_stt,
+            set_custom_url,
+            set_language,
+            set_auto,
+            set_screen,
+            set_private,
+            set_save,
+            set_hint,
+            suppress_mode: Cell::new(false),
+            suppress_model: Cell::new(false),
+            state: RefCell::new(State {
+                config,
+                modes: Vec::new(),
+                mode: "meeting".into(),
+                reasoning: false,
+                menu: Vec::new(),
+                fast_ref: String::new(),
+                reasoning_ref: String::new(),
+                attachments: Vec::new(),
+                listening: false,
+                answering: false,
+                answer_text: String::new(),
+                rendered: Vec::new(),
+                lines: VecDeque::new(),
+                line_count: 0,
+                levels: (0.0, 0.0),
+                busy: None,
+                session_start: Instant::now(),
+                prev_focus: None,
+                before_capture: None,
+                theme_sig: None,
+                last_session: None,
+            }),
+        });
+
+        // --- signals ---
+        let u = ui.clone();
+        ui.listen_btn.connect_clicked(move |_| u.send(EngineCmd::Listen(Switch::Toggle)));
+        let u = ui.clone();
+        assist_btn.connect_clicked(move |_| u.act(Action::Assist, ScreenUse::Auto));
+        let u = ui.clone();
+        say_btn.connect_clicked(move |_| u.act(Action::Say, ScreenUse::Auto));
+        let u = ui.clone();
+        ask_btn.connect_clicked(move |_| u.open_ask());
+        let u = ui.clone();
+        screen_btn.connect_clicked(move |_| u.act(Action::Screen(None), ScreenUse::Monitor));
+        let right = gtk::GestureClick::builder().button(3).build();
+        let u = ui.clone();
+        right.connect_pressed(move |_, _, _, _| u.act(Action::Screen(None), ScreenUse::Region));
+        screen_btn.add_controller(right);
+        for (b, action) in [(&followups_btn, Action::FollowUps), (&recap_btn, Action::Recap), (&notes_btn, Action::Notes)] {
+            let (u, p) = (ui.clone(), popover.clone());
+            b.connect_clicked(move |_| {
+                p.popdown();
+                u.act(action.clone(), ScreenUse::No);
+            });
+        }
+        let (u, p) = (ui.clone(), popover.clone());
+        clear_btn.connect_clicked(move |_| {
+            p.popdown();
+            u.send(EngineCmd::Clear);
+        });
+        let u = ui.clone();
+        ui.fast_btn.connect_clicked(move |_| u.send(EngineCmd::SetReasoning(Switch::Off)));
+        let u = ui.clone();
+        ui.reason_btn.connect_clicked(move |_| u.send(EngineCmd::SetReasoning(Switch::On)));
+        let u = ui.clone();
+        ui.model_dd.connect_selected_notify(move |dd| {
+            if u.suppress_model.get() {
+                return;
+            }
+            let reference = u.state.borrow().menu.get(dd.selected() as usize).map(|p| p.reference.clone());
+            if let Some(r) = reference {
+                u.send(EngineCmd::SetModel(r));
+            }
+        });
+        let u = ui.clone();
+        attach_btn.connect_clicked(move |_| u.pick_files());
+
+        // Drop files anywhere on the overlay.
+        let drop = gtk::DropTarget::new(gtk::gdk::FileList::static_type(), gtk::gdk::DragAction::COPY);
+        let p = ui.panel.clone();
+        drop.connect_enter(move |_, _, _| {
+            p.add_css_class("drop");
+            gtk::gdk::DragAction::COPY
+        });
+        let p = ui.panel.clone();
+        drop.connect_leave(move |_| p.remove_css_class("drop"));
+        let u = ui.clone();
+        drop.connect_drop(move |_, value, _, _| {
+            u.panel.remove_css_class("drop");
+            let Ok(list) = value.get::<gtk::gdk::FileList>() else { return false };
+            let paths: Vec<PathBuf> = list.files().iter().filter_map(|f| f.path()).collect();
+            if paths.is_empty() {
+                u.notify("Only local files can be attached.", true);
+                return false;
+            }
+            u.attach(paths, true);
+            true
+        });
+        ui.window.add_controller(drop);
+        let u = ui.clone();
+        settings_btn.connect_clicked(move |_| u.toggle_settings());
+        let u = ui.clone();
+        hide_btn.connect_clicked(move |_| u.hide());
+        let u = ui.clone();
+        ui.mode_dd.connect_selected_notify(move |dd| {
+            if u.suppress_mode.get() {
+                return;
+            }
+            let name = u.state.borrow().modes.get(dd.selected() as usize).map(|m| m.name.clone());
+            if let Some(name) = name {
+                u.send(EngineCmd::SetMode(name));
+            }
+        });
+
+        let u = ui.clone();
+        ui.stop_btn.connect_clicked(move |_| u.send(EngineCmd::StopAnswer));
+        let u = ui.clone();
+        copy_btn.connect_clicked(move |b| {
+            let text = u.state.borrow().answer_text.clone();
+            b.clipboard().set_text(&text);
+            u.notify("Answer copied.", false);
+        });
+        let u = ui.clone();
+        close_btn.connect_clicked(move |_| u.answer_rev.set_reveal_child(false));
+
+        let u = ui.clone();
+        ui.ask_entry.connect_activate(move |_| u.submit_ask());
+        let u = ui.clone();
+        send_btn.connect_clicked(move |_| u.submit_ask());
+        let u = ui.clone();
+        ui.ask_entry.connect_changed(move |_| u.voice_last_change.set(Instant::now()));
+        let u = ui.clone();
+        ui.voice_btn.connect_clicked(move |_| u.voice(Switch::Toggle));
+
+        let u = ui.clone();
+        save_btn.connect_clicked(move |_| u.save_settings());
+        cfg_btn.connect_clicked(|_| open_path(&paths::config_file()));
+        ctx_btn.connect_clicked(|_| {
+            let _ = std::fs::create_dir_all(paths::context_dir());
+            open_path(&paths::context_dir());
+        });
+        ses_btn.connect_clicked(|_| {
+            let _ = std::fs::create_dir_all(paths::sessions_dir());
+            open_path(&paths::sessions_dir());
+        });
+        let u = ui.clone();
+        close_settings.connect_clicked(move |_| u.settings_rev.set_reveal_child(false));
+
+        // Closing the window (SUPER+W) only hides it; `omarchly quit` quits.
+        let u = ui.clone();
+        ui.window.connect_close_request(move |_| {
+            u.hide();
+            glib::Propagation::Stop
+        });
+        let u = ui.clone();
+        ui.window.connect_map(move |_| {
+            let hidden = u.state.borrow().config.privacy.hide_from_screen_share;
+            glib::timeout_add_local_once(Duration::from_millis(250), move || hyprland::set_hidden_from_capture(hidden));
+        });
+
+        let keys = gtk::EventControllerKey::new();
+        let u = ui.clone();
+        keys.connect_key_pressed(move |_, key, _, mods| u.on_key(key, mods));
+        ui.window.add_controller(keys);
+
+        // Status line and theme watcher.
+        let u = ui.clone();
+        glib::timeout_add_local(Duration::from_millis(500), move || {
+            u.refresh_status();
+            glib::ControlFlow::Continue
+        });
+        let u = ui.clone();
+        glib::timeout_add_local(Duration::from_secs(2), move || {
+            u.apply_theme(false);
+            glib::ControlFlow::Continue
+        });
+        ui.apply_theme(true);
+        ui
+    }
+
+    fn send(&self, cmd: EngineCmd) {
+        let _ = self.cmd.try_send(cmd);
+    }
+
+    pub fn show(&self) {
+        if !self.window.is_visible() {
+            self.window.present();
+        }
+    }
+
+    pub fn hide(self: &Rc<Self>) {
+        if self.voice_active.get() {
+            self.voice(Switch::Off);
+        }
+        self.settings_rev.set_reveal_child(false);
+        self.ask_rev.set_reveal_child(false);
+        self.window.set_visible(false);
+    }
+
+    fn act(&self, action: Action, screen: ScreenUse) {
+        self.show();
+        self.send(EngineCmd::Act { action, screen });
+    }
+
+    /// Takes keyboard focus from whatever app has it, remembering it.
+    fn take_focus(&self) {
+        self.show();
+        if self.window.is_active() {
+            return;
+        }
+        let prev = hyprland::active_window_address();
+        self.state.borrow_mut().prev_focus = prev;
+        hyprland::focus_self();
+        self.window.present();
+    }
+
+    /// Gives focus back to the app that had it before.
+    fn return_focus(&self) {
+        let prev = self.state.borrow_mut().prev_focus.take();
+        if let Some(addr) = prev {
+            hyprland::focus_address(&addr);
+        }
+    }
+
+    fn open_ask(&self) {
+        let include = self.state.borrow().config.assistant.include_screen;
+        self.ask_screen.set_active(include);
+        self.settings_rev.set_reveal_child(false);
+        self.ask_rev.set_reveal_child(true);
+        self.take_focus();
+        self.ask_entry.grab_focus();
+    }
+
+    fn close_ask(self: &Rc<Self>) {
+        if self.voice_active.get() {
+            self.voice(Switch::Off);
+        }
+        self.voice_waiting.set(0);
+        self.ask_rev.set_reveal_child(false);
+        self.return_focus();
+    }
+
+    fn submit_ask(&self) {
+        let text = self.ask_entry.text().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.ask_entry.set_text("");
+        self.voice_waiting.set(0);
+        let screen = if self.ask_screen.is_active() { ScreenUse::Monitor } else { ScreenUse::No };
+        self.send(EngineCmd::Act { action: Action::Ask(text), screen });
+        self.ask_rev.set_reveal_child(false);
+        self.return_focus();
+    }
+
+    /// Dictation through Omarchy's dictation backend (Superwhisper): the
+    /// question box takes focus, the backend types into it, and the
+    /// question is sent once the text stops changing.
+    pub fn voice(self: &Rc<Self>, sw: Switch) {
+        let on = match sw {
+            Switch::On => true,
+            Switch::Off => false,
+            Switch::Toggle => !self.voice_active.get(),
+        };
+        let voice_cfg = self.state.borrow().config.voice.clone();
+        if on {
+            if self.voice_active.get() {
+                return;
+            }
+            self.open_ask();
+            self.ask_entry.set_text("");
+            match run_shell(&voice_cfg.start_command) {
+                Ok(()) => {
+                    self.voice_active.set(true);
+                    self.voice_btn.add_css_class("active");
+                    self.ask_entry.set_placeholder_text(Some("Listening… speak, then press the voice key again"));
+                }
+                Err(e) => self.notify(&format!("Couldn't start dictation: {e}"), true),
+            }
+            return;
+        }
+        if !self.voice_active.get() {
+            return;
+        }
+        self.voice_active.set(false);
+        self.voice_btn.remove_css_class("active");
+        self.ask_entry.set_placeholder_text(Some("Ask anything. Enter sends, Esc closes."));
+        if let Err(e) = run_shell(&voice_cfg.stop_command) {
+            self.notify(&format!("Couldn't stop dictation: {e}"), true);
+        }
+        if !voice_cfg.auto_submit {
+            return;
+        }
+        // Wait for the transcription to be typed, then send it.
+        let ticket = self.voice_waiting.get().wrapping_add(1);
+        self.voice_waiting.set(ticket);
+        self.voice_last_change.set(Instant::now());
+        let settle = Duration::from_millis(voice_cfg.auto_submit_delay_ms.clamp(300, 10_000) as u64);
+        let started = Instant::now();
+        let u = self.clone();
+        glib::timeout_add_local(Duration::from_millis(150), move || {
+            if u.voice_waiting.get() != ticket {
+                return glib::ControlFlow::Break;
+            }
+            let has_text = !u.ask_entry.text().trim().is_empty();
+            if has_text && u.voice_last_change.get().elapsed() >= settle {
+                u.submit_ask();
+                return glib::ControlFlow::Break;
+            }
+            if started.elapsed() > Duration::from_secs(20) {
+                u.voice_waiting.set(0);
+                return glib::ControlFlow::Break;
+            }
+            glib::ControlFlow::Continue
+        });
+    }
+
+    /// Attaches files; `ask` opens the question box so you can ask about them.
+    fn attach(&self, paths: Vec<PathBuf>, ask: bool) {
+        self.show();
+        self.send(EngineCmd::Attach(paths));
+        if ask && !self.ask_rev.reveals_child() {
+            self.open_ask();
+        }
+    }
+
+    fn pick_files(self: &Rc<Self>) {
+        let filter = gtk::FileFilter::new();
+        filter.set_name(Some("Documents, data and code"));
+        for p in [
+            "*.csv", "*.tsv", "*.xlsx", "*.xlsm", "*.xls", "*.ods", "*.pdf", "*.docx", "*.json", "*.jsonl", "*.sql", "*.py", "*.txt", "*.md",
+            "*.js", "*.ts", "*.rs", "*.go", "*.java", "*.c", "*.cpp", "*.h", "*.html", "*.xml", "*.yaml", "*.yml", "*.toml", "*.log",
+            "*.png", "*.jpg", "*.jpeg", "*.webp",
+        ] {
+            filter.add_pattern(p);
+        }
+        let filters = gio::ListStore::new::<gtk::FileFilter>();
+        filters.append(&filter);
+        let dialog = gtk::FileDialog::builder().title("Attach files").modal(true).filters(&filters).build();
+        self.take_focus();
+        let u = self.clone();
+        dialog.open_multiple(Some(&self.window), None::<&gio::Cancellable>, move |res| {
+            let Ok(list) = res else { return };
+            let paths: Vec<PathBuf> = (0..list.n_items()).filter_map(|i| list.item(i).and_downcast::<gio::File>()).filter_map(|f| f.path()).collect();
+            if !paths.is_empty() {
+                u.attach(paths, true);
+            }
+        });
+    }
+
+    fn render_chips(self: &Rc<Self>) {
+        while let Some(child) = self.chips.first_child() {
+            self.chips.remove(&child);
+        }
+        let atts = self.state.borrow().attachments.clone();
+        for a in &atts {
+            let chip = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            chip.add_css_class("chip");
+            let icon = if a.uploaded { "🧮" } else { "📄" };
+            let l = gtk::Label::new(Some(&format!("{icon} {}", a.name)));
+            l.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+            l.set_max_width_chars(24);
+            let tip = if a.uploaded {
+                format!("{}\nUploaded for Claude's code execution: answers can use every row.", a.summary)
+            } else {
+                a.summary.clone()
+            };
+            l.set_tooltip_text(Some(&tip));
+            if a.uploaded {
+                l.add_css_class("uploaded");
+            }
+            let x = button("✕", "Remove this file");
+            x.add_css_class("icon");
+            let (u, id) = (self.clone(), a.id);
+            x.connect_clicked(move |_| u.send(EngineCmd::Detach(Detach::Id(id))));
+            chip.append(&l);
+            chip.append(&x);
+            self.chips.insert(&chip, -1);
+        }
+        self.chips_rev.set_reveal_child(!atts.is_empty());
+    }
+
+    /// Shows the slot's model in the menu.
+    fn render_models(&self) {
+        let (labels, selected, reasoning) = {
+            let st = self.state.borrow();
+            let current = if st.reasoning { &st.reasoning_ref } else { &st.fast_ref };
+            let labels: Vec<String> = st.menu.iter().map(|p| if p.vision { p.label.clone() } else { format!("{}  (text only)", p.label) }).collect();
+            let selected = st.menu.iter().position(|p| &p.reference == current);
+            (labels, selected, st.reasoning)
+        };
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        self.suppress_model.set(true);
+        self.model_dd.set_model(Some(&gtk::StringList::new(&refs)));
+        if let Some(i) = selected {
+            self.model_dd.set_selected(i as u32);
+        }
+        self.suppress_model.set(false);
+        if reasoning {
+            self.reason_btn.add_css_class("active");
+            self.fast_btn.remove_css_class("active");
+        } else {
+            self.fast_btn.add_css_class("active");
+            self.reason_btn.remove_css_class("active");
+        }
+    }
+
+    fn toggle_settings(&self) {
+        let open = !self.settings_rev.reveals_child();
+        if open {
+            self.fill_settings();
+            self.ask_rev.set_reveal_child(false);
+            self.take_focus();
+        }
+        self.settings_rev.set_reveal_child(open);
+    }
+
+    fn fill_settings(&self) {
+        let cfg = self.state.borrow().config.clone();
+        let secrets = paths::load_secrets();
+        let saved = [
+            &secrets.anthropic_api_key,
+            &secrets.openai_api_key,
+            &secrets.gemini_api_key,
+            &secrets.openrouter_api_key,
+            &secrets.groq_api_key,
+            &secrets.custom_api_key,
+        ];
+        for (entry, key) in self.set_keys.iter().zip(saved) {
+            entry.set_text("");
+            entry.set_placeholder_text(Some(if key.trim().is_empty() { "not set" } else { "saved; leave blank to keep" }));
+        }
+        let stt = serde_json::to_value(cfg.transcription.provider).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
+        self.set_stt.set_selected(STT_PROVIDERS.iter().position(|p| *p == stt).unwrap_or(0) as u32);
+        self.set_custom_url.set_text(&cfg.providers.custom_url);
+        self.set_language.set_text(&cfg.assistant.answer_language);
+        self.set_auto.set_active(cfg.assistant.auto_assist);
+        self.set_screen.set_active(cfg.assistant.include_screen);
+        self.set_private.set_active(cfg.privacy.hide_from_screen_share);
+        self.set_save.set_active(cfg.privacy.save_sessions);
+    }
+
+    fn save_settings(&self) {
+        let typed: Vec<String> = self.set_keys.iter().map(|e| e.text().trim().to_string()).collect();
+        if typed.iter().any(|k| !k.is_empty()) {
+            let mut secrets: Secrets = paths::load_secrets();
+            let slots = [
+                &mut secrets.anthropic_api_key,
+                &mut secrets.openai_api_key,
+                &mut secrets.gemini_api_key,
+                &mut secrets.openrouter_api_key,
+                &mut secrets.groq_api_key,
+                &mut secrets.custom_api_key,
+            ];
+            for (slot, value) in slots.into_iter().zip(typed) {
+                if !value.is_empty() {
+                    *slot = value;
+                }
+            }
+            self.send(EngineCmd::SaveSecrets(secrets));
+        }
+        let stt = STT_PROVIDERS.get(self.set_stt.selected() as usize).copied().unwrap_or("groq");
+        let edits = vec![
+            ("transcription".to_string(), "provider".to_string(), paths::toml_string(stt)),
+            ("assistant".into(), "answer_language".into(), paths::toml_string(self.set_language.text().trim())),
+            ("assistant".into(), "auto_assist".into(), self.set_auto.is_active().to_string()),
+            ("assistant".into(), "include_screen".into(), self.set_screen.is_active().to_string()),
+            ("privacy".into(), "hide_from_screen_share".into(), self.set_private.is_active().to_string()),
+            ("privacy".into(), "save_sessions".into(), self.set_save.is_active().to_string()),
+            ("providers".into(), "custom_url".into(), paths::toml_string(self.set_custom_url.text().trim())),
+        ];
+        self.send(EngineCmd::SaveConfig(edits));
+        self.settings_rev.set_reveal_child(false);
+        self.return_focus();
+    }
+
+    fn scroll(&self, dir: Direction) {
+        let adj = self.answer_scroll.vadjustment();
+        let step = adj.page_size() * 0.8;
+        let v = match dir {
+            Direction::Up => adj.value() - step,
+            _ => adj.value() + step,
+        };
+        adj.set_value(v.clamp(adj.lower(), (adj.upper() - adj.page_size()).max(adj.lower())));
+    }
+
+    fn on_key(self: &Rc<Self>, key: gtk::gdk::Key, mods: gtk::gdk::ModifierType) -> glib::Propagation {
+        use gtk::gdk::{Key, ModifierType};
+        let ctrl = mods.contains(ModifierType::CONTROL_MASK);
+        let shift = mods.contains(ModifierType::SHIFT_MASK);
+        match key {
+            Key::Escape => {
+                if self.settings_rev.reveals_child() {
+                    self.settings_rev.set_reveal_child(false);
+                    self.return_focus();
+                } else if self.ask_rev.reveals_child() {
+                    self.close_ask();
+                } else {
+                    self.hide();
+                }
+            }
+            Key::Return | Key::KP_Enter if ctrl => self.act(Action::Assist, ScreenUse::Auto),
+            Key::r | Key::R if ctrl => self.send(EngineCmd::Clear),
+            Key::backslash if ctrl && shift => self.send(EngineCmd::Listen(Switch::Toggle)),
+            Key::backslash | Key::bar if ctrl => self.hide(),
+            Key::Up | Key::Down if ctrl && shift => self.scroll(if key == Key::Up { Direction::Up } else { Direction::Down }),
+            Key::Up if ctrl => hyprland::nudge(0, -40),
+            Key::Down if ctrl => hyprland::nudge(0, 40),
+            Key::Left if ctrl => hyprland::nudge(-40, 0),
+            Key::Right if ctrl => hyprland::nudge(40, 0),
+            _ => return glib::Propagation::Proceed,
+        }
+        glib::Propagation::Stop
+    }
+
+    fn notify(&self, text: &str, error: bool) {
+        self.notice.set_text(text);
+        if error {
+            self.notice.add_css_class("error");
+        } else {
+            self.notice.remove_css_class("error");
+        }
+        self.notice_rev.set_reveal_child(true);
+        let gen = self.notice_gen.get().wrapping_add(1);
+        self.notice_gen.set(gen);
+        let rev = self.notice_rev.clone();
+        let secs = if error { 9 } else { 4 };
+        let notice_gen = self.notice_gen.clone();
+        glib::timeout_add_local_once(Duration::from_secs(secs), move || {
+            if notice_gen.get() == gen {
+                rev.set_reveal_child(false);
+            }
+        });
+    }
+
+    fn refresh_status(&self) {
+        let st = self.state.borrow();
+        let text = if let Some(b) = &st.busy {
+            b.clone()
+        } else if self.voice_active.get() {
+            "🎙 dictating".to_string()
+        } else if st.listening {
+            let elapsed = format_clock(st.session_start.elapsed().as_millis() as u64);
+            let (you, them) = st.levels;
+            format!("● {elapsed}  mic {}  call {}", level_bar(you), level_bar(them))
+        } else if st.answering {
+            "thinking…".to_string()
+        } else if st.line_count > 0 {
+            format!("{} lines", st.line_count)
+        } else {
+            "ready".to_string()
+        };
+        self.status.set_text(&text);
+        if st.listening {
+            self.status.add_css_class("live");
+        } else {
+            self.status.remove_css_class("live");
+        }
+        if st.answering || st.busy.is_some() {
+            self.status.add_css_class("busy");
+        } else {
+            self.status.remove_css_class("busy");
+        }
+    }
+
+    /// Re-reads Omarchy's theme colors when they change.
+    fn apply_theme(&self, force: bool) {
+        let (follow, ui_cfg) = {
+            let st = self.state.borrow();
+            (st.config.ui.follow_omarchy_theme, st.config.ui.clone())
+        };
+        let file = if follow { paths::theme_colors_file() } else { None };
+        let sig = file.as_ref().and_then(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok().map(|t| (p.clone(), t)));
+        if !force && sig == self.state.borrow().theme_sig {
+            return;
+        }
+        let palette = file.and_then(|p| std::fs::read_to_string(p).ok()).map(|t| theme::parse_colors_toml(&t)).unwrap_or_default();
+        self.css.load_from_string(&theme::css(&palette, &ui_cfg));
+        self.state.borrow_mut().theme_sig = sig;
+    }
+
+    // ----- engine events -----
+
+    pub fn on_event(self: &Rc<Self>, ev: UiEvent) {
+        match ev {
+            UiEvent::Config { config, modes, warning } => {
+                let labels: Vec<String> = modes.iter().map(|m| m.label.clone()).collect();
+                let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+                let hidden = config.privacy.hide_from_screen_share;
+                self.panel.set_size_request(config.ui.width.max(360), -1);
+                self.answer_scroll.set_max_content_height(config.ui.max_answer_height.max(120));
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.config = *config;
+                    st.modes = modes;
+                }
+                self.suppress_mode.set(true);
+                self.mode_dd.set_model(Some(&gtk::StringList::new(&refs)));
+                self.suppress_mode.set(false);
+                self.apply_theme(true);
+                if self.window.is_visible() {
+                    hyprland::set_hidden_from_capture(hidden);
+                }
+                if let Some(w) = warning {
+                    self.notify(&w, true);
+                }
+            }
+            UiEvent::Mode(name) => {
+                let idx = {
+                    let mut st = self.state.borrow_mut();
+                    st.mode = name.clone();
+                    st.modes.iter().position(|m| m.name == name)
+                };
+                if let Some(i) = idx {
+                    self.suppress_mode.set(true);
+                    self.mode_dd.set_selected(i as u32);
+                    self.suppress_mode.set(false);
+                }
+            }
+            UiEvent::Reasoning(on) => {
+                self.state.borrow_mut().reasoning = on;
+                self.render_models();
+            }
+            UiEvent::Models { menu, fast, reasoning } => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.menu = menu;
+                    st.fast_ref = fast;
+                    st.reasoning_ref = reasoning;
+                }
+                self.render_models();
+            }
+            UiEvent::Attachments(list) => {
+                self.state.borrow_mut().attachments = list;
+                self.render_chips();
+            }
+            UiEvent::Notice(t) => self.notify(&t, false),
+            UiEvent::Error(t) => self.notify(&t, true),
+            UiEvent::Credentials(t) => self.set_hint.set_text(&t),
+            UiEvent::Listening(on) => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.listening = on;
+                    if on && st.line_count == 0 {
+                        st.session_start = Instant::now();
+                    }
+                }
+                self.listen_btn.set_label(if on { "Stop" } else { "Listen" });
+                if on {
+                    self.listen_btn.add_css_class("active");
+                    self.show();
+                } else {
+                    self.listen_btn.remove_css_class("active");
+                }
+                self.transcript_rev.set_reveal_child(on || self.state.borrow().line_count > 0);
+                self.refresh_status();
+            }
+            UiEvent::Levels { you, them } => self.state.borrow_mut().levels = (you, them),
+            UiEvent::Line(u) => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.line_count += 1;
+                    st.lines.push_back(u);
+                    while st.lines.len() > TRANSCRIPT_LINES {
+                        st.lines.pop_front();
+                    }
+                }
+                self.render_lines();
+                self.transcript_rev.set_reveal_child(true);
+            }
+            UiEvent::Busy(b) => {
+                self.state.borrow_mut().busy = b;
+                self.refresh_status();
+            }
+            UiEvent::AnswerStart { title, request } => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.answering = true;
+                    st.answer_text.clear();
+                    st.rendered.clear();
+                }
+                while let Some(child) = self.answer_body.first_child() {
+                    self.answer_body.remove(&child);
+                }
+                self.answer_title.set_text(&title);
+                self.answer_meta.set_text(&request.replace('\n', " "));
+                self.stop_btn.set_visible(true);
+                let placeholder = label("…", &["answer-meta"]);
+                self.answer_body.append(&placeholder);
+                self.answer_rev.set_reveal_child(true);
+                self.show();
+            }
+            UiEvent::AnswerModel(m) => {
+                let base = self.answer_meta.text().to_string();
+                let base = base.split("  ·  ").next().unwrap_or("").to_string();
+                self.answer_meta.set_text(&format!("{base}  ·  {m}"));
+            }
+            UiEvent::AnswerFallback { from, to } => {
+                self.notify(&format!("Switched from {from} to {to} for this answer."), false);
+            }
+            UiEvent::AnswerText(t) => {
+                self.state.borrow_mut().answer_text.push_str(&t);
+                self.schedule_render();
+            }
+            UiEvent::AnswerDone { stop } => {
+                self.state.borrow_mut().answering = false;
+                self.stop_btn.set_visible(false);
+                self.render_answer();
+                let note = match stop.as_str() {
+                    "refusal" => Some("Claude declined this request. Try rephrasing it."),
+                    "max_tokens" => Some("The answer hit max_tokens and was cut off."),
+                    "stopped" => Some("Stopped."),
+                    "cancelled" => Some("Cancelled."),
+                    _ => None,
+                };
+                if let Some(n) = note {
+                    let l = label(n, &["notice"]);
+                    wrap(&l);
+                    self.answer_body.append(&l);
+                }
+                self.refresh_status();
+            }
+            UiEvent::AnswerError(e) => {
+                self.state.borrow_mut().answering = false;
+                self.stop_btn.set_visible(false);
+                self.render_answer();
+                let l = label(&e, &["error"]);
+                wrap(&l);
+                l.set_selectable(true);
+                self.answer_body.append(&l);
+                self.answer_rev.set_reveal_child(true);
+                self.refresh_status();
+            }
+            UiEvent::BeginCapture { mode, ack } => {
+                let snapshot = (
+                    self.window.is_visible(),
+                    self.transcript_rev.reveals_child(),
+                    self.answer_rev.reveals_child(),
+                    self.ask_rev.reveals_child(),
+                    self.settings_rev.reveals_child(),
+                );
+                self.state.borrow_mut().before_capture = Some(snapshot);
+                match mode {
+                    OverlayDuringCapture::Hide => self.window.set_visible(false),
+                    _ => {
+                        for r in [&self.transcript_rev, &self.answer_rev, &self.ask_rev, &self.settings_rev, &self.notice_rev] {
+                            r.set_transition_duration(0);
+                            r.set_reveal_child(false);
+                            r.set_transition_duration(120);
+                        }
+                    }
+                }
+                glib::timeout_add_local_once(Duration::from_millis(220), move || {
+                    let _ = ack.try_send(());
+                });
+            }
+            UiEvent::EndCapture => {
+                let snap = self.state.borrow_mut().before_capture.take();
+                if let Some((visible, transcript, answer, ask, settings)) = snap {
+                    if visible {
+                        self.show();
+                    }
+                    self.transcript_rev.set_reveal_child(transcript);
+                    self.answer_rev.set_reveal_child(answer || self.state.borrow().answering);
+                    self.ask_rev.set_reveal_child(ask);
+                    self.settings_rev.set_reveal_child(settings);
+                }
+            }
+            UiEvent::SessionSaved(p) => self.state.borrow_mut().last_session = Some(p),
+            UiEvent::Cleared => {
+                {
+                    let mut st = self.state.borrow_mut();
+                    st.lines.clear();
+                    st.line_count = 0;
+                    st.answer_text.clear();
+                    st.rendered.clear();
+                    st.session_start = Instant::now();
+                }
+                self.render_lines();
+                while let Some(child) = self.answer_body.first_child() {
+                    self.answer_body.remove(&child);
+                }
+                self.answer_rev.set_reveal_child(false);
+                let listening = self.state.borrow().listening;
+                self.transcript_rev.set_reveal_child(listening);
+                self.notify("New session started. The last one was saved.", false);
+            }
+        }
+    }
+
+    fn render_lines(&self) {
+        while let Some(child) = self.transcript_box.first_child() {
+            self.transcript_box.remove(&child);
+        }
+        let st = self.state.borrow();
+        for u in &st.lines {
+            let l = gtk::Label::new(None);
+            l.set_xalign(0.0);
+            wrap(&l);
+            l.set_markup(&format!("<b>{}</b>  {}", u.speaker.label(), markdown::escape(&u.text)));
+            if u.speaker == Speaker::Them {
+                l.add_css_class("them");
+            }
+            self.transcript_box.append(&l);
+        }
+    }
+
+    /// Coalesces streamed deltas into one re-render per ~60 ms.
+    fn schedule_render(self: &Rc<Self>) {
+        if self.render_pending.replace(true) {
+            return;
+        }
+        let u = self.clone();
+        glib::timeout_add_local_once(Duration::from_millis(60), move || {
+            u.render_pending.set(false);
+            u.render_answer();
+        });
+    }
+
+    /// Re-renders the answer, keeping widgets for blocks that haven't changed.
+    fn render_answer(&self) {
+        let text = self.state.borrow().answer_text.clone();
+        if text.is_empty() {
+            // Nothing streamed (an error or a cancel): drop the "…" placeholder.
+            if self.state.borrow().rendered.is_empty() {
+                while let Some(child) = self.answer_body.first_child() {
+                    self.answer_body.remove(&child);
+                }
+            }
+            return;
+        }
+        let blocks = markdown::to_blocks(&text);
+        let mut st = self.state.borrow_mut();
+        if st.rendered.is_empty() {
+            while let Some(child) = self.answer_body.first_child() {
+                self.answer_body.remove(&child);
+            }
+        }
+        let keep = st.rendered.iter().zip(&blocks).take_while(|((old, _), new)| old == *new).count();
+        for (_, w) in st.rendered.drain(keep..) {
+            self.answer_body.remove(&w);
+        }
+        // Remove trailing notices added after a previous render.
+        let mut extra = self.answer_body.last_child();
+        let kept: Vec<gtk::Widget> = st.rendered.iter().map(|(_, w)| w.clone()).collect();
+        while let Some(w) = extra {
+            if kept.contains(&w) {
+                break;
+            }
+            extra = w.prev_sibling();
+            self.answer_body.remove(&w);
+        }
+        for b in blocks.into_iter().skip(keep) {
+            let w = block_widget(&b);
+            self.answer_body.append(&w);
+            st.rendered.push((b, w));
+        }
+    }
+
+    /// Handles a command from the command line. Returns text to print for
+    /// `status`.
+    pub fn dispatch(self: &Rc<Self>, command: Command, background: bool) -> Option<String> {
+        match command {
+            Command::Toggle => {
+                if background {
+                    return None;
+                }
+                if self.window.is_visible() {
+                    self.hide();
+                } else {
+                    self.show();
+                }
+            }
+            Command::Show => self.show(),
+            Command::Hide => self.hide(),
+            Command::Assist => self.act(Action::Assist, ScreenUse::Auto),
+            Command::Ask(Some(q)) => self.act(Action::Ask(q), ScreenUse::Auto),
+            Command::Ask(None) => self.open_ask(),
+            Command::Screen { region, question } => {
+                self.act(Action::Screen(question), if region { ScreenUse::Region } else { ScreenUse::Monitor })
+            }
+            Command::Listen(sw) => self.send(EngineCmd::Listen(sw)),
+            Command::Voice(sw) => self.voice(sw),
+            Command::Notes => self.act(Action::Notes, ScreenUse::No),
+            Command::Say => self.act(Action::Say, ScreenUse::Auto),
+            Command::FollowUps => self.act(Action::FollowUps, ScreenUse::No),
+            Command::Recap => self.act(Action::Recap, ScreenUse::No),
+            Command::Move(d) => {
+                let (dx, dy) = match d {
+                    Direction::Up => (0, -40),
+                    Direction::Down => (0, 40),
+                    Direction::Left => (-40, 0),
+                    Direction::Right => (40, 0),
+                };
+                hyprland::nudge(dx, dy);
+            }
+            Command::Scroll(d) => self.scroll(d),
+            Command::Reasoning(sw) => self.send(EngineCmd::SetReasoning(sw)),
+            Command::Model(r) => self.send(EngineCmd::SetModel(r)),
+            Command::Models => {
+                let st = self.state.borrow();
+                let mut out = String::new();
+                for p in &st.menu {
+                    let mut marks = Vec::new();
+                    if p.reference == st.fast_ref {
+                        marks.push("fast");
+                    }
+                    if p.reference == st.reasoning_ref {
+                        marks.push("reasoning");
+                    }
+                    if !p.vision {
+                        marks.push("text only");
+                    }
+                    let marks = if marks.is_empty() { String::new() } else { format!("  [{}]", marks.join(", ")) };
+                    out.push_str(&format!("{}\t{}{}\n", p.reference, p.label, marks));
+                }
+                return Some(out);
+            }
+            Command::Attach(files) => self.attach(files.into_iter().map(PathBuf::from).collect(), false),
+            Command::Detach(name) => self.send(EngineCmd::Detach(match name {
+                Some(n) => Detach::Name(n),
+                None => Detach::All,
+            })),
+            Command::Clear => self.send(EngineCmd::Clear),
+            Command::Stop => self.send(EngineCmd::StopAnswer),
+            Command::Mode(m) => self.send(EngineCmd::SetMode(m)),
+            Command::Settings => {
+                self.show();
+                if !self.settings_rev.reveals_child() {
+                    self.toggle_settings();
+                }
+            }
+            Command::Reload => {
+                self.send(EngineCmd::Reload);
+                self.apply_theme(true);
+            }
+            Command::Status => {
+                let st = self.state.borrow();
+                let status = serde_json::json!({
+                    "running": true,
+                    "visible": self.window.is_visible(),
+                    "listening": st.listening,
+                    "answering": st.answering,
+                    "dictating": self.voice_active.get(),
+                    "mode": st.mode,
+                    "reasoning": st.reasoning,
+                    "model": if st.reasoning { &st.reasoning_ref } else { &st.fast_ref },
+                    "attachments": st.attachments.iter().map(|a| a.name.clone()).collect::<Vec<_>>(),
+                    "transcript_lines": st.line_count,
+                    "session_seconds": st.session_start.elapsed().as_secs(),
+                    "last_session_file": st.last_session,
+                    "transcription": st.config.transcription.provider != SttProvider::Off,
+                });
+                return Some(format!("{status}\n"));
+            }
+            Command::Quit => self.quit(),
+        }
+        None
+    }
+
+    pub fn quit(self: &Rc<Self>) {
+        if self.voice_active.get() {
+            self.voice(Switch::Off);
+        }
+        let (ack_tx, ack_rx) = async_channel::bounded(1);
+        self.send(EngineCmd::Quit(ack_tx));
+        let app = self.app.clone();
+        glib::spawn_future_local(async move {
+            let wait = async {
+                let _ = ack_rx.recv().await;
+            };
+            let timeout = glib::timeout_future(Duration::from_secs(3));
+            futures_util::future::select(Box::pin(wait), Box::pin(timeout)).await;
+            app.quit();
+        });
+    }
+}
+
+fn markup_label(markup: &str, classes: &[&str]) -> gtk::Label {
+    let l = gtk::Label::new(None);
+    l.set_markup(markup);
+    l.set_xalign(0.0);
+    wrap(&l);
+    l.set_selectable(true);
+    l.set_focus_on_click(false);
+    for c in classes {
+        l.add_css_class(c);
+    }
+    l
+}
+
+fn block_widget(block: &Block) -> gtk::Widget {
+    match block {
+        Block::Heading { level, markup } => markup_label(markup, &[&format!("md-h{}", level.min(&4))]).upcast(),
+        Block::Paragraph { markup } => markup_label(markup, &[]).upcast(),
+        Block::Quote { markup } => markup_label(markup, &["md-quote"]).upcast(),
+        Block::ListItem { depth, marker, markup } => {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            row.set_margin_start(14 * (*depth as i32));
+            let m = label(marker, &[]);
+            m.set_valign(gtk::Align::Start);
+            row.append(&m);
+            let body = markup_label(markup, &[]);
+            body.set_hexpand(true);
+            row.append(&body);
+            row.upcast()
+        }
+        Block::Code { lang, code } => {
+            let b = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            b.add_css_class("md-code");
+            let head = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            let lang_l = label(if lang.is_empty() { "code" } else { lang }, &["md-code-lang"]);
+            lang_l.set_hexpand(true);
+            let copy = gtk::Button::with_label("Copy");
+            copy.set_focus_on_click(false);
+            let text = code.clone();
+            copy.connect_clicked(move |btn| btn.clipboard().set_text(&text));
+            head.append(&lang_l);
+            head.append(&copy);
+            let code_l = gtk::Label::new(Some(code));
+            code_l.set_xalign(0.0);
+            code_l.set_selectable(true);
+            code_l.set_focus_on_click(false);
+            code_l.add_css_class("code");
+            let scroll = gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Automatic)
+                .vscrollbar_policy(gtk::PolicyType::Never)
+                .child(&code_l)
+                .build();
+            b.append(&head);
+            b.append(&scroll);
+            b.upcast()
+        }
+        Block::Table { rows } => {
+            let grid = gtk::Grid::builder().column_spacing(2).row_spacing(2).build();
+            grid.add_css_class("md-table");
+            for (r, cells) in rows.iter().enumerate() {
+                for (c, cell) in cells.iter().enumerate() {
+                    let l = markup_label(cell, if r == 0 { &["head"] } else { &[] });
+                    grid.attach(&l, c as i32, r as i32, 1, 1);
+                }
+            }
+            let scroll = gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Automatic)
+                .vscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_height(true)
+                .child(&grid)
+                .build();
+            scroll.upcast()
+        }
+        Block::Rule => gtk::Separator::new(gtk::Orientation::Horizontal).upcast(),
+    }
+}

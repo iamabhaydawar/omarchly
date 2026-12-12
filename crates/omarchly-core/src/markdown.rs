@@ -1,0 +1,275 @@
+//! Markdown to display blocks whose inline text is Pango markup, ready for
+//! GTK labels.
+
+use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Block {
+    Heading { level: u8, markup: String },
+    Paragraph { markup: String },
+    ListItem { depth: usize, marker: String, markup: String },
+    Quote { markup: String },
+    Code { lang: String, code: String },
+    Table { rows: Vec<Vec<String>> },
+    Rule,
+}
+
+/// Escapes text for Pango markup.
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+struct ListState {
+    next: Option<u64>,
+}
+
+#[derive(Default)]
+struct Builder {
+    blocks: Vec<Block>,
+    inline: String,
+    heading: Option<u8>,
+    quote_depth: usize,
+    lists: Vec<ListState>,
+    item_marker: Option<String>,
+    code: Option<(String, String)>,
+    table: Option<Vec<Vec<String>>>,
+    link_stack: Vec<String>,
+}
+
+impl Builder {
+    fn flush_inline(&mut self) {
+        let markup = self.inline.trim().to_string();
+        self.inline.clear();
+        if markup.is_empty() {
+            return;
+        }
+        if let Some(level) = self.heading {
+            self.blocks.push(Block::Heading { level, markup });
+        } else if let Some(marker) = self.item_marker.take() {
+            let depth = self.lists.len().saturating_sub(1);
+            self.blocks.push(Block::ListItem { depth, marker, markup });
+            // Later paragraphs of the same item get no new marker.
+            self.item_marker = Some(String::new());
+        } else if self.quote_depth > 0 {
+            self.blocks.push(Block::Quote { markup });
+        } else {
+            self.blocks.push(Block::Paragraph { markup });
+        }
+    }
+
+    fn text(&mut self, t: &str) {
+        if let Some((_, code)) = self.code.as_mut() {
+            code.push_str(t);
+        } else {
+            self.inline.push_str(&escape(t));
+        }
+    }
+}
+
+pub fn to_blocks(md: &str) -> Vec<Block> {
+    let mut opts = Options::empty();
+    opts.insert(Options::ENABLE_TABLES);
+    opts.insert(Options::ENABLE_STRIKETHROUGH);
+    opts.insert(Options::ENABLE_TASKLISTS);
+    let mut b = Builder::default();
+
+    for event in Parser::new_ext(md, opts) {
+        match event {
+            Event::Start(tag) => match tag {
+                Tag::Paragraph => {}
+                Tag::Heading { level, .. } => {
+                    b.flush_inline();
+                    b.heading = Some(match level {
+                        HeadingLevel::H1 => 1,
+                        HeadingLevel::H2 => 2,
+                        HeadingLevel::H3 => 3,
+                        _ => 4,
+                    });
+                }
+                Tag::BlockQuote(_) => {
+                    b.flush_inline();
+                    b.quote_depth += 1;
+                }
+                Tag::CodeBlock(kind) => {
+                    b.flush_inline();
+                    let lang = match kind {
+                        CodeBlockKind::Fenced(l) => l.split_whitespace().next().unwrap_or("").to_string(),
+                        CodeBlockKind::Indented => String::new(),
+                    };
+                    b.code = Some((lang, String::new()));
+                }
+                Tag::List(start) => {
+                    b.flush_inline();
+                    b.lists.push(ListState { next: start });
+                }
+                Tag::Item => {
+                    b.flush_inline();
+                    let marker = match b.lists.last_mut() {
+                        Some(ListState { next: Some(n) }) => {
+                            let m = format!("{n}.");
+                            *n += 1;
+                            m
+                        }
+                        _ => "•".to_string(),
+                    };
+                    b.item_marker = Some(marker);
+                }
+                Tag::Emphasis => b.inline.push_str("<i>"),
+                Tag::Strong => b.inline.push_str("<b>"),
+                Tag::Strikethrough => b.inline.push_str("<s>"),
+                Tag::Link { dest_url, .. } => {
+                    let url = dest_url.to_string();
+                    if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
+                        b.inline.push_str(&format!("<a href=\"{}\">", escape(&url)));
+                        b.link_stack.push("</a>".into());
+                    } else {
+                        b.link_stack.push(String::new());
+                    }
+                }
+                Tag::Image { .. } => b.inline.push_str("[image: "),
+                Tag::Table(_) => {
+                    b.flush_inline();
+                    b.table = Some(Vec::new());
+                }
+                Tag::TableHead | Tag::TableRow => {
+                    if let Some(rows) = b.table.as_mut() {
+                        rows.push(Vec::new());
+                    }
+                }
+                Tag::TableCell => b.inline.clear(),
+                _ => {}
+            },
+            Event::End(tag) => match tag {
+                TagEnd::Paragraph => b.flush_inline(),
+                TagEnd::Heading(_) => {
+                    b.flush_inline();
+                    b.heading = None;
+                }
+                TagEnd::BlockQuote(_) => {
+                    b.flush_inline();
+                    b.quote_depth = b.quote_depth.saturating_sub(1);
+                }
+                TagEnd::CodeBlock => {
+                    if let Some((lang, code)) = b.code.take() {
+                        b.blocks.push(Block::Code { lang, code: code.trim_end_matches('\n').to_string() });
+                    }
+                }
+                TagEnd::List(_) => {
+                    b.flush_inline();
+                    b.lists.pop();
+                    b.item_marker = None;
+                }
+                TagEnd::Item => {
+                    b.flush_inline();
+                    b.item_marker = None;
+                }
+                TagEnd::Emphasis => b.inline.push_str("</i>"),
+                TagEnd::Strong => b.inline.push_str("</b>"),
+                TagEnd::Strikethrough => b.inline.push_str("</s>"),
+                TagEnd::Link => {
+                    let close = b.link_stack.pop().unwrap_or_default();
+                    b.inline.push_str(&close);
+                }
+                TagEnd::Image => b.inline.push(']'),
+                TagEnd::TableCell => {
+                    let cell = b.inline.trim().to_string();
+                    b.inline.clear();
+                    if let Some(row) = b.table.as_mut().and_then(|rows| rows.last_mut()) {
+                        row.push(cell);
+                    }
+                }
+                TagEnd::Table => {
+                    if let Some(rows) = b.table.take() {
+                        b.blocks.push(Block::Table { rows: rows.into_iter().filter(|r| !r.is_empty()).collect() });
+                    }
+                }
+                _ => {}
+            },
+            Event::Text(t) => b.text(&t),
+            Event::Code(t) => {
+                b.inline.push_str("<tt>");
+                b.inline.push_str(&escape(&t));
+                b.inline.push_str("</tt>");
+            }
+            Event::SoftBreak => {
+                if b.code.is_some() {
+                    b.text("\n");
+                } else {
+                    b.inline.push(' ');
+                }
+            }
+            Event::HardBreak => b.inline.push('\n'),
+            Event::Rule => {
+                b.flush_inline();
+                b.blocks.push(Block::Rule);
+            }
+            Event::TaskListMarker(done) => b.inline.push_str(if done { "☑ " } else { "☐ " }),
+            Event::Html(t) | Event::InlineHtml(t) => b.text(&t),
+            _ => {}
+        }
+    }
+    // A stream can stop mid-block: show what has arrived.
+    if let Some((lang, code)) = b.code.take() {
+        b.blocks.push(Block::Code { lang, code: code.trim_end_matches('\n').to_string() });
+    }
+    b.flush_inline();
+    b.blocks
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inline_styles_become_pango() {
+        let blocks = to_blocks("Use **bold**, *it* and `x<y` & [docs](https://example.com).");
+        assert_eq!(
+            blocks,
+            vec![Block::Paragraph {
+                markup: "Use <b>bold</b>, <i>it</i> and <tt>x&lt;y</tt> &amp; <a href=\"https://example.com\">docs</a>.".into()
+            }]
+        );
+    }
+
+    #[test]
+    fn unsafe_links_are_plain_text() {
+        let blocks = to_blocks("[x](javascript:alert(1))");
+        assert_eq!(blocks, vec![Block::Paragraph { markup: "x".into() }]);
+    }
+
+    #[test]
+    fn headings_lists_code_and_quotes() {
+        let md = "# Title\n\n1. one\n2. two\n   - nested\n\n```rust\nfn main() {}\n```\n\n> quoted\n\n---\n";
+        let blocks = to_blocks(md);
+        assert_eq!(blocks[0], Block::Heading { level: 1, markup: "Title".into() });
+        assert_eq!(blocks[1], Block::ListItem { depth: 0, marker: "1.".into(), markup: "one".into() });
+        assert_eq!(blocks[2], Block::ListItem { depth: 0, marker: "2.".into(), markup: "two".into() });
+        assert_eq!(blocks[3], Block::ListItem { depth: 1, marker: "•".into(), markup: "nested".into() });
+        assert_eq!(blocks[4], Block::Code { lang: "rust".into(), code: "fn main() {}".into() });
+        assert_eq!(blocks[5], Block::Quote { markup: "quoted".into() });
+        assert_eq!(blocks[6], Block::Rule);
+    }
+
+    #[test]
+    fn tables() {
+        let blocks = to_blocks("| a | b |\n|---|---|\n| 1 | **2** |\n");
+        assert_eq!(blocks, vec![Block::Table { rows: vec![vec!["a".into(), "b".into()], vec!["1".into(), "<b>2</b>".into()]] }]);
+    }
+
+    #[test]
+    fn unfinished_stream_still_renders() {
+        let blocks = to_blocks("Here:\n\n```py\nprint(1)\nprint(");
+        assert_eq!(blocks.last(), Some(&Block::Code { lang: "py".into(), code: "print(1)\nprint(".into() }));
+    }
+}

@@ -1,0 +1,511 @@
+//! `~/.config/omarchly/config.toml` and `secrets.toml`.
+
+use serde::{Deserialize, Serialize};
+
+/// The commented template written on first run. Its values are the defaults.
+pub const DEFAULT_CONFIG_TOML: &str = include_str!("default-config.toml");
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Config {
+    pub ai: AiConfig,
+    pub transcription: SttConfig,
+    pub audio: AudioConfig,
+    pub assistant: AssistantConfig,
+    pub screen: ScreenConfig,
+    pub privacy: PrivacyConfig,
+    pub voice: VoiceConfig,
+    pub ui: UiConfig,
+    pub providers: ProvidersConfig,
+    pub files: FilesConfig,
+    pub modes: Vec<CustomMode>,
+    pub models: Vec<ModelEntry>,
+}
+
+impl Config {
+    /// Parses a config file. Missing keys take their defaults, so an old or
+    /// partial file keeps working.
+    pub fn from_toml(text: &str) -> Result<Config, String> {
+        toml::from_str(text).map_err(|e| e.to_string())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AiConfig {
+    /// The model for quick answers: a `[[models]]` name or `provider:model`.
+    pub fast_model: String,
+    /// The model the Reasoning switch uses.
+    pub reasoning_model: String,
+    /// Whether the Reasoning switch is on.
+    #[serde(alias = "smart_mode")]
+    pub reasoning: bool,
+    /// Claude's effort for quick answers, for reasoning, and for notes.
+    pub effort: String,
+    #[serde(alias = "smart_effort")]
+    pub reasoning_effort: String,
+    pub notes_effort: String,
+    pub max_tokens: u32,
+    pub fast_mode: bool,
+    pub fallbacks: bool,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        AiConfig {
+            fast_model: "anthropic:claude-opus-5-5".into(),
+            reasoning_model: "anthropic:claude-opus-5-5".into(),
+            reasoning: false,
+            effort: "low".into(),
+            reasoning_effort: "high".into(),
+            notes_effort: "medium".into(),
+            max_tokens: 16000,
+            fast_mode: false,
+            fallbacks: true,
+        }
+    }
+}
+
+/// Where the local and custom model servers are, and whether to list the
+/// models each provider offers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProvidersConfig {
+    pub discover: bool,
+    pub ollama_url: String,
+    pub lmstudio_url: String,
+    pub custom_url: String,
+}
+
+impl Default for ProvidersConfig {
+    fn default() -> Self {
+        ProvidersConfig {
+            discover: true,
+            ollama_url: "http://localhost:11434/v1".into(),
+            lmstudio_url: "http://localhost:1234/v1".into(),
+            custom_url: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilesConfig {
+    /// Characters of attached text sent with each request (cloud models).
+    pub max_inline_chars: usize,
+    /// The same for Ollama and LM Studio, whose context is usually small.
+    pub local_max_inline_chars: usize,
+    /// Let Claude run Python over attached data files (code execution).
+    pub code_execution: bool,
+}
+
+impl Default for FilesConfig {
+    fn default() -> Self {
+        FilesConfig { max_inline_chars: 300_000, local_max_inline_chars: 24_000, code_execution: true }
+    }
+}
+
+/// A model you name yourself (`[[models]]`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ModelEntry {
+    pub name: String,
+    /// anthropic | openai | gemini | openrouter | ollama | lmstudio | custom
+    pub provider: String,
+    pub model: String,
+    pub base_url: String,
+    pub api_key_env: String,
+    pub vision: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SttProvider {
+    #[default]
+    Groq,
+    Openai,
+    OpenaiCompatible,
+    WhisperCpp,
+    Off,
+}
+
+impl SttProvider {
+    pub fn default_base_url(self) -> &'static str {
+        match self {
+            SttProvider::Groq => "https://api.groq.com/openai/v1",
+            SttProvider::Openai => "https://api.openai.com/v1",
+            SttProvider::WhisperCpp => "http://127.0.0.1:8080",
+            SttProvider::OpenaiCompatible | SttProvider::Off => "",
+        }
+    }
+
+    /// The environment variable consulted when no key is saved.
+    pub fn default_key_env(self) -> &'static str {
+        match self {
+            SttProvider::Groq => "GROQ_API_KEY",
+            SttProvider::Openai => "OPENAI_API_KEY",
+            _ => "",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SttConfig {
+    pub provider: SttProvider,
+    pub model: String,
+    pub base_url: String,
+    pub language: String,
+    pub vocabulary: String,
+    pub api_key_env: String,
+}
+
+impl Default for SttConfig {
+    fn default() -> Self {
+        SttConfig {
+            provider: SttProvider::Groq,
+            model: "whisper-large-v3-turbo".into(),
+            base_url: String::new(),
+            language: String::new(),
+            vocabulary: String::new(),
+            api_key_env: String::new(),
+        }
+    }
+}
+
+impl SttConfig {
+    pub fn effective_base_url(&self) -> String {
+        let url = if self.base_url.trim().is_empty() {
+            self.provider.default_base_url()
+        } else {
+            self.base_url.trim()
+        };
+        url.trim_end_matches('/').to_string()
+    }
+
+    pub fn effective_key_env(&self) -> String {
+        if self.api_key_env.trim().is_empty() {
+            self.provider.default_key_env().to_string()
+        } else {
+            self.api_key_env.trim().to_string()
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum AudioBackend {
+    #[default]
+    Parec,
+    PwRecord,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioConfig {
+    pub capture_mic: bool,
+    pub capture_system: bool,
+    pub mic_device: String,
+    pub system_device: String,
+    pub backend: AudioBackend,
+    pub silence_ms: u32,
+    pub max_segment_secs: u32,
+    pub min_speech_ms: u32,
+    pub sensitivity: f32,
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        AudioConfig {
+            capture_mic: true,
+            capture_system: true,
+            mic_device: "@DEFAULT_SOURCE@".into(),
+            system_device: "@DEFAULT_MONITOR@".into(),
+            backend: AudioBackend::Parec,
+            silence_ms: 700,
+            max_segment_secs: 15,
+            min_speech_ms: 350,
+            sensitivity: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AssistantConfig {
+    pub mode: String,
+    pub auto_assist: bool,
+    pub auto_assist_cooldown_secs: u32,
+    pub include_screen: bool,
+    pub transcript_chars: usize,
+    pub answer_language: String,
+    pub history_turns: usize,
+}
+
+impl Default for AssistantConfig {
+    fn default() -> Self {
+        AssistantConfig {
+            mode: "meeting".into(),
+            auto_assist: false,
+            auto_assist_cooldown_secs: 10,
+            include_screen: true,
+            transcript_chars: 6000,
+            answer_language: String::new(),
+            history_turns: 8,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum CaptureTarget {
+    #[default]
+    Monitor,
+    All,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum OverlayDuringCapture {
+    #[default]
+    Collapse,
+    Hide,
+    Keep,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ScreenConfig {
+    pub capture: CaptureTarget,
+    pub max_width: u32,
+    pub jpeg_quality: u8,
+    pub overlay_during_capture: OverlayDuringCapture,
+}
+
+impl Default for ScreenConfig {
+    fn default() -> Self {
+        ScreenConfig {
+            capture: CaptureTarget::Monitor,
+            max_width: 1920,
+            jpeg_quality: 80,
+            overlay_during_capture: OverlayDuringCapture::Collapse,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PrivacyConfig {
+    pub hide_from_screen_share: bool,
+    pub save_sessions: bool,
+}
+
+impl Default for PrivacyConfig {
+    fn default() -> Self {
+        PrivacyConfig { hide_from_screen_share: true, save_sessions: true }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct VoiceConfig {
+    pub start_command: String,
+    pub stop_command: String,
+    pub auto_submit: bool,
+    pub auto_submit_delay_ms: u32,
+}
+
+impl Default for VoiceConfig {
+    fn default() -> Self {
+        VoiceConfig {
+            start_command: "omarchy-dictation start".into(),
+            stop_command: "omarchy-dictation stop".into(),
+            auto_submit: true,
+            auto_submit_delay_ms: 1200,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiConfig {
+    pub width: i32,
+    pub max_answer_height: i32,
+    pub opacity: f64,
+    pub font_size: f64,
+    pub follow_omarchy_theme: bool,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        UiConfig {
+            width: 660,
+            max_answer_height: 460,
+            opacity: 0.86,
+            font_size: 10.5,
+            follow_omarchy_theme: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct CustomMode {
+    pub name: String,
+    pub label: String,
+    pub prompt: String,
+}
+
+/// API keys saved from the settings panel (`secrets.toml`, mode 0600).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Secrets {
+    pub anthropic_api_key: String,
+    pub openai_api_key: String,
+    pub gemini_api_key: String,
+    pub openrouter_api_key: String,
+    pub groq_api_key: String,
+    /// For a custom OpenAI-style server (chat and transcription).
+    pub custom_api_key: String,
+}
+
+impl Secrets {
+    pub fn from_toml(text: &str) -> Result<Secrets, String> {
+        toml::from_str(text).map_err(|e| e.to_string())
+    }
+
+    pub fn to_toml(&self) -> String {
+        let body = toml::to_string(self).unwrap_or_default();
+        format!("# Omarchly API keys. Keep this file private (chmod 600).\n{body}")
+    }
+
+    /// The saved key for a transcription provider, if any.
+    pub fn stt_key(&self, provider: SttProvider) -> &str {
+        match provider {
+            SttProvider::Groq => &self.groq_api_key,
+            SttProvider::Openai => &self.openai_api_key,
+            SttProvider::OpenaiCompatible => &self.custom_api_key,
+            SttProvider::WhisperCpp | SttProvider::Off => "",
+        }
+    }
+}
+
+/// Line-based TOML key replacement: replaces `key = ...` inside `[section]`
+/// (commented-out `# key = ...` lines count too), or appends the key to the
+/// section, or appends the section.
+pub fn edit_toml_keys(text: &str, edits: &[(&str, &str, String)]) -> String {
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    for (section, key, value) in edits {
+        let header = format!("[{section}]");
+        let start = lines.iter().position(|l| l.trim() == header);
+        let new_line = format!("{key} = {value}");
+        match start {
+            None => {
+                if lines.last().map(|l| !l.trim().is_empty()).unwrap_or(false) {
+                    lines.push(String::new());
+                }
+                lines.push(header);
+                lines.push(new_line);
+            }
+            Some(start) => {
+                let end = lines[start + 1..]
+                    .iter()
+                    .position(|l| l.trim_start().starts_with('['))
+                    .map(|i| start + 1 + i)
+                    .unwrap_or(lines.len());
+                let is_key = |l: &str| {
+                    let t = l.trim_start().trim_start_matches('#').trim_start();
+                    t.strip_prefix(*key).map(|rest| rest.trim_start().starts_with('=')).unwrap_or(false)
+                };
+                let live = (start + 1..end).find(|&i| !lines[i].trim_start().starts_with('#') && is_key(&lines[i]));
+                let commented = (start + 1..end).find(|&i| is_key(&lines[i]));
+                match live.or(commented) {
+                    Some(i) => lines[i] = new_line,
+                    None => {
+                        // After the last non-blank line of the section.
+                        let mut at = end;
+                        while at > start + 1 && lines[at - 1].trim().is_empty() {
+                            at -= 1;
+                        }
+                        lines.insert(at, new_line);
+                    }
+                }
+            }
+        }
+    }
+    let mut out = lines.join("\n");
+    out.push('\n');
+    out
+}
+
+pub fn toml_string(s: &str) -> String {
+    toml::Value::String(s.to_string()).to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn template_matches_defaults() {
+        let parsed = Config::from_toml(DEFAULT_CONFIG_TOML).expect("template parses");
+        assert_eq!(parsed, Config::default());
+    }
+
+    #[test]
+    fn partial_config_keeps_defaults() {
+        let parsed = Config::from_toml("[ai]\nfast_model = \"ollama:llama3.2\"\nsmart_mode = true\n").unwrap();
+        assert_eq!(parsed.ai.fast_model, "ollama:llama3.2");
+        assert!(parsed.ai.reasoning);
+        assert_eq!(parsed.ai.effort, "low");
+        assert_eq!(parsed.audio, AudioConfig::default());
+    }
+
+    #[test]
+    fn custom_modes_and_enums_parse() {
+        let parsed = Config::from_toml(
+            "[transcription]\nprovider = \"whisper-cpp\"\n[screen]\noverlay_during_capture = \"hide\"\n[[modes]]\nname = \"standup\"\nprompt = \"x\"\n",
+        )
+        .unwrap();
+        assert_eq!(parsed.transcription.provider, SttProvider::WhisperCpp);
+        assert_eq!(parsed.transcription.effective_base_url(), "http://127.0.0.1:8080");
+        assert_eq!(parsed.screen.overlay_during_capture, OverlayDuringCapture::Hide);
+        assert_eq!(parsed.modes[0].name, "standup");
+    }
+
+    #[test]
+    fn secrets_round_trip() {
+        let secrets = Secrets { groq_api_key: "gsk_test".into(), ..Default::default() };
+        let back = Secrets::from_toml(&secrets.to_toml()).unwrap();
+        assert_eq!(back, secrets);
+        assert_eq!(back.stt_key(SttProvider::Groq), "gsk_test");
+    }
+
+    #[test]
+    fn edits_keep_comments_and_layout() {
+        let text = "# top\n[ai]\n# The model\nfast_model = \"claude-opus-5-5\"\n\n[privacy]\n# save_sessions = true\n";
+        let out = edit_toml_keys(
+            text,
+            &[
+                ("ai", "fast_model", toml_string("claude-sonnet-5-5")),
+                ("privacy", "save_sessions", "false".into()),
+                ("assistant", "auto_assist", "true".into()),
+                ("ai", "effort", toml_string("medium")),
+            ],
+        );
+        assert!(out.contains("# The model\nfast_model = \"claude-sonnet-5-5\"\neffort = \"medium\"\n"));
+        assert!(out.contains("[privacy]\nsave_sessions = false"));
+        assert!(out.ends_with("[assistant]\nauto_assist = true\n"));
+        let cfg = Config::from_toml(&out).unwrap();
+        assert!(cfg.assistant.auto_assist);
+        assert!(!cfg.privacy.save_sessions);
+    }
+
+    #[test]
+    fn edits_the_shipped_template() {
+        let out = edit_toml_keys(DEFAULT_CONFIG_TOML, &[("transcription", "provider", toml_string("whisper-cpp"))]);
+        let cfg = Config::from_toml(&out).unwrap();
+        assert_eq!(cfg.transcription.provider, SttProvider::WhisperCpp);
+        assert_eq!(cfg.ai, Config::default().ai);
+    }
+}

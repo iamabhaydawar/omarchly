@@ -1,0 +1,71 @@
+# Cluely feature map → Omarchly
+
+This map comes from analyzing the Cluely desktop app installed on the Windows side (version 2.0.214) with [REA](https://github.com/morluto/rea) (`rea analyze-javascript-application`), plus reading which Electron and OS facilities its main process uses. Only behavior was taken from it: what the app does, its settings and its default shortcuts. Omarchly's code, prompts and design are written from scratch. No Cluely code, prompts, assets, endpoints or credentials are used.
+
+## What the analysis found
+
+- **Structure:** an Electron app. The main process is `dist-electron/main.js` (2.3 MB, bundled), with a tiny preload and a Vite/React renderer of about 2,000 chunks. Most chunks are syntax-highlighter grammars, diagram renderers, KaTeX fonts, and account and billing UI.
+- **IPC:** REA saw 2 main-process handlers whose channel names are dynamic. That fits a single typed RPC bridge, not many literal channels, so the feature list below comes from the settings schema and the APIs used.
+- **Windows:** 7 BrowserWindow constructions (overlay, control bar, onboarding, settings and so on). Content protection (`setContentProtection`) is used, along with skip-taskbar and non-focusable windows.
+- **Audio:** microphone recording through `node-record-lpcm16`/`sox`, plus system-audio capture (an `audiotee` helper on macOS, loopback on Windows).
+- **Screen:** `desktopCapturer` for screenshots.
+- **Other:** tray icon, auto-updater, a custom URL scheme for sign-in, and a hosted account.
+
+### Settings schema (from the main process)
+
+| Cluely setting | Meaning |
+|---|---|
+| `shortcuts.toggleVisibility` = Ctrl+\ | show/hide the overlay |
+| `shortcuts.ask` = Ctrl+Enter | "help me now" with screen and conversation |
+| `shortcuts.clear` = Ctrl+R | clear the conversation |
+| `shortcuts.toggleSession` = Ctrl+Shift+\ | start/stop the listening session |
+| `shortcuts.move*` = Ctrl+arrows | move the overlay |
+| `shortcuts.scroll*` = Ctrl+Shift+Up/Down | scroll the answer |
+| `isInvisible`, `noFocusWhenInvisible` | hide the overlay from screen capture; don't take focus |
+| `isAmbientEnabled` | suggest answers by itself while listening |
+| `screenUse`: off / required | attach screenshots or not |
+| `smartMode` | a slower, more thorough model |
+| `theme`, `uiLanguage` | appearance and language |
+| `permissions.*` | macOS mic/screen/accessibility state |
+
+Cluely has no model picker and no way to use your own keys: the app sends each request to Cluely's server with a few switches (screen on/off, smart mode, meeting mode, transcript) and the server chooses the model. Its chat accepts attachments of images and plain text (`image/*`, txt, html, md, csv, xml, json, css), sent with the message.
+
+Renderer screens include quick actions ("What should I say", "Follow-up", "Recap"), the live transcript with pause, meeting notes (summary, action items), a session history, file uploads for context, and calendar/email integrations.
+
+## Feature by feature
+
+| Cluely | Omarchly | How |
+|---|---|---|
+| Floating always-on-top overlay | ✅ | GTK4 window with Hyprland rules: float, pin to all workspaces, top-centre, no focus on open |
+| Toggle visibility, Ctrl+\ | ✅ | `SUPER+ALT+\` (global), Ctrl+\ or Esc inside the overlay |
+| Ask / assist, Ctrl+Enter | ✅ | `SUPER+ALT+A` assist (screen + recent conversation), `SUPER+ALT+Q` typed question, Ctrl+Enter inside |
+| Clear, Ctrl+R | ✅ | Ctrl+R inside, `SUPER+ALT+N` or ⋯ → New session; the old session is saved first |
+| Start/stop session, Ctrl+Shift+\ | ✅ | `SUPER+ALT+M`, the Listen button, Ctrl+Shift+\ inside |
+| Move overlay, Ctrl+arrows | ✅ | Ctrl+arrows inside, `omarchly move up/down/left/right`, or drag with SUPER+mouse |
+| Scroll answer, Ctrl+Shift+Up/Down | ✅ | the same keys inside, `omarchly scroll up/down` |
+| Mic + system-audio transcript | ✅ | PipeWire: mic as "You", default output monitor as "Them"; speech detection, Whisper (Groq, OpenAI, any compatible server, or local whisper.cpp) |
+| Live transcript in the overlay | ✅ | the last three lines, with mic/call level meters |
+| "What should I say" | ✅ | the Say button, `omarchly say` |
+| Follow-up questions, recap | ✅ | ⋯ menu, `omarchly followups`, `omarchly recap` |
+| Meeting notes / summary / action items | ✅ | `SUPER+ALT+.`: summary, decisions, action items, open questions, a follow-up message draft |
+| Session history | ✅ | every session saved as Markdown in `~/.local/share/omarchly/sessions/` |
+| Screen understanding | ✅ | grim screenshot of the focused monitor, or a region with slurp (`SUPER+ALT+R`) |
+| Screen use off/required | ✅ | Settings → Include the screen (`[assistant] include_screen`), plus a 📷 toggle per question |
+| Ambient mode | ✅ | Settings → Suggest answers by itself (`auto_assist`): suggests what to say when the other side asks a question |
+| Smart mode | ✅ | the Fast / Reasoning switch, `omarchly reasoning`: a second, deeper model (and higher Claude effort) |
+| Invisible to screen capture | ✅ | Hyprland's `no_screen_share`: the overlay shows as a black box in screen shares and recordings; toggle in Settings |
+| No focus when shown | ✅ | `no_initial_focus`; focus is taken only for typing and handed back afterwards |
+| Context notes | ✅ | Markdown or text files in `~/.config/omarchly/context/` are added to every prompt |
+| Theme | ✅ | follows the current Omarchy theme live (`colors.toml`) |
+| Answer language | ✅ | Settings → Answer language |
+| Voice questions | ➕ new | Superwhisper through `omarchy-dictation`: `SUPER+ALT+V`, speak, press again, and it sends itself |
+| Modes (general/meeting/sales/lecture/coding, custom) | ➕ new | mode dropdown, `[[modes]]` in config.toml |
+| Choice of model | ➕ new | searchable model menu: Claude, OpenAI, Gemini, OpenRouter, Ollama, LM Studio, any OpenAI-style server; models listed live from each provider |
+| Bring your own keys | ➕ new | keys per provider in Settings (saved privately) or environment variables; Claude also via `ant auth login` |
+| Fast vs reasoning models | ➕ new | two slots, each with its own model, one click apart |
+| Files in the chat | ➕ extended | Cluely accepts images and plain text (txt, md, csv, json, html, xml, css). Omarchly adds Excel, PDF, Word, SQL, Python and other code, drag and drop onto the overlay, many files per session that survive mode changes, and full-dataset analysis through Claude's code execution |
+| CLI control | ➕ new | `omarchly <command>` for scripts and keybindings, `omarchly status` as JSON |
+| Tray icon | ➖ skipped | Omarchy has no tray by default; the desktop entry has Listen/Notes/Settings/Quit actions |
+| Accounts, billing, auto-update | ➖ skipped | local app: your own Claude sign-in or API key; update with `git pull && ./install.sh` |
+| Calendar and email integrations | ➖ skipped | tied to Cluely's hosted account |
+| macOS permission flows | ➖ n/a | Linux needs none; PipeWire and grim work directly |
