@@ -226,6 +226,7 @@ window.omarchly-window {{ background: transparent; box-shadow: none; }}
 .omarchly-panel selection, .omarchly-panel entry selection {{ background-color: {sel_fill}; color: {bright}; }}
 
 .bar {{ min-height: {control_h}px; }}
+.mark {{ min-width: {heading}px; min-height: {heading}px; margin-right: {pad_y}px; }}
 .brand {{ font-weight: 700; color: {accent}; font-size: {subtitle}px; margin-right: {gap}px; }}
 .status {{ color: {muted}; font-size: {small}px; margin-right: {gap}px; }}
 .status.live {{ color: {red}; }}

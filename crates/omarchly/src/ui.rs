@@ -66,6 +66,9 @@ pub struct Ui {
     cmd: async_channel::Sender<EngineCmd>,
     _hold: gio::ApplicationHoldGuard,
     css: gtk::CssProvider,
+    mark: gtk::DrawingArea,
+    /// The mark's frame and fill colors, from the theme.
+    mark_colors: Rc<Cell<(gtk::gdk::RGBA, gtk::gdk::RGBA)>>,
     panel: gtk::Box,
 
     status: gtk::Label,
@@ -176,6 +179,29 @@ fn strip_popover_arrows(w: &gtk::Widget) {
     }
 }
 
+/// Omarchly's mark, as in `packaging/omarchly.svg` without the tile: the
+/// overlay's frame with its corner cut for a block cursor, and three bars
+/// of voice inside. Drawn here so it takes the theme's colors.
+fn draw_mark(cr: &gtk::cairo::Context, w: i32, h: i32, (frame, fill): (gtk::gdk::RGBA, gtk::gdk::RGBA)) {
+    let size = w.min(h) as f64;
+    let u = size / 72.0;
+    cr.translate((w as f64 - size) / 2.0, (h as f64 - size) / 2.0);
+    cr.scale(u, u);
+    let set = |c: gtk::gdk::RGBA| cr.set_source_rgba(c.red() as f64, c.green() as f64, c.blue() as f64, c.alpha() as f64);
+    set(frame);
+    cr.move_to(0.0, 0.0);
+    for (dx, dy) in [(72.0, 0.0), (0.0, 48.0), (-10.0, 0.0), (0.0, -38.0), (-52.0, 0.0), (0.0, 52.0), (38.0, 0.0), (0.0, 10.0), (-48.0, 0.0)] {
+        cr.rel_line_to(dx, dy);
+    }
+    cr.close_path();
+    let _ = cr.fill();
+    set(fill);
+    for (x, y, bw, bh) in [(54.0, 54.0, 18.0, 18.0), (18.0, 27.0, 8.0, 14.0), (30.0, 19.0, 8.0, 30.0), (42.0, 24.0, 8.0, 20.0)] {
+        cr.rectangle(x, y, bw, bh);
+    }
+    let _ = cr.fill();
+}
+
 fn level_bar(rms: f32) -> char {
     const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     let idx = ((rms.max(1.0).log10() - 1.8) / 0.3).clamp(0.0, 7.0) as usize;
@@ -221,6 +247,12 @@ impl Ui {
         // --- bar ---
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         bar.add_css_class("bar");
+        let mark_colors = Rc::new(Cell::new((gtk::gdk::RGBA::WHITE, gtk::gdk::RGBA::WHITE)));
+        let mark = gtk::DrawingArea::new();
+        mark.add_css_class("mark");
+        mark.set_valign(gtk::Align::Center);
+        let colors = mark_colors.clone();
+        mark.set_draw_func(move |_, cr, w, h| draw_mark(cr, w, h, colors.get()));
         let brand = label("Omarchly", &["brand"]);
         let status = label("ready", &["status"]);
         status.set_hexpand(true);
@@ -242,7 +274,7 @@ impl Ui {
         settings_btn.add_css_class("icon");
         let hide_btn = button("✕", "Hide (SUPER+ALT+\\)");
         hide_btn.add_css_class("icon");
-        for w in [brand.upcast_ref::<gtk::Widget>(), status.upcast_ref()] {
+        for w in [mark.upcast_ref::<gtk::Widget>(), brand.upcast_ref(), status.upcast_ref()] {
             bar.append(w);
         }
         for b in [&listen_btn, &assist_btn, &say_btn, &ask_btn, &screen_btn] {
@@ -430,6 +462,8 @@ impl Ui {
             window,
             cmd,
             css,
+            mark,
+            mark_colors,
             panel: panel.clone(),
             status,
             listen_btn,
@@ -1102,6 +1136,9 @@ impl Ui {
             }
         }
         self.css.load_from_string(&theme::css(&palette, &ui_cfg, &shell));
+        let color = |hex: &str| gtk::gdk::RGBA::parse(hex).unwrap_or(gtk::gdk::RGBA::WHITE);
+        self.mark_colors.set((color(&palette.accent), color(&palette.bright_foreground)));
+        self.mark.queue_draw();
         self.state.borrow_mut().theme_sig = sig;
     }
 
