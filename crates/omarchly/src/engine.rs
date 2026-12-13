@@ -834,7 +834,8 @@ impl Engine {
 
         let mode = prompts::find_mode(&self.mode, &self.custom_modes);
         let about = prompts::about_user(&self.cfg.profile.name, &self.cfg.profile.about);
-        let system = prompts::system_prompt(&mode, &paths::load_context_docs(), &self.cfg.assistant.answer_language, &about);
+        let personality = prompts::find_personality(&self.cfg.assistant.personality, &paths::load_personalities());
+        let system = prompts::system_prompt(&mode, &personality, &paths::load_context_docs(), &self.cfg.assistant.answer_language, &about);
         let notes_sections = mode.notes.clone();
         let max_chars = if matches!(action, Action::Notes) { 400_000 } else { self.cfg.assistant.transcript_chars.max(500) };
         let excerpt = self.transcript.excerpt(max_chars);
@@ -1134,7 +1135,8 @@ impl Engine {
         let modes = prompts::all_modes(&self.custom_modes);
         let mode = modes.iter().find(|m| m.label == rec.mode || m.name == rec.mode).cloned().unwrap_or_else(|| modes[0].clone());
         let about = prompts::about_user(&self.cfg.profile.name, &self.cfg.profile.about);
-        let system = prompts::system_prompt(&mode, &paths::load_context_docs(), &self.cfg.assistant.answer_language, &about);
+        let personality = prompts::find_personality(&self.cfg.assistant.personality, &paths::load_personalities());
+        let system = prompts::system_prompt(&mode, &personality, &paths::load_context_docs(), &self.cfg.assistant.answer_language, &about);
         let transcript: String = {
             let t = rec.transcript_text();
             let cap = if kind == SessionAsk::Title { 12_000 } else { 400_000 };

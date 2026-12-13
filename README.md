@@ -39,13 +39,21 @@ The installer:
 
 ## The overlay
 
-A small pill sits above the panel, as on Cluely: the **logo** opens the dashboard, **Hide** folds the panel away and leaves just the pill (it turns into **Show**), and the **session button** starts a session (mic) or, during one, stops it (■). `SUPER+ALT+\` still hides or shows the whole overlay. Below it, the panel's top row has the status, Assist, Say, Ask, Screen, more actions, the detectable eye and settings.
+A small pill sits above the panel, as on Cluely: the **logo** opens the dashboard, **Hide** folds the panel away and leaves just the pill (it turns into **Show**), and the **session button** starts a session (mic) or, during one, stops it (■). `SUPER+ALT+\` still hides or shows the whole overlay. The pill also shows the session clock or what Omarchly is doing.
+
+The panel is laid out like Cluely's:
+
+- A row of quick actions: **Assist · What should I say? · Follow-up questions · Recap**.
+- The question box, always there: "Ask about your screen or conversation, or Ctrl ↵ for Assist". Enter sends; Ctrl+Enter runs Assist instead.
+- Under it: **Smart**, the **answer style** menu, **⋯**, then the detectable eye, the screenshot toggle, dictation and the round send button.
+- **⋯** opens a tools row with the model, the mode, attach files, Screen (right-click for a region), meeting notes, a new session and settings.
 
 ## Models and your own keys
 
 The second row of the overlay picks the model:
 
-- **Fast / Reasoning** switches between two models you choose: a quick one for live help and a deeper one for hard questions (`omarchly reasoning`). With Claude, Reasoning also raises the thinking effort.
+- **Smart** switches between two models you choose: a quick one for live help and, when Smart is on, a deeper one for hard questions (`omarchly reasoning`). Pick each model in **⋯** with Smart off or on. With Claude, Smart also raises the thinking effort.
+- **Answer styles** (personalities) set how answers sound in any mode: Default, Concise, Detailed, Friendly, Professional, Technical or Confident, from the menu next to Smart or `omarchly personality concise`. Add your own in Settings > Profile > Answer styles; they're kept in `~/.config/omarchly/personalities.toml`.
 - **The model menu** sets the model for the current slot. Click it and type: the search ignores case, punctuation and word order and matches names, model ids, providers and their other names (`grok`, `google`, `gpt`, `local`), so `opus 5.5`, `claude-opus-5-5` and `5.5 opus` all find Claude Opus 5.5. The provider row lists every provider, set up or not: ● connected (with its model count), ○ not set up, ! not reachable; hover for why. Tab steps through it, Up and Down move, Enter picks, Escape keeps the current model. A provider that isn't set up shows as a row of its own; picking it opens Settings > Models & keys. Switching keeps the conversation. Each provider's models are listed live from its own API once its key is saved, and Ollama and LM Studio list whatever they're serving right now; nothing is a fixed catalog except Claude's. Models marked *text only* can't see screenshots or images; Omarchly answers without them.
 - From a terminal: `omarchly models` lists the menu, `omarchly model ollama:llama3.2` picks one.
 
@@ -112,7 +120,7 @@ Drop files anywhere on the overlay, click 📎, or run `omarchly attach report.p
 
 Detectable / undetectable, click-through and panic have no default key; give it one in the dashboard (Settings > Keybinds), where you change the others too. They're saved in `~/.config/omarchly/keybinds.conf`.
 
-Inside the overlay: Esc closes or hides it, Ctrl+Enter assists, Ctrl+R starts a new session, Ctrl+Shift+\ toggles listening, Ctrl+arrows move it, Ctrl+Shift+Up/Down scroll the answer. Right-click **Screen** to pick a region. Drop files on the overlay to attach them. The **⋯** menu has follow-up questions, a recap, notes and a new session.
+Inside the overlay: Esc closes or hides it, Ctrl+Enter assists, Ctrl+R starts a new session, Ctrl+Shift+\ toggles listening, Ctrl+arrows move it, Ctrl+Shift+Up/Down scroll the answer. Right-click **Screen** (in **⋯**) to pick a region. Drop files on the overlay to attach them. **⋯** shows the model, mode, files, Screen, notes, new session and settings.
 
 Everything is also a command, so you can bind your own keys or script it:
 

@@ -40,15 +40,18 @@ Renderer screens include quick actions ("What should I say", "Follow-up", "Recap
 | Floating always-on-top overlay | ✅ | GTK4 window with Hyprland rules: float, pin to all workspaces, top-centre, no focus on open |
 | Toggle visibility, Ctrl+\ | ✅ | `SUPER+ALT+\` (global), Ctrl+\ or Esc inside the overlay |
 | Ask / assist, Ctrl+Enter | ✅ | `SUPER+ALT+A` assist (screen + recent conversation), `SUPER+ALT+Q` typed question, Ctrl+Enter inside |
-| Clear, Ctrl+R | ✅ | Ctrl+R inside, `SUPER+ALT+N` or ⋯ → New session; the old session is saved first |
+| Clear, Ctrl+R | ✅ | Ctrl+R inside, `SUPER+ALT+N` or ⋯ → ＋ (new session); the old session is saved first |
 | Start/stop session, Ctrl+Shift+\ | ✅ | `SUPER+ALT+M`, the session button on the pill above the panel (mic to start, ■ to stop), Ctrl+Shift+\ inside |
 | Control bar above the panel | ✅ | a pill like Cluely's: the logo opens the dashboard, Hide folds the panel away leaving the pill (then Show), and the session button starts or stops a session |
 | Move overlay, Ctrl+arrows | ✅ | Ctrl+arrows inside, `omarchly move up/down/left/right`, or drag with SUPER+mouse |
 | Scroll answer, Ctrl+Shift+Up/Down | ✅ | the same keys inside, `omarchly scroll up/down` |
 | Mic + system-audio transcript | ✅ | PipeWire: mic as "You", default output monitor as "Them"; speech detection, Whisper (Groq, OpenAI, any compatible server, or local whisper.cpp) |
 | Live transcript in the overlay | ✅ | the last three lines, with mic/call level meters |
-| "What should I say" | ✅ | the Say button, `omarchly say` |
-| Follow-up questions, recap | ✅ | ⋯ menu, `omarchly followups`, `omarchly recap` |
+| Quick actions row | ✅ | Assist · What should I say? · Follow-up questions · Recap across the top of the panel, as on Cluely |
+| Question box with Ctrl ↵ for Assist | ✅ | always visible under the answer; Enter asks, Ctrl+Enter assists |
+| "What should I say" | ✅ | the What should I say? button, `omarchly say` |
+| Follow-up questions, recap | ✅ | the quick actions row, `omarchly followups`, `omarchly recap` |
+| Personalities | ✅ | answer styles: Default, Concise, Detailed, Friendly, Professional, Technical, Confident, plus your own (Settings > Profile); the menu next to Smart, `omarchly personality <name>` |
 | Meeting notes / summary / action items | ✅ | `SUPER+ALT+.`: summary, decisions, action items, open questions, a follow-up message draft |
 | Home dashboard and session history | ✅ | dashboard window: sessions grouped by day with AI titles and duration badges, search, and a session page with notes, transcript, answers, your own notes, copy, follow-up email, "ask about this meeting", rename and delete |
 | Screen understanding | ✅ | grim screenshot of the focused monitor, or a region with slurp (`SUPER+ALT+R`) |
@@ -67,7 +70,7 @@ Renderer screens include quick actions ("What should I say", "Follow-up", "Recap
 | Language (app, transcription, output) | ✅ | Settings > Language: transcription and answer language (the app's menus are English only) |
 | Profile, Security, Billing | ↔ local | no hosted account: Profile (name and "about you" for prompts), Privacy & data (retention, delete all, forget keys), Models & keys (your own keys instead of billing) |
 | Manage Modes: real-time prompt, notes template, reference files, Set active, templates | ✅ | dashboard > Manage modes: all of these; templates for sales, recruiting (interviewer side), team meetings, 1:1s, lectures and support. The notes template matches Cluely's: section cards (title over instructions), the default Action Items, Summary, Background, Questions and Overview, and Remove template (notes without fixed sections) |
-| Smart mode | ✅ | the Fast / Reasoning switch, `omarchly reasoning`: a second, deeper model (and higher Claude effort) |
+| Smart mode | ✅ | the Smart chip under the question box, `omarchly reasoning`: a second, deeper model (and higher Claude effort) |
 | Invisible to screen capture | 🟡 | window, tab and workspace shares leave Omarchly out entirely, like Cluely. Whole-screen shares, screenshots and recordings copy the screen as displayed, and Hyprland's `no_screen_share` layer rule covers Omarchly there with a black box: the compositor has no way to show what's underneath (it's hard-coded in Hyprland 0.57). Meeting reminders say only "Your next meeting starts in N min." and don't stay in the notification history |
 | No focus when shown | ✅ | `no_initial_focus`; focus is taken only for typing and handed back afterwards |
 | Context notes | ✅ | Markdown or text files in `~/.config/omarchly/context/` are added to every prompt |

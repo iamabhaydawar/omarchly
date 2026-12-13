@@ -64,8 +64,11 @@ Paste a Groq key in Settings (⚙ → Keys → Groq → Save), or `export GROQ_A
 | speak a sentence and pause | a "You:" line appears after about 1-2 s |
 | play a YouTube talk or join a test call | "Them:" lines appear; the call meter moves |
 | without headphones | your mic hears the speakers, and Omarchly drops lines that repeat a recent "Them" line |
-| **Say** | first-person words to say next |
-| ⋯ → **Follow-up questions** / **Recap** | quick lists from the conversation |
+| **What should I say?** | first-person words to say next |
+| **Follow-up questions** / **Recap** | quick lists from the conversation |
+| type in the question box, press Ctrl+Enter | Assist runs (the typed text stays); Enter sends it as a question |
+| pick **Concise** in the style menu, ask something | a much shorter answer; `omarchly personality default` puts it back |
+| Settings > Profile > ＋ Add style, name it, describe it, Save styles | it appears in the style menu and in `omarchly personality <name>` |
 | Settings → Suggest answers by itself, then have the video ask a question | a "What to say" answer appears by itself (at most every 10 s) |
 | `SUPER+ALT+.` | meeting notes: summary, decisions, action items, follow-up message |
 | `SUPER+ALT+M` again | listening stops and the session is saved; check `~/.local/share/omarchly/sessions/` |
@@ -121,7 +124,7 @@ If nothing starts, run `omarchy-dictation start` in a terminal to check the back
 | pick one, ask a question | the answer header shows e.g. `OpenAI · <model>` |
 | install Ollama, `ollama pull gemma3:4b`, `omarchly reload` | `Ollama · gemma3:4b` is in the menu; picking it answers locally, offline |
 | pick a model marked *text only*, press Screen | a notice says it answers without the screen |
-| click **Reasoning**, pick a different model, click **Fast** | each slot keeps its own model |
+| open **⋯**, click **Smart**, pick a different model, click **Smart** again | each setting keeps its own model |
 | `omarchly models` and `omarchly model anthropic:claude-sonnet-5-5` | the list prints; the slot switches |
 | a wrong key | a clear error naming the provider, no crash |
 | `omarchly doctor` | lists both chosen models and which provider keys were found |
@@ -141,7 +144,7 @@ Make a test folder with a CSV of a few thousand rows, an .xlsx with two sheets, 
 | switch to an Ollama model, ask about the PDF | it answers from the PDF's text (needs `poppler`) |
 | Assist with nothing else going on | a brief on what the files contain |
 | ✕ on a chip, or `omarchly detach` | the file(s) go away |
-| ⋯ → New session | chips are cleared |
+| ⋯ → ＋ (new session) | chips are cleared |
 | attach a .pptx or a 60 MB file | a clear message, nothing attached |
 | `omarchly attach ~/test/data.csv` from a terminal | same as dropping it |
 

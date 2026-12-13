@@ -32,6 +32,15 @@ const ICON_ATTACH: &str = "\u{f0c6}";
 const ICON_SCREENSHOT: &str = "\u{f030}";
 const ICON_MIC: &str = "\u{f130}";
 const ICON_STOP: &str = "\u{f04d}";
+const ICON_ASSIST: &str = "\u{f0d0}";
+const ICON_SAY: &str = "\u{f075}";
+const ICON_FOLLOWUPS: &str = "\u{f0e6}";
+const ICON_RECAP: &str = "\u{f021}";
+const ICON_SEND: &str = "\u{f1d8}";
+const ICON_SCREEN: &str = "\u{f108}";
+const ICON_NOTES: &str = "\u{f15c}";
+const ICON_NEW: &str = "\u{f067}";
+const ASK_PLACEHOLDER: &str = "Ask about your screen or conversation, or Ctrl \u{21b5} for Assist";
 const ICON_SHOW: &str = "\u{f078}";
 const ICON_CLOSE: &str = "\u{f00d}";
 const ICON_FILE: &str = "\u{f15b}";
@@ -91,8 +100,15 @@ pub struct Ui {
     pill_hide_btn: gtk::Button,
     panel_hidden: Cell<bool>,
     detect_btn: gtk::Button,
-    fast_btn: gtk::Button,
-    reason_btn: gtk::Button,
+    /// Smart: the reasoning model (on) or the fast one (off), as on Cluely.
+    smart_btn: gtk::Button,
+    /// The answer style (personality) menu, and the styles it lists.
+    style_dd: gtk::DropDown,
+    suppress_style: Cell<bool>,
+    personalities: RefCell<Vec<omarchly_core::config::Personality>>,
+    /// "⋯": shows the tools row (model, mode, files, screen, notes, settings).
+    tools_btn: gtk::Button,
+    tools_open: Cell<bool>,
     models: Rc<crate::model_picker::ModelPicker>,
     mode_dd: gtk::DropDown,
     chips: gtk::FlowBox,
@@ -287,9 +303,15 @@ impl Ui {
         let listen_btn = button(ICON_MIC, "Start a session: transcribe the mic and the call (SUPER+ALT+M)");
         listen_btn.add_css_class("session");
         listen_btn.update_property(&[gtk::accessible::Property::Label("Start session")]);
+        // The session clock and levels, or what Omarchly is doing.
+        let status = label("ready", &["status", "pill-status"]);
+        status.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        status.set_max_width_chars(34);
+        status.set_valign(gtk::Align::Center);
         pill.append(&logo_btn);
         pill.append(&pill_hide_btn);
         pill.append(&listen_btn);
+        pill.append(&status);
         outer.append(&pill);
 
         let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -298,82 +320,64 @@ impl Ui {
         outer.append(&panel);
         window.set_child(Some(&outer));
 
-        // --- bar ---
-        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        // --- quick actions, as on Cluely ---
+        let bar = gtk::Box::new(gtk::Orientation::Horizontal, 2);
         bar.add_css_class("bar");
-        let status = label("ready", &["status"]);
-        status.set_hexpand(true);
-        status.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        status.set_width_chars(6);
-        let assist_btn = button("Assist", "Help now with the screen and the conversation (SUPER+ALT+A)");
-        let say_btn = button("Say", "What should I say next?");
-        let ask_btn = button("Ask", "Type or dictate a question (SUPER+ALT+Q)");
-        let screen_btn = button("Screen", "Explain or solve what's on screen. Right-click: pick a region (SUPER+ALT+R)");
-        // Icons are Nerd Font glyphs, as on Omarchy's bar, so they take the
-        // theme's color instead of arriving as colored emoji.
-        let more_btn = gtk::MenuButton::builder().label(ICON_MORE).tooltip_text("Follow-ups, recap, notes").focus_on_click(false).build();
-        let mode_dd = gtk::DropDown::from_strings(&["Meeting"]);
-        mode_dd.set_tooltip_text(Some("Mode"));
-        mode_dd.set_focus_on_click(false);
-        mode_dd.set_valign(gtk::Align::Center);
-        let detect_btn = button(ICON_VISIBLE, "");
-        detect_btn.add_css_class("icon");
-        let settings_btn = button(ICON_SETTINGS, "Settings");
-        settings_btn.add_css_class("icon");
-        bar.append(&status);
-        for b in [&assist_btn, &say_btn, &ask_btn, &screen_btn] {
+        bar.add_css_class("actions");
+        let action_btn = |icon: &str, text: &str, tip: &str| {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            row.append(&label(icon, &["action-icon"]));
+            row.append(&gtk::Label::new(Some(text)));
+            let b = gtk::Button::builder().child(&row).tooltip_text(tip).focus_on_click(false).valign(gtk::Align::Center).build();
+            b.add_css_class("action");
+            b.update_property(&[gtk::accessible::Property::Label(text)]);
+            b
+        };
+        let assist_btn = action_btn(ICON_ASSIST, "Assist", "Help now with the screen and the conversation (Ctrl+Enter, SUPER+ALT+A)");
+        let say_btn = action_btn(ICON_SAY, "What should I say?", "A line to say next");
+        let followups_btn = action_btn(ICON_FOLLOWUPS, "Follow-up questions", "Questions worth asking next");
+        let recap_btn = action_btn(ICON_RECAP, "Recap", "Recap the conversation so far");
+        for (i, b) in [&assist_btn, &say_btn, &followups_btn, &recap_btn].into_iter().enumerate() {
+            if i > 0 {
+                bar.append(&label("\u{b7}", &["action-sep"]));
+            }
             bar.append(b);
         }
-        bar.append(&more_btn);
-        bar.append(&detect_btn);
-        bar.append(&settings_btn);
         panel.append(&bar);
 
-        // --- model row: Fast / Reasoning, the model for that slot, mode, files ---
+        // --- tools row, behind "⋯": the model, mode, files, screen, notes ---
         let models_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         models_row.add_css_class("models");
-        let fast_btn = button("Fast", "Quick answers with your fast model");
-        let reason_btn = button("Reasoning", "Deeper answers with your reasoning model (omarchly reasoning)");
-        let slot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        slot.add_css_class("linked");
-        slot.append(&fast_btn);
-        slot.append(&reason_btn);
         // Our own picker: GTK's dropdown search only matched raw label text.
-        let models = crate::model_picker::ModelPicker::new(28);
-        models.set_tooltip("Model for this slot. Click and type to search by name, provider, id or \u{201c}local\u{201d}. Add keys in \u{f013} to see more providers.");
+        let models = crate::model_picker::ModelPicker::new(22);
+        models.set_tooltip("Model for Smart or regular answers. Click and type to search by name, provider, id or \u{201c}local\u{201d}. Add keys in Settings to see more providers.");
         models.button.set_focus_on_click(false);
+        let mode_dd = gtk::DropDown::from_strings(&["Meeting"]);
+        mode_dd.set_tooltip_text(Some("Mode: what Omarchly focuses on"));
+        mode_dd.set_focus_on_click(false);
+        mode_dd.set_valign(gtk::Align::Center);
         let attach_btn = button(ICON_ATTACH, "Attach files: CSV, Excel, PDF, Word, JSON, SQL, code (or drop them here)");
         attach_btn.add_css_class("icon");
-        models_row.append(&slot);
+        let screen_btn = button(ICON_SCREEN, "Explain or solve what's on screen. Right-click: pick a region (SUPER+ALT+R)");
+        screen_btn.add_css_class("icon");
+        let notes_btn = button(ICON_NOTES, "Meeting notes");
+        notes_btn.add_css_class("icon");
+        let clear_btn = button(ICON_NEW, "New session (Ctrl+R)");
+        clear_btn.add_css_class("icon");
+        let settings_btn = button(ICON_SETTINGS, "Settings");
+        settings_btn.add_css_class("icon");
         models_row.append(&models.button);
         models_row.append(&mode_dd);
-        models_row.append(&attach_btn);
-        panel.append(&models_row);
+        for b in [&attach_btn, &screen_btn, &notes_btn, &clear_btn, &settings_btn] {
+            models_row.append(b);
+        }
+        strip_popover_arrows(mode_dd.upcast_ref());
+        models_row.set_visible(false);
 
         // --- attached files ---
         let chips = gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).max_children_per_line(3).column_spacing(4).row_spacing(4).homogeneous(false).build();
         chips.add_css_class("chips");
         let chips_rev = gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideDown).transition_duration(120).child(&chips).build();
-        panel.append(&chips_rev);
-
-        // "More" popover with the remaining quick actions, a menu card like
-        // the shell's: rows read from the left, no arrow.
-        let more_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        let followups_btn = gtk::Button::with_label("Follow-up questions");
-        let recap_btn = gtk::Button::with_label("Recap so far");
-        let notes_btn = gtk::Button::with_label("Meeting notes");
-        let clear_btn = gtk::Button::with_label("New session");
-        for b in [&followups_btn, &recap_btn, &notes_btn, &clear_btn] {
-            b.add_css_class("flat");
-            b.set_focus_on_click(false);
-            if let Some(l) = b.child().and_downcast::<gtk::Label>() {
-                l.set_xalign(0.0);
-            }
-            more_box.append(b);
-        }
-        let popover = gtk::Popover::builder().child(&more_box).has_arrow(false).build();
-        more_btn.set_popover(Some(&popover));
-        strip_popover_arrows(mode_dd.upcast_ref());
 
         // --- notices ---
         let notice = label("", &["notice"]);
@@ -417,21 +421,42 @@ impl Ui {
         let answer_rev = gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideDown).transition_duration(120).child(&answer_box).build();
         panel.append(&answer_rev);
 
-        // --- ask row ---
-        let ask_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        ask_row.add_css_class("ask");
-        ask_row.set_margin_top(6);
-        let ask_entry = gtk::Entry::builder().placeholder_text("Ask anything. Enter sends, Esc closes.").hexpand(true).build();
-        let ask_screen = gtk::ToggleButton::builder().label(ICON_SCREENSHOT).tooltip_text("Include a screenshot").focus_on_click(false).build();
+        // --- the question box, as on Cluely: always there, with Smart, the
+        // answer style and "⋯" under it ---
+        let ask_card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        ask_card.add_css_class("ask");
+        let ask_entry = gtk::Entry::builder().placeholder_text(ASK_PLACEHOLDER).hexpand(true).build();
+        ask_entry.add_css_class("ask-entry");
+        ask_card.append(&ask_entry);
+        let ask_bottom = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        let smart_btn = button("Smart", "");
+        smart_btn.add_css_class("smart");
+        let style_dd = gtk::DropDown::from_strings(&["Default"]);
+        style_dd.set_tooltip_text(Some("Answer style: how answers sound, in any mode (your own in Settings > Profile)"));
+        style_dd.set_focus_on_click(false);
+        style_dd.set_valign(gtk::Align::Center);
+        style_dd.add_css_class("style");
+        strip_popover_arrows(style_dd.upcast_ref());
+        let tools_btn = button(ICON_MORE, "Model, mode, files, screen, notes, new session, settings");
+        tools_btn.add_css_class("icon");
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        let detect_btn = button(ICON_VISIBLE, "");
+        detect_btn.add_css_class("icon");
+        let ask_screen = gtk::ToggleButton::builder().label(ICON_SCREENSHOT).tooltip_text("Include a screenshot with your question").focus_on_click(false).build();
         ask_screen.add_css_class("icon");
         let voice_btn = button(ICON_MIC, "Dictate with Superwhisper (SUPER+ALT+V)");
         voice_btn.add_css_class("icon");
-        let send_btn = button("Send", "Send (Enter)");
-        ask_row.append(&ask_entry);
-        ask_row.append(&ask_screen);
-        ask_row.append(&voice_btn);
-        ask_row.append(&send_btn);
-        let ask_rev = gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideDown).transition_duration(120).child(&ask_row).build();
+        let send_btn = button(ICON_SEND, "Send (Enter)");
+        send_btn.add_css_class("send");
+        send_btn.update_property(&[gtk::accessible::Property::Label("Send")]);
+        for w in [smart_btn.upcast_ref::<gtk::Widget>(), style_dd.upcast_ref(), tools_btn.upcast_ref(), spacer.upcast_ref(), detect_btn.upcast_ref(), ask_screen.upcast_ref(), voice_btn.upcast_ref(), send_btn.upcast_ref()] {
+            ask_bottom.append(w);
+        }
+        ask_card.append(&ask_bottom);
+        let ask_rev = gtk::Revealer::builder().transition_type(gtk::RevealerTransitionType::SlideDown).transition_duration(120).reveal_child(true).child(&ask_card).build();
+        panel.append(&chips_rev);
+        panel.append(&models_row);
         panel.append(&ask_rev);
 
         let css = gtk::CssProvider::new();
@@ -456,8 +481,12 @@ impl Ui {
             pill_hide_btn,
             panel_hidden: Cell::new(false),
             detect_btn,
-            fast_btn,
-            reason_btn,
+            smart_btn,
+            style_dd,
+            suppress_style: Cell::new(false),
+            personalities: RefCell::new(omarchly_core::prompts::builtin_personalities()),
+            tools_btn,
+            tools_open: Cell::new(false),
             models,
             mode_dd,
             chips,
@@ -527,29 +556,58 @@ impl Ui {
         let u = ui.clone();
         say_btn.connect_clicked(move |_| u.act(Action::Say, ScreenUse::Auto));
         let u = ui.clone();
-        ask_btn.connect_clicked(move |_| u.open_ask());
-        let u = ui.clone();
         screen_btn.connect_clicked(move |_| u.act(Action::Screen(None), ScreenUse::Monitor));
         let right = gtk::GestureClick::builder().button(3).build();
         let u = ui.clone();
         right.connect_pressed(move |_, _, _, _| u.act(Action::Screen(None), ScreenUse::Region));
         screen_btn.add_controller(right);
         for (b, action) in [(&followups_btn, Action::FollowUps), (&recap_btn, Action::Recap), (&notes_btn, Action::Notes)] {
-            let (u, p) = (ui.clone(), popover.clone());
-            b.connect_clicked(move |_| {
-                p.popdown();
-                u.act(action.clone(), ScreenUse::No);
-            });
+            let u = ui.clone();
+            b.connect_clicked(move |_| u.act(action.clone(), ScreenUse::No));
         }
-        let (u, p) = (ui.clone(), popover.clone());
-        clear_btn.connect_clicked(move |_| {
-            p.popdown();
-            u.send(EngineCmd::Clear);
+        let u = ui.clone();
+        clear_btn.connect_clicked(move |_| u.send(EngineCmd::Clear));
+        let u = ui.clone();
+        ui.smart_btn.connect_clicked(move |_| u.send(EngineCmd::SetReasoning(Switch::Toggle)));
+        let u = ui.clone();
+        ui.tools_btn.connect_clicked(move |_| {
+            u.tools_open.set(!u.tools_open.get());
+            u.sync_tools();
         });
         let u = ui.clone();
-        ui.fast_btn.connect_clicked(move |_| u.send(EngineCmd::SetReasoning(Switch::Off)));
+        ui.style_dd.connect_selected_notify(move |dd| {
+            if u.suppress_style.get() {
+                return;
+            }
+            let picked = u.personalities.borrow().get(dd.selected() as usize).cloned();
+            if let Some(p) = picked {
+                u.set_personality(&p);
+            }
+        });
+        // Clicking into the question box takes the keyboard, like the Ask key.
+        let click = gtk::GestureClick::new();
+        click.set_propagation_phase(gtk::PropagationPhase::Capture);
         let u = ui.clone();
-        ui.reason_btn.connect_clicked(move |_| u.send(EngineCmd::SetReasoning(Switch::On)));
+        click.connect_pressed(move |_, _, _, _| {
+            if !u.ask_entry.has_focus() {
+                u.open_ask();
+            }
+        });
+        ui.ask_entry.add_controller(click);
+        // Ctrl+Enter in the question box is Assist, as the placeholder says
+        // (the box would otherwise take it as Enter and send the text).
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let u = ui.clone();
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            let enter = matches!(key, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter);
+            if enter && mods.contains(gtk::gdk::ModifierType::CONTROL_MASK) {
+                u.act(Action::Assist, ScreenUse::Auto);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        ui.ask_entry.add_controller(keys);
         let u = ui.clone();
         ui.models.connect_pick(move |p| u.send(EngineCmd::SetModel(p.reference.clone())));
         let u = ui.clone();
@@ -742,9 +800,9 @@ impl Ui {
         if self.voice_active.get() {
             self.voice(Switch::Off);
         }
-        self.ask_rev.set_reveal_child(false);
         self.collapsed.set(false);
-        self.models_row.set_visible(true);
+        self.ask_rev.set_reveal_child(true);
+        self.sync_tools();
         self.win().set_visible(false);
         if let Some(d) = self.dash() {
             d.window.set_visible(false);
@@ -836,7 +894,7 @@ impl Ui {
     /// Shrinks the overlay to its bar.
     fn collapse(&self) {
         self.collapsed.set(true);
-        for r in [&self.transcript_rev, &self.answer_rev, &self.chips_rev, &self.notice_rev] {
+        for r in [&self.transcript_rev, &self.answer_rev, &self.chips_rev, &self.notice_rev, &self.ask_rev] {
             r.set_reveal_child(false);
         }
         self.models_row.set_visible(false);
@@ -942,13 +1000,41 @@ impl Ui {
         let _ = self.cmd.try_send(cmd);
     }
 
+    /// The tools row shows when "⋯" opened it and the panel isn't collapsed.
+    fn sync_tools(&self) {
+        let open = self.tools_open.get();
+        self.models_row.set_visible(open && !self.collapsed.get());
+        if open {
+            self.tools_btn.add_css_class("active");
+        } else {
+            self.tools_btn.remove_css_class("active");
+        }
+    }
+
+    /// Fills the answer style menu: the built-in styles, then your own.
+    fn render_styles(&self) {
+        let list = omarchly_core::prompts::all_personalities(&paths::load_personalities());
+        let labels: Vec<String> = list.iter().map(|p| p.label.clone()).collect();
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let current = self.state.borrow().config.assistant.personality.clone();
+        let at = list.iter().position(|p| p.name == current).unwrap_or(0);
+        *self.personalities.borrow_mut() = list;
+        self.suppress_style.set(true);
+        self.style_dd.set_model(Some(&gtk::StringList::new(&refs)));
+        self.style_dd.set_selected(at as u32);
+        self.suppress_style.set(false);
+    }
+
+    fn set_personality(&self, p: &omarchly_core::config::Personality) {
+        self.state.borrow_mut().config.assistant.personality = p.name.clone();
+        self.send(EngineCmd::SaveConfig(vec![("assistant".into(), "personality".into(), paths::toml_string(&p.name))]));
+        self.notify(&format!("Answer style: {}", p.label), false);
+    }
+
     /// Folds the panel away with only the pill left (Hide), or brings it
     /// back (Show).
     fn set_panel_hidden(&self, hidden: bool) {
         self.panel_hidden.set(hidden);
-        if hidden {
-            self.ask_rev.set_reveal_child(false);
-        }
         self.panel.set_visible(!hidden);
         self.pill_hide_btn.set_label(&if hidden { format!("{ICON_SHOW}  Show") } else { format!("{ICON_CLOSE}  Hide") });
         self.pill_hide_btn.set_tooltip_text(Some(if hidden { "Show the panel again" } else { "Fold the panel away; the bar stays (SUPER+ALT+\\ hides both)" }));
@@ -959,7 +1045,8 @@ impl Ui {
             self.set_panel_hidden(false);
         }
         if self.collapsed.replace(false) {
-            self.models_row.set_visible(true);
+            self.ask_rev.set_reveal_child(true);
+            self.sync_tools();
             let st = self.state.borrow();
             self.chips_rev.set_reveal_child(!st.attachments.is_empty());
             self.transcript_rev.set_reveal_child(st.listening || st.line_count > 0);
@@ -974,11 +1061,11 @@ impl Ui {
         if self.voice_active.get() {
             self.voice(Switch::Off);
         }
-        self.ask_rev.set_reveal_child(false);
         let everything = self.state.borrow().config.ui.hide_everything;
         if everything || !self.win().is_visible() {
             self.collapsed.set(false);
-            self.models_row.set_visible(true);
+            self.ask_rev.set_reveal_child(true);
+            self.sync_tools();
             self.win().set_visible(false);
         } else {
             self.collapse();
@@ -1118,7 +1205,7 @@ impl Ui {
             self.voice(Switch::Off);
         }
         self.voice_waiting.set(0);
-        self.ask_rev.set_reveal_child(false);
+        GtkWindowExt::set_focus(&self.win(), None::<&gtk::Widget>);
         self.return_focus();
     }
 
@@ -1131,7 +1218,7 @@ impl Ui {
         self.voice_waiting.set(0);
         let screen = if self.ask_screen.is_active() { ScreenUse::Monitor } else { ScreenUse::No };
         self.send(EngineCmd::Act { action: Action::Ask(text), screen });
-        self.ask_rev.set_reveal_child(false);
+        GtkWindowExt::set_focus(&self.win(), None::<&gtk::Widget>);
         self.return_focus();
     }
 
@@ -1166,7 +1253,7 @@ impl Ui {
         }
         self.voice_active.set(false);
         self.voice_btn.remove_css_class("active");
-        self.ask_entry.set_placeholder_text(Some("Ask anything. Enter sends, Esc closes."));
+        self.ask_entry.set_placeholder_text(Some(ASK_PLACEHOLDER));
         if let Err(e) = run_shell(&voice_cfg.stop_command) {
             self.notify(&format!("Couldn't stop dictation: {e}"), true);
         }
@@ -1201,7 +1288,7 @@ impl Ui {
     fn attach(&self, paths: Vec<PathBuf>, ask: bool) {
         self.show();
         self.send(EngineCmd::Attach(paths));
-        if ask && !self.ask_rev.reveals_child() {
+        if ask && !self.ask_entry.has_focus() {
             self.open_ask();
         }
     }
@@ -1264,18 +1351,21 @@ impl Ui {
 
     /// Shows the slot's model in the menu.
     fn render_models(&self) {
-        let reasoning = {
-            let st = self.state.borrow();
-            let current = if st.reasoning { &st.reasoning_ref } else { &st.fast_ref };
-            self.models.set(&st.menu, current);
-            st.reasoning
-        };
-        if reasoning {
-            self.reason_btn.add_css_class("active");
-            self.fast_btn.remove_css_class("active");
+        let st = self.state.borrow();
+        let current = if st.reasoning { &st.reasoning_ref } else { &st.fast_ref };
+        self.models.set(&st.menu, current);
+        let name = |r: &str| st.menu.iter().find(|p| p.reference == r).map(|p| p.label.clone()).unwrap_or_else(|| r.to_string());
+        let tip = format!(
+            "Smart {}: answers with {}. Click to switch to {} (omarchly reasoning). Pick each model in \u{22ef}.",
+            if st.reasoning { "on" } else { "off" },
+            name(current),
+            if st.reasoning { format!("your regular model, {}", name(&st.fast_ref)) } else { format!("your smart model, {}", name(&st.reasoning_ref)) },
+        );
+        self.smart_btn.set_tooltip_text(Some(&tip));
+        if st.reasoning {
+            self.smart_btn.add_css_class("active");
         } else {
-            self.fast_btn.add_css_class("active");
-            self.reason_btn.remove_css_class("active");
+            self.smart_btn.remove_css_class("active");
         }
     }
 
@@ -1295,7 +1385,7 @@ impl Ui {
         let shift = mods.contains(ModifierType::SHIFT_MASK);
         match key {
             Key::Escape => {
-                if self.ask_rev.reveals_child() {
+                if self.ask_entry.has_focus() {
                     self.close_ask();
                 } else {
                     self.hide();
@@ -1436,6 +1526,7 @@ impl Ui {
                     self.mode_dd.set_selected(i as u32);
                 }
                 self.suppress_mode.set(false);
+                self.render_styles();
                 if let Some(d) = self.dash() {
                     let st = self.state.borrow();
                     d.set_config(&st.config, &st.modes);
@@ -1826,6 +1917,19 @@ impl Ui {
             Command::Detectable(sw) => self.set_detectable(sw),
             Command::ClickThrough(sw) => self.set_click_through(sw, true),
             Command::Panic => self.panic(),
+            Command::Personality(name) => {
+                let list = omarchly_core::prompts::all_personalities(&paths::load_personalities());
+                match list.iter().find(|p| p.name == name || p.label.eq_ignore_ascii_case(&name)) {
+                    Some(p) => {
+                        self.set_personality(p);
+                        self.render_styles();
+                    }
+                    None => {
+                        let names: Vec<&str> = list.iter().map(|p| p.name.as_str()).collect();
+                        self.notify(&format!("No answer style '{name}'. Styles: {}", names.join(", ")), true);
+                    }
+                }
+            }
             Command::Dashboard(page) => self.open_dashboard(page.as_deref()),
             Command::Reload => {
                 self.send(EngineCmd::Reload);

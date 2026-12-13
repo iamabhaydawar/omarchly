@@ -1,7 +1,7 @@
 //! Omarchly's prompts: the base instructions, per-mode guidance and the
 //! wording of each action.
 
-use crate::config::{CustomMode, NoteSection};
+use crate::config::{CustomMode, NoteSection, Personality};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mode {
@@ -25,6 +25,43 @@ How to answer:
 
 The conversation transcript (if any) is machine transcription: \"You\" is the user's microphone and \"Them\" is the \
 other participants (the computer's audio output). Expect transcription errors and fix them silently when the meaning is clear.";
+
+/// The built-in answer styles. "default" adds nothing.
+pub fn builtin_personalities() -> Vec<Personality> {
+    let p = |name: &str, label: &str, prompt: &str| Personality { name: name.into(), label: label.into(), prompt: prompt.into() };
+    vec![
+        p("default", "Default", ""),
+        p("concise", "Concise", "Keep every answer as short as it can be: one or two sentences or a few bullets, with no explanation unless asked."),
+        p("detailed", "Detailed", "Give thorough answers: still lead with the answer, then explain the reasoning with examples and the relevant details."),
+        p("friendly", "Friendly", "Sound warm, relaxed and encouraging, like a helpful colleague. Lines to say should sound natural and personable."),
+        p("professional", "Professional", "Use a polished, formal business tone. Lines to say should be courteous and precise, fit for clients and executives."),
+        p("technical", "Technical", "Assume an expert: use precise terms, give specifics (numbers, commands, APIs, trade-offs) and skip the basics."),
+        p("confident", "Confident", "Sound decisive and assured: state answers plainly without hedging, and make lines to say persuasive."),
+    ]
+}
+
+/// The built-in styles, then your own (one with a built-in's name replaces it).
+pub fn all_personalities(custom: &[Personality]) -> Vec<Personality> {
+    let mut all = builtin_personalities();
+    for c in custom.iter().filter(|c| !c.name.trim().is_empty()) {
+        let p = Personality {
+            name: c.name.trim().to_string(),
+            label: if c.label.trim().is_empty() { title_case(c.name.trim()) } else { c.label.trim().to_string() },
+            prompt: c.prompt.trim().to_string(),
+        };
+        match all.iter_mut().find(|x| x.name == p.name) {
+            Some(existing) => *existing = p,
+            None => all.push(p),
+        }
+    }
+    all
+}
+
+/// The style by name or label; Default when there's no such style.
+pub fn find_personality(name: &str, custom: &[Personality]) -> Personality {
+    let all = all_personalities(custom);
+    all.iter().find(|p| p.name == name || p.label.eq_ignore_ascii_case(name)).cloned().unwrap_or_else(|| all[0].clone())
+}
 
 /// The notes template every mode starts with, as on Cluely.
 pub fn standard_notes() -> Vec<NoteSection> {
@@ -226,7 +263,7 @@ pub fn about_user(name: &str, about: &str) -> String {
     s.trim().to_string()
 }
 
-pub fn system_prompt(mode: &Mode, context: &[ContextDoc], answer_language: &str, about: &str) -> String {
+pub fn system_prompt(mode: &Mode, personality: &Personality, context: &[ContextDoc], answer_language: &str, about: &str) -> String {
     let mut s = String::from(BASE);
     if !about.trim().is_empty() {
         s.push_str("\n\n");
@@ -236,6 +273,9 @@ pub fn system_prompt(mode: &Mode, context: &[ContextDoc], answer_language: &str,
     s.push_str(&mode.label);
     s.push_str(". ");
     s.push_str(&mode.prompt);
+    if !personality.prompt.trim().is_empty() {
+        s.push_str(&format!("\n\nAnswer style: {}. {}", personality.label, personality.prompt.trim()));
+    }
     if !answer_language.trim().is_empty() {
         s.push_str(&format!("\n\nAlways answer in {}.", answer_language.trim()));
     }
@@ -411,7 +451,7 @@ mod tests {
     fn system_prompt_includes_mode_language_and_context() {
         let mode = find_mode("meeting", &[]);
         let docs = vec![ContextDoc { name: "me.md".into(), text: "I lead the infra team.".into() }];
-        let s = system_prompt(&mode, &docs, "Hindi", &about_user("Sam", "I run sales at a startup."));
+        let s = system_prompt(&mode, &find_personality("default", &[]), &docs, "Hindi", &about_user("Sam", "I run sales at a startup."));
         assert!(s.contains("The user's name is Sam. About the user: I run sales at a startup."));
         assert!(s.contains("Current mode: Meeting"));
         assert!(s.contains("Always answer in Hindi."));
@@ -423,7 +463,7 @@ mod tests {
     fn context_is_capped() {
         let mode = find_mode("general", &[]);
         let docs = vec![ContextDoc { name: "big".into(), text: "x".repeat(MAX_CONTEXT_CHARS * 2) }];
-        assert!(system_prompt(&mode, &docs, "", "").len() < MAX_CONTEXT_CHARS + 4000);
+        assert!(system_prompt(&mode, &find_personality("default", &[]), &docs, "", "").len() < MAX_CONTEXT_CHARS + 4000);
     }
 
     #[test]
@@ -434,6 +474,22 @@ mod tests {
         let screen_only = user_message(&Action::Assist, "", true, &[]);
         assert!(screen_only.contains("attached image"));
         assert!(!screen_only.contains("<transcript>"));
+    }
+
+    #[test]
+    fn personalities_shape_the_answer_style() {
+        let mode = find_mode("meeting", &[]);
+        let plain = system_prompt(&mode, &find_personality("default", &[]), &[], "", "");
+        assert!(!plain.contains("Answer style"));
+        let friendly = system_prompt(&mode, &find_personality("Friendly", &[]), &[], "", "");
+        assert!(friendly.contains("Answer style: Friendly. Sound warm"));
+        // Unknown names fall back to Default; your own come after the built-ins.
+        assert_eq!(find_personality("nope", &[]).name, "default");
+        let mine = Personality { name: "pirate".into(), label: String::new(), prompt: "Talk like a pirate.".into() };
+        let all = all_personalities(&[mine.clone()]);
+        assert_eq!(all.len(), builtin_personalities().len() + 1);
+        assert_eq!(all.last().unwrap().label, "Pirate");
+        assert!(system_prompt(&mode, &find_personality("pirate", &[mine]), &[], "", "").contains("Answer style: Pirate. Talk like a pirate."));
     }
 
     #[test]

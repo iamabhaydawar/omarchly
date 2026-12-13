@@ -329,7 +329,22 @@ window.omarchly-window {{ background: transparent; box-shadow: none; }}
 .transcript label.them {{ color: {fg}; }}
 .answer-title {{ font-weight: 700; color: {accent}; font-size: {title}px; }}
 .answer-meta {{ color: {muted}; font-size: {small}px; }}
-.ask {{ margin-top: {gap}px; }}
+.ask {{
+  margin-top: {gap}px; padding: {pad_y}px;
+  background-image: none; background-color: {n_fill};
+  border: {border_w}px solid {n_border}; border-radius: {radius}px;
+}}
+.ask:focus-within {{ border-color: {accent}; }}
+.ask entry.ask-entry {{ background-image: none; background-color: transparent; border: none; box-shadow: none; min-height: {control_h}px; padding: 0 {pad_y}px; }}
+.omarchly-panel .actions button.action {{ background-image: none; background-color: transparent; border-color: transparent; padding: 0 {pad_y}px; }}
+.omarchly-panel .actions button.action:hover {{ background-image: none; background-color: {h_fill}; border-color: {h_border}; }}
+.omarchly-panel .actions .action-icon {{ color: {accent}; }}
+.omarchly-panel .actions .action-sep {{ color: {muted}; }}
+.omarchly-panel button.smart {{ font-weight: 700; }}
+.omarchly-panel button.smart.active {{ background-image: none; background-color: {accent}; border-color: {accent}; color: {bg_solid}; }}
+.omarchly-panel button.send {{ background-image: none; background-color: {accent}; border-color: {accent}; color: {bg_solid}; padding: 0 {icon_pad}px; }}
+.omarchly-panel button.send:hover {{ background-image: none; background-color: {accent}; border-color: {fg}; }}
+.omarchly-pill .pill-status {{ margin: 0 {pad_y}px; }}
 
 .md-h1 {{ font-size: {heading}px; font-weight: 700; }}
 .md-h2 {{ font-size: {title}px; font-weight: 700; }}

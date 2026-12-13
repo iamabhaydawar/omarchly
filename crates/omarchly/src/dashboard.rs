@@ -203,6 +203,9 @@ pub struct Dashboard {
     p_name: gtk::Entry,
     p_about: gtk::TextView,
     p_files: gtk::Box,
+    /// Your own answer styles, as cards like the notes template's.
+    p_styles: gtk::Box,
+    p_style_rows: RefCell<Vec<SectionRow>>,
 
     // privacy
     x_visible: gtk::Switch,
@@ -489,6 +492,8 @@ impl Dashboard {
             p_name: entry("Your name"),
             p_about: editor(140),
             p_files: gtk::Box::new(gtk::Orientation::Vertical, 4),
+            p_styles: gtk::Box::new(gtk::Orientation::Vertical, 6),
+            p_style_rows: RefCell::new(Vec::new()),
             x_visible: switch(),
             x_save: switch(),
             x_keep: dd(&KEEP.map(|k| k.1)),
@@ -1255,6 +1260,43 @@ impl Dashboard {
         save.add_css_class("primary");
         save.set_halign(gtk::Align::Start);
         c.append(&save);
+        c.append(&label("Answer styles", &["section-title"]));
+        c.append(&wrapped("How answers sound, picked from the style menu under the question box. Built in: Default, Concise, Detailed, Friendly, Professional, Technical, Confident. Add your own here; give one a built-in's name to change that one.", &["muted", "small"]));
+        c.append(&self.p_styles);
+        let style_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let add_style = gtk::Button::with_label("＋ Add style");
+        let save_styles = gtk::Button::with_label("Save styles");
+        style_row.append(&add_style);
+        style_row.append(&save_styles);
+        c.append(&style_row);
+        for s in paths::load_personalities() {
+            let label_text = if s.label.trim().is_empty() { s.name.clone() } else { s.label.clone() };
+            self.add_style_row(&label_text, &s.prompt);
+        }
+        let d = self.clone();
+        add_style.connect_clicked(move |_| {
+            let (_, name, _) = d.add_style_row("", "");
+            name.grab_focus();
+        });
+        let d = self.clone();
+        save_styles.connect_clicked(move |_| {
+            let list: Vec<omarchly_core::config::Personality> = d
+                .p_style_rows
+                .borrow()
+                .iter()
+                .map(|(_, n, i)| (n.text().trim().to_string(), text_of(i).trim().to_string()))
+                .filter(|(n, _)| !n.is_empty())
+                .map(|(label, prompt)| omarchly_core::config::Personality { name: prompts::slug(&label), label, prompt })
+                .collect();
+            match paths::save_personalities(&list) {
+                Ok(()) => {
+                    d.send(EngineCmd::Reload);
+                    d.toast("Answer styles saved.");
+                }
+                Err(e) => d.toast(&format!("Couldn't save the styles: {e}")),
+            }
+        });
+
         c.append(&label("Context notes", &["section-title"]));
         c.append(&wrapped("Markdown or text files in ~/.config/omarchly/context are added to every prompt, in every mode.", &["muted", "small"]));
         c.append(&self.p_files);
@@ -2083,6 +2125,43 @@ impl Dashboard {
         let row = (card, t, i);
         self.me_section_rows.borrow_mut().push(row.clone());
         self.refresh_sections_state();
+        row
+    }
+
+    /// One of your answer styles: its name over how it should sound.
+    fn add_style_row(self: &Rc<Self>, name: &str, prompt: &str) -> SectionRow {
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        card.add_css_class("card");
+        card.add_css_class("note-card");
+        let head = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let n = gtk::Entry::builder().placeholder_text("Style name, e.g. Pirate").text(name).hexpand(true).has_frame(false).build();
+        n.add_css_class("note-title");
+        let x = gtk::Button::with_label("\u{f00d}");
+        x.add_css_class("flat");
+        x.add_css_class("note-remove");
+        x.set_tooltip_text(Some("Remove this style (Save styles to keep the change)"));
+        x.set_valign(gtk::Align::Start);
+        head.append(&n);
+        head.append(&x);
+        let i = gtk::TextView::builder().wrap_mode(gtk::WrapMode::WordChar).accepts_tab(false).build();
+        i.add_css_class("note-text");
+        i.buffer().set_text(prompt);
+        i.update_property(&[gtk::accessible::Property::Label("How answers in this style should sound")]);
+        let line = i.create_pango_layout(Some("Ag")).pixel_size().1.max(14);
+        i.set_size_request(-1, line * 2);
+        card.append(&head);
+        card.append(&i);
+        self.p_styles.append(&card);
+        let d = Rc::downgrade(self);
+        let c2 = card.clone();
+        x.connect_clicked(move |_| {
+            if let Some(d) = d.upgrade() {
+                d.p_style_rows.borrow_mut().retain(|(c, _, _)| c != &c2);
+                d.p_styles.remove(&c2);
+            }
+        });
+        let row = (card, n, i);
+        self.p_style_rows.borrow_mut().push(row.clone());
         row
     }
 

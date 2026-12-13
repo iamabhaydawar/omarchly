@@ -90,6 +90,10 @@ history_turns = 8
 chat_outside_sessions = true
 # End a session after this many minutes with no speech or questions (0: never).
 end_after_idle_mins = 5
+# How answers sound: default | concise | detailed | friendly | professional |
+# technical | confident, or your own from personalities.toml (Settings >
+# Profile, or the style menu on the overlay).
+personality = "default"
 
 [screen]
 # "monitor" (the focused one) or "all"

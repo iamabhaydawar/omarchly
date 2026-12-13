@@ -49,6 +49,8 @@ pub enum Command {
     ClickThrough(Switch),
     /// Hide the overlay and the dashboard at once.
     Panic,
+    /// Answer style: default, concise, friendly, ... or one of your own.
+    Personality(String),
     Settings,
     Reload,
     Status,
@@ -124,6 +126,8 @@ Commands:
                        shares (on), or black it out there (off); toggles
   clickthrough [on|off]  Let the mouse go through the overlay; toggles
   panic                Hide the overlay and the dashboard at once
+  personality <name>   Answer style: default, concise, detailed, friendly,
+                       professional, technical, confident, or your own
   reload               Reload config.toml and the theme
   status               Print the overlay's state as JSON
   quit                 Save and quit
@@ -221,6 +225,7 @@ pub fn parse(args: &[String]) -> Result<Result<Invocation, Local>, String> {
         "undetectable" | "invisible" => Command::Detectable(Switch::Off),
         "clickthrough" | "click-through" => Command::ClickThrough(switch(rest.first(), "on", "off")?),
         "panic" => Command::Panic,
+        "personality" | "style" => Command::Personality(rest_text(rest).ok_or("personality needs a name, e.g. `omarchly personality concise`")?),
         "dashboard" | "home" => Command::Dashboard(rest.first().cloned()),
         "reload" => Command::Reload,
         "status" => Command::Status,
@@ -269,6 +274,8 @@ mod tests {
         assert_eq!(p(&["clickthrough"]).unwrap().unwrap().command, Command::ClickThrough(Switch::Toggle));
         assert_eq!(p(&["click-through", "on"]).unwrap().unwrap().command, Command::ClickThrough(Switch::On));
         assert_eq!(p(&["panic"]).unwrap().unwrap().command, Command::Panic);
+        assert_eq!(p(&["style", "concise"]).unwrap().unwrap().command, Command::Personality("concise".into()));
+        assert!(p(&["personality"]).is_err());
         assert_eq!(p(&["undetectable"]).unwrap().unwrap().command, Command::Detectable(Switch::Off));
         assert_eq!(p(&["model", "ollama:llama3.2:3b"]).unwrap().unwrap().command, Command::Model("ollama:llama3.2:3b".into()));
         assert_eq!(p(&["model", "Work", "GPU"]).unwrap().unwrap().command, Command::Model("Work GPU".into()));

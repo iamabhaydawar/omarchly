@@ -30,6 +30,26 @@ pub fn context_dir() -> PathBuf {
     config_dir().join("context")
 }
 
+/// Your own answer styles.
+pub fn personalities_file() -> PathBuf {
+    config_dir().join("personalities.toml")
+}
+
+pub fn load_personalities() -> Vec<omarchly_core::config::Personality> {
+    fs::read_to_string(personalities_file())
+        .ok()
+        .and_then(|t| toml::from_str::<omarchly_core::config::PersonalitiesFile>(&t).ok())
+        .map(|f| f.personality)
+        .unwrap_or_default()
+}
+
+pub fn save_personalities(list: &[omarchly_core::config::Personality]) -> Result<(), String> {
+    let file = omarchly_core::config::PersonalitiesFile { personality: list.to_vec() };
+    let text = toml::to_string(&file).map_err(|e| e.to_string())?;
+    fs::create_dir_all(config_dir()).map_err(|e| e.to_string())?;
+    fs::write(personalities_file(), format!("# Omarchly answer styles, edited in the dashboard (Settings > Profile).\n{text}")).map_err(|e| e.to_string())
+}
+
 pub fn sessions_dir() -> PathBuf {
     dirs::data_dir().unwrap_or_else(|| home().join(".local/share")).join("omarchly").join("sessions")
 }

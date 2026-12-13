@@ -272,6 +272,9 @@ pub struct AssistantConfig {
     /// End a session after this many minutes with no speech and no
     /// questions (0: never).
     pub end_after_idle_mins: u32,
+    /// How answers sound (a personality): "default", "concise", "friendly",
+    /// ... or one of your own from personalities.toml.
+    pub personality: String,
 }
 
 impl Default for AssistantConfig {
@@ -286,6 +289,7 @@ impl Default for AssistantConfig {
             history_turns: 8,
             chat_outside_sessions: true,
             end_after_idle_mins: 5,
+            personality: "default".into(),
         }
     }
 }
@@ -434,6 +438,23 @@ pub struct CustomMode {
     /// The template was removed: notes are written without fixed sections.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub free_form_notes: bool,
+}
+
+/// An answer style ("personality"): how answers sound, in any mode.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct Personality {
+    pub name: String,
+    pub label: String,
+    /// Added to the instructions; empty for Omarchly's usual style.
+    pub prompt: String,
+}
+
+/// `~/.config/omarchly/personalities.toml`: your own answer styles.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct PersonalitiesFile {
+    pub personality: Vec<Personality>,
 }
 
 /// One section of a mode's notes template.
