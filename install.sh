@@ -34,7 +34,25 @@ cargo build --release "${locked[@]}" -p omarchly
 say "Installing to $BIN_DIR"
 install -Dm755 target/release/omarchly "$BIN_DIR/omarchly"
 mkdir -p "$APPS_DIR"
-install -Dm644 packaging/omarchly.svg "$ICON_DIR/$APP_ID.svg"
+# The icon. On Omarchy it follows the theme like the other app icons: a
+# template in each of Omarchy's icon sets (laid over the built-in set of
+# that name) that omarchy-theme-set-icons redraws on every theme switch. A
+# black and white PNG stands behind it for the "original" set and other
+# desktops; the dock prefers the themed SVG whenever there is one.
+install -Dm644 packaging/omarchly-256.png "$HOME/.local/share/icons/hicolor/256x256/apps/$APP_ID.png"
+OMARCHY_ICONS="${OMARCHY_PATH:-/usr/share/omarchy}/icons"
+if command -v omarchy-theme-set-icons >/dev/null && [[ -d $OMARCHY_ICONS ]]; then
+  # An icon file of our own here would stop Omarchy linking the themed one.
+  if [[ -f "$ICON_DIR/$APP_ID.svg" && ! -L "$ICON_DIR/$APP_ID.svg" ]]; then rm -f "$ICON_DIR/$APP_ID.svg"; fi
+  for set in "$OMARCHY_ICONS"/*/; do
+    set=$(basename "$set")
+    [[ $set == original ]] && continue
+    install -Dm644 "packaging/icons/$APP_ID.svg.tpl" "$HOME/.config/omarchy/icons/$set/$APP_ID.svg.tpl"
+  done
+  omarchy-theme-set-icons >/dev/null 2>&1 || warn "Couldn't draw the themed icon yet; it appears after the next theme switch."
+else
+  install -Dm644 packaging/omarchly.svg "$ICON_DIR/$APP_ID.svg"
+fi
 sed "s|^Exec=omarchly|Exec=$BIN_DIR/omarchly|" packaging/$APP_ID.desktop >"$APPS_DIR/$APP_ID.desktop.tmp"
 install -Dm644 "$APPS_DIR/$APP_ID.desktop.tmp" "$APPS_DIR/$APP_ID.desktop"
 rm -f "$APPS_DIR/$APP_ID.desktop.tmp"

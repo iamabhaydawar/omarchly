@@ -8,9 +8,18 @@ HYPR_DIR="$HOME/.config/hypr"
 "$HOME/.local/bin/omarchly" quit 2>/dev/null || true
 rm -f "$HOME/.local/bin/omarchly" \
   "$HOME/.local/share/applications/$APP_ID.desktop" \
-  "$HOME/.local/share/icons/hicolor/scalable/apps/$APP_ID.svg" \
+  "$HOME/.local/share/icons/hicolor/256x256/apps/$APP_ID.png" \
   "$HYPR_DIR/omarchly.lua" \
   "$HOME/.local/share/omarchly/source"
+
+# The themed icon: its templates, then let Omarchy drop the drawn icon and
+# its link. Without Omarchy's icon sets it's a plain file.
+rm -f "$HOME"/.config/omarchy/icons/*/"$APP_ID.svg.tpl"
+if command -v omarchy-theme-set-icons >/dev/null; then
+  omarchy-theme-set-icons >/dev/null 2>&1 || true
+fi
+icon="$HOME/.local/share/icons/hicolor/scalable/apps/$APP_ID.svg"
+if [[ -f $icon && ! -L $icon ]]; then rm -f "$icon"; fi
 
 if [[ -f "$HYPR_DIR/hyprland.lua" ]]; then
   sed -i '/^-- Omarchly overlay: window rules and keybindings$/d; /hypr\.omarchly/d' "$HYPR_DIR/hyprland.lua"
