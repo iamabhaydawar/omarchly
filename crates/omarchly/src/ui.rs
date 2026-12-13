@@ -4,7 +4,7 @@
 
 use crate::dashboard::Dashboard;
 use crate::engine::{AttachInfo, Detach, EngineCmd, ScreenUse, UiEvent};
-use crate::{hyprland, paths};
+use crate::{hyprland, layer_shell, paths};
 use gtk::glib;
 use gtk::prelude::*;
 use omarchly_core::cli::{Command, Direction, Switch};
@@ -63,7 +63,12 @@ struct State {
 
 pub struct Ui {
     app: gtk::Application,
-    window: gtk::ApplicationWindow,
+    /// The overlay's window: a normal window, or a private layer surface
+    /// while undetectable (see [`Ui::apply_privacy`]).
+    window: RefCell<gtk::ApplicationWindow>,
+    private: Cell<bool>,
+    /// Where a private overlay was moved from top-centre.
+    private_offset: Cell<(i32, i32)>,
     cmd: async_channel::Sender<EngineCmd>,
     _hold: gio::ApplicationHoldGuard,
     css: gtk::CssProvider,
@@ -79,7 +84,7 @@ pub struct Ui {
     detect_btn: gtk::Button,
     fast_btn: gtk::Button,
     reason_btn: gtk::Button,
-    model_dd: gtk::DropDown,
+    models: Rc<crate::model_picker::ModelPicker>,
     mode_dd: gtk::DropDown,
     chips: gtk::FlowBox,
     chips_rev: gtk::Revealer,
@@ -116,7 +121,6 @@ pub struct Ui {
     meetings: RefCell<Option<UiEvent>>,
 
     suppress_mode: Cell<bool>,
-    suppress_model: Cell<bool>,
     state: RefCell<State>,
 }
 
@@ -144,27 +148,6 @@ fn button(text: &str, tooltip: &str) -> gtk::Button {
     b.set_focus_on_click(false);
     b.set_valign(gtk::Align::Center);
     b
-}
-
-/// Labels that ellipsize, so long model names don't widen the overlay.
-fn ellipsizing_factory(chars: i32) -> gtk::SignalListItemFactory {
-    let factory = gtk::SignalListItemFactory::new();
-    factory.connect_setup(move |_, item| {
-        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
-        let l = gtk::Label::new(None);
-        l.set_xalign(0.0);
-        l.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        l.set_max_width_chars(chars);
-        item.set_child(Some(&l));
-    });
-    factory.connect_bind(|_, item| {
-        let Some(item) = item.downcast_ref::<gtk::ListItem>() else { return };
-        let text = item.item().and_downcast::<gtk::StringObject>().map(|o| o.string().to_string()).unwrap_or_default();
-        if let Some(l) = item.child().and_downcast::<gtk::Label>() {
-            l.set_text(&text);
-        }
-    });
-    factory
 }
 
 /// Omarchy's cards have no arrows. A DropDown builds its own popover, so
@@ -237,17 +220,29 @@ fn run_shell(cmd: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The overlay's window. A private one is a layer surface over everything,
+/// that takes the keyboard when clicked, placed on map by `place_private`.
+fn overlay_window(app: &gtk::Application, width: i32, private: bool) -> gtk::ApplicationWindow {
+    let window = gtk::ApplicationWindow::builder()
+        .application(app)
+        .title(omarchly_core::WINDOW_TITLE)
+        .decorated(false)
+        .resizable(false)
+        .default_width(width)
+        .css_classes(["omarchly-window"])
+        .build();
+    if private {
+        layer_shell::init(&window, layer_shell::Layer::Overlay, layer_shell::Keyboard::OnDemand);
+        layer_shell::set_anchor(&window, layer_shell::Edge::Top, true);
+    }
+    window
+}
+
 impl Ui {
     pub fn new(app: &gtk::Application, cmd: async_channel::Sender<EngineCmd>) -> Rc<Ui> {
         let config = Config::default();
-        let window = gtk::ApplicationWindow::builder()
-            .application(app)
-            .title(omarchly_core::WINDOW_TITLE)
-            .decorated(false)
-            .resizable(false)
-            .default_width(config.ui.width)
-            .css_classes(["omarchly-window"])
-            .build();
+        let private = config.privacy.hide_from_screen_share && layer_shell::supported();
+        let window = overlay_window(app, config.ui.width, private);
 
         let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
         panel.add_css_class("omarchly-panel");
@@ -307,22 +302,14 @@ impl Ui {
         slot.add_css_class("linked");
         slot.append(&fast_btn);
         slot.append(&reason_btn);
-        let model_dd = gtk::DropDown::new(Some(gtk::StringList::new(&[])), None::<gtk::Expression>);
-        model_dd.set_enable_search(true);
-        // GTK matches from the start of the label by default, and every
-        // label starts with its provider ("Claude · …"), so typing "opus"
-        // found nothing. Match anywhere instead.
-        model_dd.set_search_match_mode(gtk::StringFilterMatchMode::Substring);
-        model_dd.set_expression(Some(gtk::PropertyExpression::new(gtk::StringObject::static_type(), None::<gtk::Expression>, "string")));
-        model_dd.set_factory(Some(&ellipsizing_factory(28)));
-        model_dd.set_list_factory(Some(&ellipsizing_factory(60)));
-        model_dd.set_tooltip_text(Some("Model for this slot. Type to search. Add keys in ⚙ to see more providers."));
-        model_dd.set_focus_on_click(false);
-        model_dd.set_hexpand(true);
+        // Our own picker: GTK's dropdown search only matched raw label text.
+        let models = crate::model_picker::ModelPicker::new(28);
+        models.set_tooltip("Model for this slot. Click and type to search by name, provider, id or \u{201c}local\u{201d}. Add keys in \u{f013} to see more providers.");
+        models.button.set_focus_on_click(false);
         let attach_btn = button(ICON_ATTACH, "Attach files: CSV, Excel, PDF, Word, JSON, SQL, code (or drop them here)");
         attach_btn.add_css_class("icon");
         models_row.append(&slot);
-        models_row.append(&model_dd);
+        models_row.append(&models.button);
         models_row.append(&mode_dd);
         models_row.append(&attach_btn);
         panel.append(&models_row);
@@ -350,9 +337,7 @@ impl Ui {
         }
         let popover = gtk::Popover::builder().child(&more_box).has_arrow(false).build();
         more_btn.set_popover(Some(&popover));
-        for dd in [&mode_dd, &model_dd] {
-            strip_popover_arrows(dd.upcast_ref());
-        }
+        strip_popover_arrows(mode_dd.upcast_ref());
 
         // --- notices ---
         let notice = label("", &["notice"]);
@@ -421,7 +406,9 @@ impl Ui {
         let ui = Rc::new(Ui {
             app: app.clone(),
             _hold: app.hold(),
-            window,
+            window: RefCell::new(window),
+            private: Cell::new(private),
+            private_offset: Cell::new((0, 0)),
             cmd,
             css,
             mark,
@@ -433,7 +420,7 @@ impl Ui {
             detect_btn,
             fast_btn,
             reason_btn,
-            model_dd,
+            models,
             mode_dd,
             chips,
             chips_rev,
@@ -463,7 +450,6 @@ impl Ui {
             credentials: RefCell::new(String::new()),
             meetings: RefCell::new(None),
             suppress_mode: Cell::new(false),
-            suppress_model: Cell::new(false),
             state: RefCell::new(State {
                 config,
                 modes: Vec::new(),
@@ -522,40 +508,10 @@ impl Ui {
         let u = ui.clone();
         ui.reason_btn.connect_clicked(move |_| u.send(EngineCmd::SetReasoning(Switch::On)));
         let u = ui.clone();
-        ui.model_dd.connect_selected_notify(move |dd| {
-            if u.suppress_model.get() {
-                return;
-            }
-            let reference = u.state.borrow().menu.get(dd.selected() as usize).map(|p| p.reference.clone());
-            if let Some(r) = reference {
-                u.send(EngineCmd::SetModel(r));
-            }
-        });
+        ui.models.connect_pick(move |p| u.send(EngineCmd::SetModel(p.reference.clone())));
         let u = ui.clone();
         attach_btn.connect_clicked(move |_| u.pick_files());
 
-        // Drop files anywhere on the overlay.
-        let drop = gtk::DropTarget::new(gtk::gdk::FileList::static_type(), gtk::gdk::DragAction::COPY);
-        let p = ui.panel.clone();
-        drop.connect_enter(move |_, _, _| {
-            p.add_css_class("drop");
-            gtk::gdk::DragAction::COPY
-        });
-        let p = ui.panel.clone();
-        drop.connect_leave(move |_| p.remove_css_class("drop"));
-        let u = ui.clone();
-        drop.connect_drop(move |_, value, _, _| {
-            u.panel.remove_css_class("drop");
-            let Ok(list) = value.get::<gtk::gdk::FileList>() else { return false };
-            let paths: Vec<PathBuf> = list.files().iter().filter_map(|f| f.path()).collect();
-            if paths.is_empty() {
-                u.notify("Only local files can be attached.", true);
-                return false;
-            }
-            u.attach(paths, true);
-            true
-        });
-        ui.window.add_controller(drop);
         let u = ui.clone();
         ui.detect_btn.connect_clicked(move |_| u.set_detectable(Switch::Toggle));
         let u = ui.clone();
@@ -593,34 +549,8 @@ impl Ui {
         let u = ui.clone();
         ui.voice_btn.connect_clicked(move |_| u.voice(Switch::Toggle));
 
-        // Closing the window (SUPER+W) only hides it; `omarchly quit` quits.
-        let u = ui.clone();
-        ui.window.connect_close_request(move |_| {
-            u.hide();
-            glib::Propagation::Stop
-        });
-        // Panels open below the bar, so the bar stays put while the window
-        // grows down: Hyprland would keep the centre and push it up.
-        let u = ui.clone();
-        ui.window.connect_realize(move |w| {
-            if let Some(surface) = w.surface() {
-                let u = u.clone();
-                surface.connect_layout(move |_, _, _| u.schedule_keep_top());
-            }
-        });
-        let u = ui.clone();
-        ui.window.connect_map(move |_| {
-            // The window rule places it afresh each time it is shown.
-            u.state.borrow_mut().geometry = None;
-            u.schedule_keep_top();
-            let hidden = u.state.borrow().config.privacy.hide_from_screen_share;
-            glib::timeout_add_local_once(Duration::from_millis(250), move || hyprland::set_hidden_from_capture(hidden));
-        });
-
-        let keys = gtk::EventControllerKey::new();
-        let u = ui.clone();
-        keys.connect_key_pressed(move |_, key, _, mods| u.on_key(key, mods));
-        ui.window.add_controller(keys);
+        let w = ui.win();
+        ui.wire_window(&w);
 
         // Status line and theme watcher.
         let u = ui.clone();
@@ -637,10 +567,134 @@ impl Ui {
         ui
     }
 
+    fn win(&self) -> gtk::ApplicationWindow {
+        self.window.borrow().clone()
+    }
+
+    /// What the overlay's window needs, whichever kind it is.
+    fn wire_window(self: &Rc<Self>, w: &gtk::ApplicationWindow) {
+        // Drop files anywhere on the overlay.
+        let drop = gtk::DropTarget::new(gtk::gdk::FileList::static_type(), gtk::gdk::DragAction::COPY);
+        let p = self.panel.clone();
+        drop.connect_enter(move |_, _, _| {
+            p.add_css_class("drop");
+            gtk::gdk::DragAction::COPY
+        });
+        let p = self.panel.clone();
+        drop.connect_leave(move |_| p.remove_css_class("drop"));
+        let u = self.clone();
+        drop.connect_drop(move |_, value, _, _| {
+            u.panel.remove_css_class("drop");
+            let Ok(list) = value.get::<gtk::gdk::FileList>() else { return false };
+            let paths: Vec<PathBuf> = list.files().iter().filter_map(|f| f.path()).collect();
+            if paths.is_empty() {
+                u.notify("Only local files can be attached.", true);
+                return false;
+            }
+            u.attach(paths, true);
+            true
+        });
+        w.add_controller(drop);
+        // Closing the window (SUPER+W) only hides it; `omarchly quit` quits.
+        let u = self.clone();
+        w.connect_close_request(move |_| {
+            u.hide();
+            glib::Propagation::Stop
+        });
+        // Panels open below the bar, so the bar stays put while the window
+        // grows down: Hyprland would keep the centre and push it up.
+        let u = self.clone();
+        w.connect_realize(move |w| {
+            if let Some(surface) = w.surface() {
+                let u = u.clone();
+                surface.connect_layout(move |_, _, _| u.schedule_keep_top());
+            }
+        });
+        let u = self.clone();
+        w.connect_map(move |_| {
+            if u.private.get() {
+                u.place_private();
+                return;
+            }
+            // The window rule places it afresh each time it is shown.
+            u.state.borrow_mut().geometry = None;
+            u.schedule_keep_top();
+            let hidden = u.state.borrow().config.privacy.hide_from_screen_share;
+            glib::timeout_add_local_once(Duration::from_millis(250), move || hyprland::set_hidden_from_capture(hidden));
+        });
+
+        let keys = gtk::EventControllerKey::new();
+        let u = self.clone();
+        keys.connect_key_pressed(move |_, key, _, mods| u.on_key(key, mods));
+        w.add_controller(keys);
+    }
+
+    /// Undetectable mode moves the overlay, and the dashboard if it's open,
+    /// to private layer surfaces: out of the dock, the workspace indicators,
+    /// the window switcher and screen-share pickers' window lists, and left
+    /// out of window, tab and workspace shares. Detectable puts them back
+    /// in normal windows. The widgets move across, so nothing is lost: not
+    /// the conversation, the answer, the model or a half-typed question.
+    fn apply_privacy(self: &Rc<Self>, hidden: bool) {
+        let private = hidden && layer_shell::supported();
+        if self.private.get() != private {
+            let old = self.win();
+            let visible = old.is_visible();
+            let child = old.child();
+            old.set_child(None::<&gtk::Widget>);
+            let width = self.state.borrow().config.ui.width;
+            let new = overlay_window(&self.app, width, private);
+            new.set_child(child.as_ref());
+            self.private.set(private);
+            self.private_offset.set((0, 0));
+            *self.window.borrow_mut() = new.clone();
+            self.wire_window(&new);
+            old.destroy();
+            if visible {
+                new.present();
+            }
+        }
+        let dash = self.dashboard.borrow().clone();
+        if let Some(d) = dash {
+            if d.private != private {
+                let page = d.window.is_visible().then(|| d.page());
+                d.destroy();
+                *self.dashboard.borrow_mut() = None;
+                if let Some(page) = page {
+                    self.open_dashboard(Some(&page));
+                }
+            }
+        }
+    }
+
+    /// Puts a private overlay where it belongs on its monitor.
+    fn place_private(&self) {
+        let w = self.win();
+        let Some(mon) = w.surface().and_then(|s| WidgetExt::display(&w).monitor_at_surface(&s)) else { return };
+        let g = mon.geometry();
+        let width = w.width().max(self.state.borrow().config.ui.width);
+        let (left, top) = layer_shell::overlay_margins(g.width(), g.height(), width, self.private_offset.get());
+        layer_shell::set_anchor(&w, layer_shell::Edge::Top, true);
+        layer_shell::set_anchor(&w, layer_shell::Edge::Left, true);
+        layer_shell::set_margin(&w, layer_shell::Edge::Left, left);
+        layer_shell::set_margin(&w, layer_shell::Edge::Top, top);
+    }
+
+    /// Moves the overlay by (dx, dy).
+    fn nudge(&self, dx: i32, dy: i32) {
+        if self.private.get() {
+            let (x, y) = self.private_offset.get();
+            self.private_offset.set((x + dx, y + dy));
+            self.place_private();
+        } else {
+            hyprland::nudge(dx, dy);
+        }
+    }
+
     /// Checks the window's position shortly after its size changes,
     /// a few times a frame at most while a panel slides open.
     fn schedule_keep_top(self: &Rc<Self>) {
-        if !hyprland::running() || self.keep_top_pending.replace(true) {
+        if self.private.get() || !hyprland::running() || self.keep_top_pending.replace(true) {
             return;
         }
         let u = self.clone();
@@ -651,7 +705,7 @@ impl Ui {
     }
 
     fn keep_top(&self) {
-        if !self.window.is_visible() {
+        if !self.win().is_visible() {
             return;
         }
         let Some((c, span)) = hyprland::self_geometry() else { return };
@@ -682,8 +736,8 @@ impl Ui {
             self.chips_rev.set_reveal_child(!st.attachments.is_empty());
             self.transcript_rev.set_reveal_child(st.listening || st.line_count > 0);
         }
-        if !self.window.is_visible() {
-            self.window.present();
+        if !self.win().is_visible() {
+            self.win().present();
         }
     }
 
@@ -694,10 +748,10 @@ impl Ui {
         }
         self.ask_rev.set_reveal_child(false);
         let everything = self.state.borrow().config.ui.hide_everything;
-        if everything || !self.window.is_visible() {
+        if everything || !self.win().is_visible() {
             self.collapsed.set(false);
             self.models_row.set_visible(true);
-            self.window.set_visible(false);
+            self.win().set_visible(false);
         } else {
             self.collapsed.set(true);
             for r in [&self.transcript_rev, &self.answer_rev, &self.chips_rev, &self.notice_rev] {
@@ -713,7 +767,7 @@ impl Ui {
         let d = match existing {
             Some(d) => d,
             None => {
-                let d = Dashboard::new(&self.app, self.cmd.clone());
+                let d = Dashboard::new(&self.app, self.cmd.clone(), self.private.get());
                 let weak = Rc::downgrade(self);
                 d.set_action_handler(Rc::new(move |name: &str| {
                     let Some(u) = weak.upgrade() else { return };
@@ -751,7 +805,7 @@ impl Ui {
 
     /// Detectable: the overlay shows in screenshots, recordings and screen
     /// shares. Undetectable: Hyprland draws it as a black box there.
-    fn set_detectable(&self, sw: Switch) {
+    fn set_detectable(self: &Rc<Self>, sw: Switch) {
         let hidden_now = self.state.borrow().config.privacy.hide_from_screen_share;
         let visible = match sw {
             Switch::On => true,
@@ -759,6 +813,7 @@ impl Ui {
             Switch::Toggle => hidden_now,
         };
         // Apply at once; the saved config follows.
+        self.apply_privacy(!visible);
         hyprland::set_hidden_from_capture(!visible);
         self.state.borrow_mut().config.privacy.hide_from_screen_share = !visible;
         self.render_detectable();
@@ -798,17 +853,28 @@ impl Ui {
     /// Takes keyboard focus from whatever app has it, remembering it.
     fn take_focus(&self) {
         self.show();
-        if self.window.is_active() {
+        if self.win().is_active() {
+            return;
+        }
+        if self.private.get() {
+            // A layer surface takes the keyboard by asking for it.
+            layer_shell::set_keyboard(&self.win(), layer_shell::Keyboard::Exclusive);
+            self.win().present();
             return;
         }
         let prev = hyprland::active_window_address();
         self.state.borrow_mut().prev_focus = prev;
         hyprland::focus_self();
-        self.window.present();
+        self.win().present();
     }
 
     /// Gives focus back to the app that had it before.
     fn return_focus(&self) {
+        if self.private.get() {
+            // Hyprland gives the keyboard back to the window that had it.
+            layer_shell::set_keyboard(&self.win(), layer_shell::Keyboard::OnDemand);
+            return;
+        }
         let prev = self.state.borrow_mut().prev_focus.take();
         if let Some(addr) = prev {
             hyprland::focus_address(&addr);
@@ -931,7 +997,7 @@ impl Ui {
         let dialog = gtk::FileDialog::builder().title("Attach files").modal(true).filters(&filters).build();
         self.take_focus();
         let u = self.clone();
-        dialog.open_multiple(Some(&self.window), None::<&gio::Cancellable>, move |res| {
+        dialog.open_multiple(Some(&self.win()), None::<&gio::Cancellable>, move |res| {
             let Ok(list) = res else { return };
             let paths: Vec<PathBuf> = (0..list.n_items()).filter_map(|i| list.item(i).and_downcast::<gio::File>()).filter_map(|f| f.path()).collect();
             if !paths.is_empty() {
@@ -974,20 +1040,12 @@ impl Ui {
 
     /// Shows the slot's model in the menu.
     fn render_models(&self) {
-        let (labels, selected, reasoning) = {
+        let reasoning = {
             let st = self.state.borrow();
             let current = if st.reasoning { &st.reasoning_ref } else { &st.fast_ref };
-            let labels: Vec<String> = st.menu.iter().map(|p| if p.vision { p.label.clone() } else { format!("{}  (text only)", p.label) }).collect();
-            let selected = st.menu.iter().position(|p| &p.reference == current);
-            (labels, selected, st.reasoning)
+            self.models.set(&st.menu, current);
+            st.reasoning
         };
-        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-        self.suppress_model.set(true);
-        self.model_dd.set_model(Some(&gtk::StringList::new(&refs)));
-        if let Some(i) = selected {
-            self.model_dd.set_selected(i as u32);
-        }
-        self.suppress_model.set(false);
         if reasoning {
             self.reason_btn.add_css_class("active");
             self.fast_btn.remove_css_class("active");
@@ -1024,10 +1082,10 @@ impl Ui {
             Key::backslash if ctrl && shift => self.send(EngineCmd::Listen(Switch::Toggle)),
             Key::backslash | Key::bar if ctrl => self.hide(),
             Key::Up | Key::Down if ctrl && shift => self.scroll(if key == Key::Up { Direction::Up } else { Direction::Down }),
-            Key::Up if ctrl => hyprland::nudge(0, -40),
-            Key::Down if ctrl => hyprland::nudge(0, 40),
-            Key::Left if ctrl => hyprland::nudge(-40, 0),
-            Key::Right if ctrl => hyprland::nudge(40, 0),
+            Key::Up if ctrl => self.nudge(0, -40),
+            Key::Down if ctrl => self.nudge(0, 40),
+            Key::Left if ctrl => self.nudge(-40, 0),
+            Key::Right if ctrl => self.nudge(40, 0),
             _ => return glib::Propagation::Proceed,
         }
         glib::Propagation::Stop
@@ -1161,6 +1219,7 @@ impl Ui {
                 self.apply_theme(true);
                 // Every window, the dashboard included, whether or not the
                 // overlay is showing.
+                self.apply_privacy(hidden);
                 hyprland::set_hidden_from_capture(hidden);
                 self.render_detectable();
                 if let Some(w) = warning {
@@ -1335,14 +1394,14 @@ impl Ui {
             }
             UiEvent::BeginCapture { mode, ack } => {
                 let snapshot = (
-                    self.window.is_visible(),
+                    self.win().is_visible(),
                     self.transcript_rev.reveals_child(),
                     self.answer_rev.reveals_child(),
                     self.ask_rev.reveals_child(),
                 );
                 self.state.borrow_mut().before_capture = Some(snapshot);
                 match mode {
-                    OverlayDuringCapture::Hide => self.window.set_visible(false),
+                    OverlayDuringCapture::Hide => self.win().set_visible(false),
                     _ => {
                         for r in [&self.transcript_rev, &self.answer_rev, &self.ask_rev, &self.notice_rev] {
                             r.set_transition_duration(0);
@@ -1470,7 +1529,7 @@ impl Ui {
                 if background {
                     return None;
                 }
-                if self.window.is_visible() && !self.collapsed.get() {
+                if self.win().is_visible() && !self.collapsed.get() {
                     self.hide();
                 } else {
                     self.show();
@@ -1497,7 +1556,7 @@ impl Ui {
                     Direction::Left => (-40, 0),
                     Direction::Right => (40, 0),
                 };
-                hyprland::nudge(dx, dy);
+                self.nudge(dx, dy);
             }
             Command::Scroll(d) => self.scroll(d),
             Command::Reasoning(sw) => self.send(EngineCmd::SetReasoning(sw)),
@@ -1540,7 +1599,7 @@ impl Ui {
                 let st = self.state.borrow();
                 let status = serde_json::json!({
                     "running": true,
-                    "visible": self.window.is_visible(),
+                    "visible": self.win().is_visible(),
                     "listening": st.listening,
                     "answering": st.answering,
                     "dictating": self.voice_active.get(),

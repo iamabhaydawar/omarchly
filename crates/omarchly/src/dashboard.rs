@@ -107,6 +107,8 @@ struct DashState {
 
 pub struct Dashboard {
     pub window: gtk::ApplicationWindow,
+    /// A private layer surface (undetectable mode) rather than a window.
+    pub private: bool,
     cmd: async_channel::Sender<EngineCmd>,
     css: gtk::CssProvider,
     mark: gtk::DrawingArea,
@@ -191,8 +193,8 @@ pub struct Dashboard {
     l_out: gtk::DropDown,
 
     // models
-    m_fast: gtk::DropDown,
-    m_reason: gtk::DropDown,
+    m_fast: Rc<crate::model_picker::ModelPicker>,
+    m_reason: Rc<crate::model_picker::ModelPicker>,
     m_effort: gtk::DropDown,
     m_reason_effort: gtk::DropDown,
     m_notes_effort: gtk::DropDown,
@@ -362,7 +364,9 @@ fn clock(unix: i64) -> String {
 }
 
 impl Dashboard {
-    pub fn new(app: &gtk::Application, cmd: async_channel::Sender<EngineCmd>) -> Rc<Dashboard> {
+    /// `private`: open as a layer surface in the middle of the screen, out
+    /// of the dock and window lists (see `layer_shell`). Escape closes it.
+    pub fn new(app: &gtk::Application, cmd: async_channel::Sender<EngineCmd>, private: bool) -> Rc<Dashboard> {
         let window = gtk::ApplicationWindow::builder()
             .application(app)
             .title(omarchly_core::DASHBOARD_TITLE)
@@ -371,6 +375,20 @@ impl Dashboard {
             .css_classes(["omarchly-dashboard"])
             .build();
         window.set_hide_on_close(true);
+        if private {
+            crate::layer_shell::init(&window, crate::layer_shell::Layer::Top, crate::layer_shell::Keyboard::OnDemand);
+            // A layer surface has no title bar to close it from.
+            let keys = gtk::EventControllerKey::new();
+            let w = window.clone();
+            keys.connect_key_pressed(move |_, key, _, _| {
+                if key == gtk::gdk::Key::Escape {
+                    w.set_visible(false);
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
+            window.add_controller(keys);
+        }
         let css = gtk::CssProvider::new();
         if let Some(display) = gtk::gdk::Display::default() {
             gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_USER + 1);
@@ -383,6 +401,7 @@ impl Dashboard {
 
         let d = Rc::new(Dashboard {
             window,
+            private,
             cmd,
             css,
             nav: RefCell::new(Vec::new()),
@@ -447,8 +466,8 @@ impl Dashboard {
             x_keep: dd(&KEEP.map(|k| k.1)),
             l_stt: dd(&lang_names),
             l_out: dd(&out_names),
-            m_fast: dd(&[]),
-            m_reason: dd(&[]),
+            m_fast: crate::model_picker::ModelPicker::new(36),
+            m_reason: crate::model_picker::ModelPicker::new(36),
             m_effort: dd(&EFFORTS),
             m_reason_effort: dd(&EFFORTS),
             m_notes_effort: dd(&EFFORTS),
@@ -539,6 +558,23 @@ impl Dashboard {
             _ => self.go("home"),
         }
         self.window.present();
+    }
+
+    /// The page showing, as `open` takes it.
+    pub fn page(&self) -> String {
+        match self.stack.visible_child_name().as_deref() {
+            Some("settings") => self.settings_stack.visible_child_name().map(|n| n.to_string()).unwrap_or_else(|| "general".into()),
+            Some("session") | None => "home".into(),
+            Some(other) => other.to_string(),
+        }
+    }
+
+    /// Closes the window for good and drops its stylesheet.
+    pub fn destroy(&self) {
+        if let Some(display) = gtk::gdk::Display::default() {
+            gtk::style_context_remove_provider_for_display(&display, &self.css);
+        }
+        self.window.destroy();
     }
 
     fn go(self: &Rc<Self>, id: &str) {
@@ -1279,14 +1315,8 @@ impl Dashboard {
 
     fn build_models(self: &Rc<Self>) -> gtk::Widget {
         let (scroll, c) = page("Models & keys", "Bring your own keys: they are saved only on this computer and sent only to their provider. There's no subscription.");
-        for dd in [&self.m_fast, &self.m_reason] {
-            dd.set_enable_search(true);
-            // Match anywhere in "Provider · model", not just the start.
-            dd.set_search_match_mode(gtk::StringFilterMatchMode::Substring);
-            dd.set_expression(Some(gtk::PropertyExpression::new(gtk::StringObject::static_type(), None::<gtk::Expression>, "string")));
-        }
-        c.append(&setting_row("\u{f0e7}", "Fast model", "Live help: Assist, Say, quick questions.", &self.m_fast));
-        c.append(&setting_row("\u{f0eb}", "Reasoning model", "Used when Reasoning is on, for hard questions.", &self.m_reason));
+        c.append(&setting_row("\u{f0e7}", "Fast model", "Live help: Assist, Say, quick questions.", &self.m_fast.button));
+        c.append(&setting_row("\u{f0eb}", "Reasoning model", "Used when Reasoning is on, for hard questions.", &self.m_reason.button));
         c.append(&setting_row("\u{f1de}", "Claude effort: quick answers", "How hard Claude thinks for live help.", &self.m_effort));
         c.append(&setting_row("\u{f1de}", "Claude effort: reasoning", "When Reasoning is on.", &self.m_reason_effort));
         c.append(&setting_row("\u{f1de}", "Claude effort: notes", "For meeting notes.", &self.m_notes_effort));
@@ -1310,19 +1340,9 @@ impl Dashboard {
         c.append(&save);
 
         let d = self.clone();
-        self.m_fast.connect_selected_notify(move |dd| {
-            let r = d.state.borrow().menu.get(dd.selected() as usize).map(|p| p.reference.clone());
-            if let Some(r) = r {
-                d.save(vec![("ai", "fast_model", paths::toml_string(&r))]);
-            }
-        });
+        self.m_fast.connect_pick(move |p| d.save(vec![("ai", "fast_model", paths::toml_string(&p.reference))]));
         let d = self.clone();
-        self.m_reason.connect_selected_notify(move |dd| {
-            let r = d.state.borrow().menu.get(dd.selected() as usize).map(|p| p.reference.clone());
-            if let Some(r) = r {
-                d.save(vec![("ai", "reasoning_model", paths::toml_string(&r))]);
-            }
-        });
+        self.m_reason.connect_pick(move |p| d.save(vec![("ai", "reasoning_model", paths::toml_string(&p.reference))]));
         for (w, k) in [(&self.m_effort, "effort"), (&self.m_reason_effort, "reasoning_effort"), (&self.m_notes_effort, "notes_effort")] {
             let d = self.clone();
             w.connect_selected_notify(move |dd| {
@@ -1459,20 +1479,9 @@ impl Dashboard {
     }
 
     fn render_model_menus(&self) {
-        let (labels, fast, reason) = {
-            let st = self.state.borrow();
-            let labels: Vec<String> = st.menu.iter().map(|p| if p.vision { p.label.clone() } else { format!("{}  (text only)", p.label) }).collect();
-            (labels, st.menu.iter().position(|p| p.reference == st.fast_ref), st.menu.iter().position(|p| p.reference == st.reasoning_ref))
-        };
-        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-        self.suppress.set(true);
-        for (dd, sel) in [(&self.m_fast, fast), (&self.m_reason, reason)] {
-            dd.set_model(Some(&gtk::StringList::new(&refs)));
-            if let Some(i) = sel {
-                dd.set_selected(i as u32);
-            }
-        }
-        self.suppress.set(false);
+        let st = self.state.borrow();
+        self.m_fast.set(&st.menu, &st.fast_ref);
+        self.m_reason.set(&st.menu, &st.reasoning_ref);
     }
 
     // ----- engine events -----

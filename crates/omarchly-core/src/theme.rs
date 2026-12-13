@@ -364,6 +364,17 @@ popover.menu listview > row:hover {{ background-image: none; background-color: {
 popover.menu listview > row:selected {{ background-image: none; background-color: {s_fill}; color: {accent}; font-weight: 700; }}
 popover.menu listview > row:selected label {{ color: {accent}; }}
 popover.menu entry {{ margin-bottom: {pad_y}px; }}
+.model-picker {{ min-width: 30em; }}
+.model-picker list.model-list {{ background-image: none; background-color: transparent; }}
+.model-picker list.model-list > row {{ padding: {pad_y}px {pad_x}px; border-radius: {small_radius}px; color: {fg}; background-image: none; background-color: transparent; }}
+.model-picker list.model-list > row:hover {{ background-image: none; background-color: {h_fill}; }}
+.model-picker list.model-list > row:selected {{ background-image: none; background-color: {s_fill}; }}
+.model-picker list.model-list > row:selected label {{ color: {accent}; }}
+.model-picker label.current {{ font-weight: 700; }}
+.model-picker label.muted {{ color: {muted}; }}
+.model-picker label.small {{ font-size: {small}px; }}
+.model-picker .providers button {{ padding: 0 {pad_x}px; min-height: 0; font-size: {small}px; color: {muted}; border: 1px solid transparent; }}
+.model-picker .providers button.active {{ color: {accent}; border-color: {accent}; font-weight: 700; }}
 
 tooltip, tooltip.background {{
   background-image: none; background-color: {tip_bg}; color: {fg};

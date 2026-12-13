@@ -86,11 +86,16 @@ If nothing starts, run `omarchy-dictation start` in a terminal to check the back
 
 | Try | Expect |
 |---|---|
-| share your screen in a browser call (or record with OBS) | the overlay is a black rectangle in the shared image |
+| with the eye crossed out, look at the dock, the workspace indicators and `hyprctl clients` | no Omarchly entry anywhere; `hyprctl layers` lists `omarchly-private` |
+| share a window, a tab, or a workspace (the share picker's Workspaces tab) in a browser call | Omarchly isn't in the share at all, no box |
+| share your entire screen (or record with OBS) | the overlay is a black rectangle in the shared image: a whole-screen copy can't show what's under it |
+| with the eye crossed out, wait for a meeting reminder | it says "Your next meeting starts in N min.", without the title or Omarchly's name, and isn't kept in the notification list |
 | click the crossed-out eye on the overlay bar (it turns into an open eye) | a notice says it's detectable; the overlay now shows in the share |
 | press Omarchy's screenshot key (or `grim /tmp/t.png`) with the eye crossed out, then open | crossed out: the overlay is a black box in the image; open: it's in the image |
 | open the dashboard (SUPER+ALT+D) and take a screenshot with the eye crossed out, then open | crossed out: the dashboard is a black box too, even right after it opens; open: it's in the image |
-| `omarchly detectable off`, `omarchly detectable on`, `omarchly detectable` | hidden, shown, toggled; the overlay button and the dashboard switch follow |
+| `omarchly detectable off`, `omarchly detectable on`, `omarchly detectable` | hidden, shown, toggled; the overlay button and the dashboard switch follow. A half-typed question, the answer and the model survive the switch; an open dashboard reopens on the same page |
+| click the model menu and type `opus 5.5`, then `5.5 opus`, then `claude-opus-4-5`, then `local` | each finds just that model (`local`: Ollama and LM Studio models, or "No models match") |
+| in the model menu press Tab, Down, Enter | Tab steps through the providers you have keys for, Down moves the highlight, Enter switches to it; Escape closes without switching |
 | Settings > Keybinds → give "Detectable / undetectable" a key, press it | it toggles |
 | Settings > Privacy & data → Save sessions off | nothing new is written to the sessions folder |
 | Keep sessions for → 7 days, restart Omarchly | older sessions are deleted, with a notice |

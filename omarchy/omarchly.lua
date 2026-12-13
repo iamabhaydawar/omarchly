@@ -42,6 +42,14 @@ o.window({ class = "^dev\\.omarchly\\.Omarchly$", title = "^Omarchly Dashboard$"
   size = { 1060, 740 },
 })
 
+-- Undetectable mode: the overlay and the dashboard become layer surfaces
+-- in this namespace, like Omarchy's own bar and menus, so they aren't in
+-- the dock, the workspace indicators, the window switcher or a share
+-- picker's window list. Window, tab and workspace shares leave them out
+-- completely. A whole-screen share copies the screen as it looks, so
+-- Hyprland covers them with black there. Blur matches the overlay's glass.
+hl.layer_rule({ match = { namespace = "^omarchly-private$" }, no_screen_share = true, blur = true, ignore_alpha = 0.2 })
+
 -- Keys. SUPER + ALT + these are free in Omarchy's defaults. Change them in
 -- the dashboard (Settings > Keybinds), which writes
 -- ~/.config/omarchly/keybinds.conf; "none" turns one off.

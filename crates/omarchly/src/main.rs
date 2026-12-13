@@ -12,6 +12,8 @@ mod doctor;
 mod engine;
 mod files;
 mod hyprland;
+mod layer_shell;
+mod model_picker;
 mod paths;
 mod screenshot;
 mod stt;

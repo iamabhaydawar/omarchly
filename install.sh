@@ -16,7 +16,7 @@ warn() { printf '\033[1;33m!!\033[0m %s\n' "$*"; }
 
 if [[ "${1:-}" != "--no-deps" ]]; then
   say "Checking packages"
-  pkgs=(gtk4 pkgconf base-devel openssl grim slurp libpulse xdg-utils poppler libnotify git)
+  pkgs=(gtk4 gtk4-layer-shell pkgconf base-devel openssl grim slurp libpulse xdg-utils poppler libnotify git)
   command -v cargo >/dev/null || pkgs+=(rust)
   missing=()
   for p in "${pkgs[@]}"; do pacman -Qq "$p" &>/dev/null || missing+=("$p"); done

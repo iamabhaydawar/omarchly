@@ -1025,13 +1025,19 @@ impl Engine {
         for m in due {
             self.reminded.insert(format!("{}@{}", m.title, m.start));
             let mins = ((m.start.as_second() - now) as f64 / 60.0).round().max(0.0) as i64;
-            let body = if mins <= 0 { format!("{} is starting now.", m.title) } else { format!("{} starts in {mins} min.", m.title) };
+            let private = self.cfg.privacy.hide_from_screen_share;
+            let (app, summary, body) = omarchly_core::calendar::reminder_text(&m.title, mins, private);
+            let mut args = vec![format!("--app-name={app}")];
+            if private {
+                // Not kept in the notification history either.
+                args.extend(["--icon=appointment-soon".into(), "--hint=int:transient:1".into(), "--action=start=Start".into()]);
+            } else {
+                args.extend(["--icon=dev.omarchly.Omarchly".into(), "--action=start=Start Omarchly".into()]);
+            }
+            args.extend([summary.to_string(), body]);
             let tx = self.side_tx.clone();
             tokio::spawn(async move {
-                let out = tokio::process::Command::new("notify-send")
-                    .args(["--app-name=Omarchly", "--icon=dev.omarchly.Omarchly", "--action=start=Start Omarchly", "Meeting soon", &body])
-                    .output()
-                    .await;
+                let out = tokio::process::Command::new("notify-send").args(&args).output().await;
                 if let Ok(o) = out {
                     if String::from_utf8_lossy(&o.stdout).trim() == "start" {
                         let _ = tx.send(SideMsg::StartFromReminder);

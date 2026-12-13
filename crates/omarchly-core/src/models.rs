@@ -281,8 +281,148 @@ pub fn parse_model_list(provider: Provider, body: &str) -> Vec<Profile> {
     out
 }
 
+/// Lowercase words: every run of letters and digits, so "Claude Opus 4.5",
+/// "claude-opus-4-5" and "claude_opus_4.5" all read "claude opus 4 5".
+pub fn search_words(text: &str) -> String {
+    let mut out = String::new();
+    for c in text.chars().flat_map(char::to_lowercase) {
+        if c.is_alphanumeric() {
+            out.push(c);
+        } else if !out.is_empty() && !out.ends_with(' ') {
+            out.push(' ');
+        }
+    }
+    out.trim_end().to_string()
+}
+
+/// Everything a model can be found by: what the menu shows, its reference
+/// (`anthropic:claude-opus-4-5`), its model id, its provider's name and id,
+/// and "local" or "cloud". Fields are kept apart by " | " so a phrase never
+/// runs from the end of one into the start of the next.
+pub fn search_text(p: &Profile) -> String {
+    let place = if p.provider.is_local() || p.base_url.is_some() { "local" } else { "cloud" };
+    [p.label.as_str(), &p.reference, &p.model, p.provider.label(), p.provider.id(), place].iter().map(|f| search_words(f)).collect::<Vec<_>>().join(" | ")
+}
+
+/// How well `query` matches a model, best first: the whole query at the
+/// start of a word (0), anywhere (1), or each typed word, in any order, at
+/// the start of a word (2). `None` doesn't match. Case and punctuation are
+/// forgiven, so "opus 5.5", "Opus-5-5" and "5.5 opus" all find
+/// `claude-opus-5-5`, and none of them finds Opus 4.5.
+pub fn match_rank(p: &Profile, query: &str) -> Option<u8> {
+    let whole = search_words(query);
+    if whole.is_empty() {
+        return Some(0);
+    }
+    let hay = format!(" {}", search_text(p));
+    if hay.contains(&format!(" {whole}")) {
+        Some(0)
+    } else if hay.contains(&whole) {
+        Some(1)
+    } else if query.split_whitespace().map(search_words).filter(|w| !w.is_empty()).all(|w| hay.contains(&format!(" {w}"))) {
+        Some(2)
+    } else {
+        None
+    }
+}
+
+/// The menu positions that match `query`, best matches first and in menu
+/// order within each rank. An empty query keeps the whole menu as it is.
+pub fn search(menu: &[Profile], query: &str) -> Vec<usize> {
+    let mut hits: Vec<(u8, usize)> = menu.iter().enumerate().filter_map(|(i, p)| match_rank(p, query).map(|r| (r, i))).collect();
+    hits.sort();
+    hits.into_iter().map(|(_, i)| i).collect()
+}
+
+/// [`search`] within one provider, or every provider for `None`.
+pub fn search_in(menu: &[Profile], query: &str, provider: Option<Provider>) -> Vec<usize> {
+    search(menu, query).into_iter().filter(|&i| provider.is_none_or(|p| menu[i].provider == p)).collect()
+}
+
+/// The providers in the menu, in menu order, with how many models each has.
+pub fn providers_in(menu: &[Profile]) -> Vec<(Provider, usize)> {
+    let mut out: Vec<(Provider, usize)> = Vec::new();
+    for p in menu {
+        match out.iter_mut().find(|(q, _)| *q == p.provider) {
+            Some((_, n)) => *n += 1,
+            None => out.push((p.provider, 1)),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    fn menu_for_search() -> Vec<Profile> {
+        let p = |reference: &str, label: &str, provider: Provider, model: &str| Profile {
+            reference: reference.into(),
+            label: label.into(),
+            provider,
+            model: model.into(),
+            base_url: None,
+            key_env: None,
+            vision: true,
+        };
+        vec![
+            p("anthropic:claude-opus-5-5", "Claude · claude-opus-5-5", Provider::Anthropic, "claude-opus-5-5"),
+            p("anthropic:claude-sonnet-5-5", "Claude · claude-sonnet-5-5", Provider::Anthropic, "claude-sonnet-5-5"),
+            p("anthropic:claude-opus-4-5-20251101", "Claude · Claude Opus 4.5", Provider::Anthropic, "claude-opus-4-5-20251101"),
+            p("openai:gpt-5.2", "OpenAI · gpt-5.2", Provider::Openai, "gpt-5.2"),
+            p("ollama:qwen3:32b", "Ollama · qwen3:32b", Provider::Ollama, "qwen3:32b"),
+            p("lmstudio:gemma-4", "LM Studio · gemma-4", Provider::Lmstudio, "gemma-4"),
+        ]
+    }
+
+    #[test]
+    fn search_forgives_case_punctuation_and_order() {
+        let m = menu_for_search();
+        assert_eq!(search_words("Claude · Opus-4.5_x"), "claude opus 4 5 x");
+        // The bug: labels mix "claude-opus-5-5" and "Claude Opus 4.5", and
+        // the old dropdown search matched raw text, so these found nothing.
+        assert_eq!(search(&m, "opus 5.5"), vec![0]);
+        assert_eq!(search(&m, "Sonnet 5.5"), vec![1]);
+        assert_eq!(search(&m, "5.5 opus"), vec![0]);
+        assert_eq!(search(&m, "OPUS"), vec![0, 2]);
+        assert_eq!(search(&m, "claude-opus-4-5"), vec![2]);
+        assert_eq!(search(&m, "opus 4.5"), vec![2]);
+    }
+
+    #[test]
+    fn search_by_provider_id_and_place() {
+        let m = menu_for_search();
+        assert_eq!(search(&m, "anthropic"), vec![0, 1, 2]);
+        assert_eq!(search(&m, "claude"), vec![0, 1, 2]);
+        assert_eq!(search(&m, "gpt 5.2"), vec![3]);
+        assert_eq!(search(&m, "qwen3:32"), vec![4]);
+        assert_eq!(search(&m, "lm studio"), vec![5]);
+        assert_eq!(search(&m, "local"), vec![4, 5]);
+        assert_eq!(search(&m, "cloud"), vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn search_within_a_provider() {
+        let m = menu_for_search();
+        assert_eq!(providers_in(&m), vec![(Provider::Anthropic, 3), (Provider::Openai, 1), (Provider::Ollama, 1), (Provider::Lmstudio, 1)]);
+        assert_eq!(search_in(&m, "", Some(Provider::Anthropic)), vec![0, 1, 2]);
+        assert_eq!(search_in(&m, "opus", Some(Provider::Anthropic)), vec![0, 2]);
+        assert!(search_in(&m, "opus", Some(Provider::Ollama)).is_empty());
+        assert_eq!(search_in(&m, "local", None), vec![4, 5]);
+        assert!(providers_in(&[]).is_empty());
+    }
+
+    #[test]
+    fn search_empty_and_no_results() {
+        let m = menu_for_search();
+        assert_eq!(search(&m, ""), (0..m.len()).collect::<Vec<_>>());
+        assert_eq!(search(&m, "  · - "), (0..m.len()).collect::<Vec<_>>());
+        assert!(search(&m, "zzz").is_empty());
+        assert!(search(&[], "opus").is_empty());
+        assert_eq!(search(&m, "opus 4"), vec![2]);
+        // Matches mid-word too, after the word-start matches.
+        assert_eq!(search(&m, "pus 5"), vec![0]);
+        assert_eq!(search(&m, "sonnet opus"), Vec::<usize>::new());
+    }
+
     use super::*;
 
     #[test]
