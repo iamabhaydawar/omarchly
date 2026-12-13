@@ -31,6 +31,9 @@ const ICON_MORE: &str = "\u{f141}";
 const ICON_ATTACH: &str = "\u{f0c6}";
 const ICON_SCREENSHOT: &str = "\u{f030}";
 const ICON_MIC: &str = "\u{f130}";
+const ICON_STOP: &str = "\u{f04d}";
+const ICON_SHOW: &str = "\u{f078}";
+const ICON_CLOSE: &str = "\u{f00d}";
 const ICON_FILE: &str = "\u{f15b}";
 const ICON_DATA: &str = "\u{f1c0}";
 
@@ -81,7 +84,12 @@ pub struct Ui {
     panel: gtk::Box,
 
     status: gtk::Label,
+    /// The pill's session button: stop during a session, start otherwise.
     listen_btn: gtk::Button,
+    /// The pill's Hide / Show button, and whether the panel is folded away
+    /// with only the pill left.
+    pill_hide_btn: gtk::Button,
+    panel_hidden: Cell<bool>,
     detect_btn: gtk::Button,
     fast_btn: gtk::Button,
     reason_btn: gtk::Button,
@@ -261,26 +269,42 @@ impl Ui {
         let private = config.privacy.hide_from_screen_share && layer_shell::supported();
         let window = overlay_window(app, config.ui.width, private);
 
+        // The pill above the panel, as on Cluely: the logo opens the
+        // dashboard, Hide folds the panel away (the pill stays), and the
+        // session button stops a session (or starts one).
+        let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        let pill = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        pill.add_css_class("omarchly-pill");
+        pill.set_halign(gtk::Align::Center);
+        let mark_colors = Rc::new(Cell::new((gtk::gdk::RGBA::WHITE, gtk::gdk::RGBA::WHITE)));
+        let mark = gtk::DrawingArea::new();
+        mark.add_css_class("mark");
+        let colors = mark_colors.clone();
+        mark.set_draw_func(move |_, cr, w, h| draw_mark(cr, w, h, colors.get()));
+        let logo_btn = gtk::Button::builder().child(&mark).tooltip_text("Open the dashboard (SUPER+ALT+D)").focus_on_click(false).valign(gtk::Align::Center).build();
+        logo_btn.add_css_class("logo");
+        let pill_hide_btn = button(&format!("{ICON_CLOSE}  Hide"), "Fold the panel away; the bar stays (SUPER+ALT+\\ hides both)");
+        let listen_btn = button(ICON_MIC, "Start a session: transcribe the mic and the call (SUPER+ALT+M)");
+        listen_btn.add_css_class("session");
+        listen_btn.update_property(&[gtk::accessible::Property::Label("Start session")]);
+        pill.append(&logo_btn);
+        pill.append(&pill_hide_btn);
+        pill.append(&listen_btn);
+        outer.append(&pill);
+
         let panel = gtk::Box::new(gtk::Orientation::Vertical, 0);
         panel.add_css_class("omarchly-panel");
         panel.set_size_request(config.ui.width, -1);
-        window.set_child(Some(&panel));
+        outer.append(&panel);
+        window.set_child(Some(&outer));
 
         // --- bar ---
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         bar.add_css_class("bar");
-        let mark_colors = Rc::new(Cell::new((gtk::gdk::RGBA::WHITE, gtk::gdk::RGBA::WHITE)));
-        let mark = gtk::DrawingArea::new();
-        mark.add_css_class("mark");
-        mark.set_valign(gtk::Align::Center);
-        let colors = mark_colors.clone();
-        mark.set_draw_func(move |_, cr, w, h| draw_mark(cr, w, h, colors.get()));
-        let brand = label("Omarchly", &["brand"]);
         let status = label("ready", &["status"]);
         status.set_hexpand(true);
         status.set_ellipsize(gtk::pango::EllipsizeMode::End);
         status.set_width_chars(6);
-        let listen_btn = button("Listen", "Transcribe the mic and the call (SUPER+ALT+M)");
         let assist_btn = button("Assist", "Help now with the screen and the conversation (SUPER+ALT+A)");
         let say_btn = button("Say", "What should I say next?");
         let ask_btn = button("Ask", "Type or dictate a question (SUPER+ALT+Q)");
@@ -296,18 +320,13 @@ impl Ui {
         detect_btn.add_css_class("icon");
         let settings_btn = button(ICON_SETTINGS, "Settings");
         settings_btn.add_css_class("icon");
-        let hide_btn = button("✕", "Hide (SUPER+ALT+\\)");
-        hide_btn.add_css_class("icon");
-        for w in [mark.upcast_ref::<gtk::Widget>(), brand.upcast_ref(), status.upcast_ref()] {
-            bar.append(w);
-        }
-        for b in [&listen_btn, &assist_btn, &say_btn, &ask_btn, &screen_btn] {
+        bar.append(&status);
+        for b in [&assist_btn, &say_btn, &ask_btn, &screen_btn] {
             bar.append(b);
         }
         bar.append(&more_btn);
         bar.append(&detect_btn);
         bar.append(&settings_btn);
-        bar.append(&hide_btn);
         panel.append(&bar);
 
         // --- model row: Fast / Reasoning, the model for that slot, mode, files ---
@@ -434,6 +453,8 @@ impl Ui {
             panel: panel.clone(),
             status,
             listen_btn,
+            pill_hide_btn,
+            panel_hidden: Cell::new(false),
             detect_btn,
             fast_btn,
             reason_btn,
@@ -541,7 +562,15 @@ impl Ui {
         let u = ui.clone();
         settings_btn.connect_clicked(move |_| u.open_dashboard(Some("settings")));
         let u = ui.clone();
-        hide_btn.connect_clicked(move |_| u.hide());
+        logo_btn.connect_clicked(move |_| u.open_dashboard(None));
+        let u = ui.clone();
+        ui.pill_hide_btn.connect_clicked(move |_| {
+            let hide = !u.panel_hidden.get();
+            if hide && u.voice_active.get() {
+                u.voice(Switch::Off);
+            }
+            u.set_panel_hidden(hide);
+        });
         let u = ui.clone();
         ui.mode_dd.connect_selected_notify(move |dd| {
             if u.suppress_mode.get() {
@@ -913,7 +942,22 @@ impl Ui {
         let _ = self.cmd.try_send(cmd);
     }
 
+    /// Folds the panel away with only the pill left (Hide), or brings it
+    /// back (Show).
+    fn set_panel_hidden(&self, hidden: bool) {
+        self.panel_hidden.set(hidden);
+        if hidden {
+            self.ask_rev.set_reveal_child(false);
+        }
+        self.panel.set_visible(!hidden);
+        self.pill_hide_btn.set_label(&if hidden { format!("{ICON_SHOW}  Show") } else { format!("{ICON_CLOSE}  Hide") });
+        self.pill_hide_btn.set_tooltip_text(Some(if hidden { "Show the panel again" } else { "Fold the panel away; the bar stays (SUPER+ALT+\\ hides both)" }));
+    }
+
     pub fn show(&self) {
+        if self.panel_hidden.get() {
+            self.set_panel_hidden(false);
+        }
         if self.collapsed.replace(false) {
             self.models_row.set_visible(true);
             let st = self.state.borrow();
@@ -1484,12 +1528,18 @@ impl Ui {
                         st.session_start = Instant::now();
                     }
                 }
-                self.listen_btn.set_label(if on { "Stop" } else { "Listen" });
+                self.listen_btn.set_label(if on { ICON_STOP } else { ICON_MIC });
+                self.listen_btn.set_tooltip_text(Some(if on {
+                    "Stop the session (SUPER+ALT+M)"
+                } else {
+                    "Start a session: transcribe the mic and the call (SUPER+ALT+M)"
+                }));
+                self.listen_btn.update_property(&[gtk::accessible::Property::Label(if on { "Stop session" } else { "Start session" })]);
                 if on {
-                    self.listen_btn.add_css_class("active");
+                    self.listen_btn.add_css_class("live");
                     self.show();
                 } else {
-                    self.listen_btn.remove_css_class("active");
+                    self.listen_btn.remove_css_class("live");
                 }
                 self.transcript_rev.set_reveal_child(on || self.state.borrow().line_count > 0);
                 self.refresh_status();

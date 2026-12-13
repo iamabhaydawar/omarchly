@@ -32,6 +32,9 @@ omarchly quit; RUST_BACKTRACE=1 omarchly show
 |---|---|
 | `SUPER+ALT+\` | the bar appears top-centre in your theme's colors, and focus stays in your current app |
 | switch workspace | the bar follows (pinned) |
+| click **Hide** on the pill above the panel | the panel folds away, the pill stays and says **Show**; Show brings the panel back (so does `SUPER+ALT+\` twice) |
+| click the logo on the pill | the dashboard opens on Home |
+| click the mic on the pill, talk, then click ■ | the session starts (the button turns into a red ■), then stops; the session is saved as usual |
 | switch theme from the Omarchy menu | colors change within about 2 s; the accent frame, buttons and switches follow |
 | `omarchy display text size` | the overlay's text grows or shrinks with the bar's (with `[ui] font_size = 0`) |
 | a theme with rounded windows | the overlay's corners round to match |

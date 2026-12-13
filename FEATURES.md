@@ -41,7 +41,8 @@ Renderer screens include quick actions ("What should I say", "Follow-up", "Recap
 | Toggle visibility, Ctrl+\ | ✅ | `SUPER+ALT+\` (global), Ctrl+\ or Esc inside the overlay |
 | Ask / assist, Ctrl+Enter | ✅ | `SUPER+ALT+A` assist (screen + recent conversation), `SUPER+ALT+Q` typed question, Ctrl+Enter inside |
 | Clear, Ctrl+R | ✅ | Ctrl+R inside, `SUPER+ALT+N` or ⋯ → New session; the old session is saved first |
-| Start/stop session, Ctrl+Shift+\ | ✅ | `SUPER+ALT+M`, the Listen button, Ctrl+Shift+\ inside |
+| Start/stop session, Ctrl+Shift+\ | ✅ | `SUPER+ALT+M`, the session button on the pill above the panel (mic to start, ■ to stop), Ctrl+Shift+\ inside |
+| Control bar above the panel | ✅ | a pill like Cluely's: the logo opens the dashboard, Hide folds the panel away leaving the pill (then Show), and the session button starts or stops a session |
 | Move overlay, Ctrl+arrows | ✅ | Ctrl+arrows inside, `omarchly move up/down/left/right`, or drag with SUPER+mouse |
 | Scroll answer, Ctrl+Shift+Up/Down | ✅ | the same keys inside, `omarchly scroll up/down` |
 | Mic + system-audio transcript | ✅ | PipeWire: mic as "You", default output monitor as "Them"; speech detection, Whisper (Groq, OpenAI, any compatible server, or local whisper.cpp) |

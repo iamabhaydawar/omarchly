@@ -37,6 +37,10 @@ The installer:
 - **Other models:** paste an OpenAI, Gemini, xAI, DeepSeek, Mistral, OpenRouter or Groq key in Settings (or set `OPENAI_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`). Ollama and LM Studio need no key: start them and their models show up. See [Models and your own keys](#models-and-your-own-keys).
 - **Transcription** (for listening): a [Groq](https://console.groq.com) key is the default: free tier, fast `whisper-large-v3-turbo`. Paste it in Settings or set `GROQ_API_KEY`. OpenAI, any OpenAI-compatible server, or a local [whisper.cpp server](https://github.com/ggml-org/whisper.cpp/tree/master/examples/server) (fully offline) work too.
 
+## The overlay
+
+A small pill sits above the panel, as on Cluely: the **logo** opens the dashboard, **Hide** folds the panel away and leaves just the pill (it turns into **Show**), and the **session button** starts a session (mic) or, during one, stops it (■). `SUPER+ALT+\` still hides or shows the whole overlay. Below it, the panel's top row has the status, Assist, Say, Ask, Screen, more actions, the detectable eye and settings.
+
 ## Models and your own keys
 
 The second row of the overlay picks the model:

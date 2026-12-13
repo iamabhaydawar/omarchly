@@ -255,6 +255,30 @@ window.omarchly-window {{ background: transparent; box-shadow: none; }}
   font-size: {body}px;
 }}
 .omarchly-panel * {{ outline-style: none; outline-width: 0; }}
+.omarchly-pill {{
+  background-image: none; background-color: {bg}; color: {fg};
+  border: {frame_w}px solid {accent};
+  border-radius: {radius}px;
+  padding: {pad_y}px;
+  margin-bottom: {gap}px;
+  font-family: monospace; font-size: {body}px;
+}}
+.omarchly-pill * {{ outline-style: none; outline-width: 0; }}
+.omarchly-pill button {{
+  min-height: {control_h}px; min-width: 0; padding: 0 {pad_x}px;
+  border-radius: {radius}px;
+  background-image: none; background-color: {n_fill}; color: {fg};
+  border: {border_w}px solid {n_border};
+  box-shadow: none; text-shadow: none; font-size: {body}px;
+  transition: background-color 120ms ease-out, border-color 120ms ease-out;
+}}
+.omarchly-pill button:hover {{ background-image: none; background-color: {h_fill}; border-color: {h_border}; }}
+.omarchly-pill button:active {{ background-image: none; background-color: {p_fill}; }}
+.omarchly-pill button.logo {{ padding: 0 {pad_y}px; background-color: transparent; border-color: transparent; }}
+.omarchly-pill button.logo:hover {{ background-color: {h_fill}; }}
+.omarchly-pill .mark {{ min-width: {heading}px; min-height: {heading}px; margin: 0; }}
+.omarchly-pill button.session {{ padding: 0 {icon_pad}px; }}
+.omarchly-pill button.session.live {{ color: {red}; border-color: {red}; }}
 .omarchly-panel.drop {{ border-style: dashed; }}
 .omarchly-panel selection, .omarchly-panel entry selection {{ background-image: none; background-color: {sel_fill}; color: {bright}; }}
 
