@@ -279,6 +279,16 @@ window.omarchly-window {{ background: transparent; box-shadow: none; }}
 .omarchly-pill .mark {{ min-width: {heading}px; min-height: {heading}px; margin: 0; }}
 .omarchly-pill button.session {{ padding: 0 {icon_pad}px; }}
 .omarchly-pill button.session.live {{ color: {red}; border-color: {red}; }}
+/* Undetectable: a second, glowing accent lining inside the frame, as on
+   Cluely, so you can tell at a glance that nobody else sees the overlay. */
+.undetectable .omarchly-panel, .undetectable .omarchly-pill {{
+  box-shadow: inset 0 0 0 {lining_gap}px {bg_solid}, inset 0 0 0 {lining_w}px {accent_soft}, inset 0 0 {glow}px {accent_glow};
+}}
+.omarchly-pill .stealth-badge {{
+  color: {accent}; font-weight: 700; font-size: {small}px;
+  padding: 0 {pad_y}px; margin: 0 {pad_y}px;
+  border: 1px solid {accent_soft}; border-radius: {radius}px;
+}}
 .omarchly-panel.drop {{ border-style: dashed; }}
 .omarchly-panel selection, .omarchly-panel entry selection {{ background-image: none; background-color: {sel_fill}; color: {bright}; }}
 
@@ -448,6 +458,11 @@ tooltip label, tooltip.background label {{ color: {fg}; padding: 0; }}
         line_strong = rgba(&p.foreground, 0.35),
         code_bg = rgba(&p.darker_background, 0.85),
         icon_pad = (pad_x as f64 * 0.7).round() as i32,
+        lining_gap = sp(3.0),
+        lining_w = sp(3.0) + 1,
+        glow = sp(16.0),
+        accent_soft = rgba(&p.accent, 0.7),
+        accent_glow = rgba(&p.accent, 0.35),
         small_h = sp(20.0),
         switch_h = sp(20.0),
         switch_w = sp(36.0),

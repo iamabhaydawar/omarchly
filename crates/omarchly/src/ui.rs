@@ -100,6 +100,11 @@ pub struct Ui {
     pill_hide_btn: gtk::Button,
     panel_hidden: Cell<bool>,
     detect_btn: gtk::Button,
+    /// The pill and panel: "undetectable" draws their lining.
+    outer: gtk::Box,
+    stealth_badge: gtk::Label,
+    /// Whether the capture plugin is loaded (asked once, then on each toggle).
+    capture_plugin: Cell<Option<bool>>,
     /// Smart: the reasoning model (on) or the fast one (off), as on Cluely.
     smart_btn: gtk::Button,
     /// The answer style (personality) menu, and the styles it lists.
@@ -311,6 +316,11 @@ impl Ui {
         pill.append(&logo_btn);
         pill.append(&pill_hide_btn);
         pill.append(&listen_btn);
+        // "Undetectable", shown only in undetectable mode, as on Cluely.
+        let stealth_badge = label(&format!("{ICON_HIDDEN}  Undetectable"), &["stealth-badge"]);
+        stealth_badge.set_valign(gtk::Align::Center);
+        stealth_badge.set_visible(false);
+        pill.append(&stealth_badge);
         pill.append(&status);
         outer.append(&pill);
 
@@ -481,6 +491,9 @@ impl Ui {
             pill_hide_btn,
             panel_hidden: Cell::new(false),
             detect_btn,
+            outer: outer.clone(),
+            stealth_badge,
+            capture_plugin: Cell::new(None),
             smart_btn,
             style_dd,
             suppress_style: Cell::new(false),
@@ -1124,28 +1137,50 @@ impl Ui {
             Switch::Toggle => hidden_now,
         };
         // Apply at once; the saved config follows.
+        self.capture_plugin.set(None);
         self.apply_privacy(!visible);
         hyprland::set_hidden_from_capture(!visible);
         self.state.borrow_mut().config.privacy.hide_from_screen_share = !visible;
         self.render_detectable();
         self.send(EngineCmd::SaveConfig(vec![("privacy".into(), "hide_from_screen_share".into(), (!visible).to_string())]));
-        self.notify(
-            if visible {
-                "Detectable: Omarchly now shows in screenshots and screen shares."
-            } else {
-                "Undetectable: Omarchly is blacked out in screenshots and screen shares."
-            },
-            false,
-        );
+        if visible {
+            self.notify("Detectable: Omarchly now shows in screenshots, recordings and screen shares.", false);
+        } else {
+            self.notify(&self.undetectable_text(), false);
+        }
+    }
+
+    /// "Omarchly is undetectable for ...": what undetectable mode covers on
+    /// this machine. Without the capture plugin a whole-screen share still
+    /// shows a black box where the overlay is, so it says so.
+    fn undetectable_text(&self) -> String {
+        let plugin = match self.capture_plugin.get() {
+            Some(p) => p,
+            None => {
+                let p = hyprland::capture_plugin_loaded();
+                self.capture_plugin.set(Some(p));
+                p
+            }
+        };
+        if plugin {
+            "Omarchly is undetectable for screen shares, recordings and screenshots: Google Meet, Zoom, Teams, Discord, OBS and the rest see what's behind it.".into()
+        } else {
+            "Omarchly is undetectable for window and tab shares. Whole-screen shares and screenshots show a black box where it is until the capture plugin is loaded (omarchly doctor).".into()
+        }
     }
 
     fn render_detectable(&self) {
         let hidden = self.state.borrow().config.privacy.hide_from_screen_share;
+        self.stealth_badge.set_visible(hidden);
         if hidden {
+            let text = self.undetectable_text();
+            self.outer.add_css_class("undetectable");
+            self.stealth_badge.set_tooltip_text(Some(&text));
             self.detect_btn.set_label(ICON_HIDDEN);
-            self.detect_btn.set_tooltip_text(Some("Undetectable: blacked out in screenshots and screen shares. Click to make it detectable."));
+            self.detect_btn.set_tooltip_text(Some(&format!("{text} Click to make it detectable.")));
             self.detect_btn.remove_css_class("active");
         } else {
+            self.outer.remove_css_class("undetectable");
             self.detect_btn.set_label(ICON_VISIBLE);
             self.detect_btn.set_tooltip_text(Some("Detectable: shows in screenshots and screen shares. Click to hide it from them."));
             self.detect_btn.add_css_class("active");

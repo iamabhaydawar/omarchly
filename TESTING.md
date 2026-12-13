@@ -99,7 +99,8 @@ If nothing starts, run `omarchy-dictation start` in a terminal to check the back
 | `grim /tmp/t.png` with the eye crossed out | the image shows what's behind Omarchly, no box |
 | `hyprctl plugin unload ~/.local/lib/omarchly/omarchly-capture.so`, share your entire screen again | Hyprland's black box; `hyprctl reload` loads the plugin again |
 | with the eye crossed out, wait for a meeting reminder | it says "Your next meeting starts in N min.", without the title or Omarchly's name, and isn't kept in the notification list |
-| click the crossed-out eye on the overlay bar (it turns into an open eye) | a notice says it's detectable; the overlay now shows in the share |
+| `omarchly detectable off`, look at the overlay | the pill shows **Undetectable**, the pill and panel get a glowing inner lining, and the notice and the eye's tooltip say "Omarchly is undetectable for screen shares, recordings and screenshots…" |
+| click the crossed-out eye on the overlay bar (it turns into an open eye) | a notice says it's detectable; the badge and the lining go away; the overlay now shows in the share |
 | press Omarchy's screenshot key with the eye crossed out, then open | crossed out: the image shows what's behind the overlay; open: the overlay is in the image |
 | open the dashboard (SUPER+ALT+D) and take a screenshot with the eye crossed out, then open | crossed out: the dashboard isn't in the image either, even right after it opens; open: it's in the image |
 | `omarchly detectable off`, `omarchly detectable on`, `omarchly detectable` | hidden, shown, toggled; the overlay button and the dashboard switch follow. A half-typed question, the answer and the model survive the switch; an open dashboard reopens on the same page |
