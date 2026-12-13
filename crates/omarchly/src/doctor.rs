@@ -63,6 +63,19 @@ pub fn run() -> ExitCode {
     } else if hypr_dir.join("hyprland.conf").exists() {
         r.warn("hyprlang config detected (pre-Lua Hyprland)", "install.sh targets Omarchy 4 Lua configs; add equivalent window rules and binds to hyprland.conf yourself");
     }
+    if hyprland::running() {
+        let plugin = dirs::home_dir().unwrap_or_default().join(".local/lib/omarchly/omarchly-capture.so");
+        if hyprland::capture_plugin_loaded() {
+            r.ok("capture plugin", "loaded: whole-screen shares show what's behind Omarchly");
+        } else if plugin.exists() {
+            r.warn(
+                "capture plugin built but not loaded",
+                "probably built for an older Hyprland: run ./install.sh --no-deps again. Until then whole-screen shares show Omarchly as a black box",
+            );
+        } else {
+            r.warn("no capture plugin", "whole-screen shares show Omarchly as a black box; ./install.sh builds the plugin (needs Hyprland's headers)");
+        }
+    }
     if paths::theme_colors_file().is_some() {
         r.ok("Omarchy theme colors", &paths::theme_colors_file().unwrap().display().to_string());
     } else {

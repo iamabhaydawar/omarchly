@@ -88,11 +88,14 @@ If nothing starts, run `omarchy-dictation start` in a terminal to check the back
 |---|---|
 | with the eye crossed out, look at the dock, the workspace indicators and `hyprctl clients` | no Omarchly entry anywhere; `hyprctl layers` lists `omarchly-private` |
 | share a window, a tab, or a workspace (the share picker's Workspaces tab) in a browser call | Omarchly isn't in the share at all, no box |
-| share your entire screen (or record with OBS) | the overlay is a black rectangle in the shared image: a whole-screen copy can't show what's under it |
+| `omarchly doctor` | "capture plugin: loaded" |
+| share your entire screen in a browser call (or record with OBS), with the overlay and the dashboard open | the share shows the desktop and windows behind them, with no box; on your screen they're still there |
+| `grim /tmp/t.png` with the eye crossed out | the image shows what's behind Omarchly, no box |
+| `hyprctl plugin unload ~/.local/lib/omarchly/omarchly-capture.so`, share your entire screen again | Hyprland's black box; `hyprctl reload` loads the plugin again |
 | with the eye crossed out, wait for a meeting reminder | it says "Your next meeting starts in N min.", without the title or Omarchly's name, and isn't kept in the notification list |
 | click the crossed-out eye on the overlay bar (it turns into an open eye) | a notice says it's detectable; the overlay now shows in the share |
-| press Omarchy's screenshot key (or `grim /tmp/t.png`) with the eye crossed out, then open | crossed out: the overlay is a black box in the image; open: it's in the image |
-| open the dashboard (SUPER+ALT+D) and take a screenshot with the eye crossed out, then open | crossed out: the dashboard is a black box too, even right after it opens; open: it's in the image |
+| press Omarchy's screenshot key with the eye crossed out, then open | crossed out: the image shows what's behind the overlay; open: the overlay is in the image |
+| open the dashboard (SUPER+ALT+D) and take a screenshot with the eye crossed out, then open | crossed out: the dashboard isn't in the image either, even right after it opens; open: it's in the image |
 | `omarchly detectable off`, `omarchly detectable on`, `omarchly detectable` | hidden, shown, toggled; the overlay button and the dashboard switch follow. A half-typed question, the answer and the model survive the switch; an open dashboard reopens on the same page |
 | click the model menu and type `opus 5.5`, then `5.5 opus`, then `claude-opus-4-5` | each finds just that model |
 | Settings > Privacy & data → During a whole-screen share → Hide until it ends; eye crossed out; share your entire screen | after a second and a half the overlay and the dashboard go away; stop sharing and they come back as they were. "Shrink to the bar" leaves only the bar; "Keep as it is" shows a notice once |

@@ -14,7 +14,7 @@ it's on:
 | --- | --- | --- |
 | Not in the dock, workspace indicators, window switcher, or a share picker's window list | the overlay and the dashboard become layer surfaces in the `omarchly-private` namespace, like Omarchy's own bar and menus. The widgets move between window kinds, so a typed question, the answer and the model survive the switch | wlr-layer-shell protocol, gtk4-layer-shell |
 | Left out of window, tab and workspace shares | those captures draw only what was asked for; Hyprland skips windows and layers with `no_screen_share` | Hyprland window and layer rules |
-| Covered in whole-screen shares, recordings and screenshots | `no_screen_share` makes Hyprland draw a black box over Omarchly | Hyprland layer rule in `omarchly.lua` |
+| Left out of whole-screen shares, recordings and screenshots, showing what's behind it | the `omarchly-capture` Hyprland plugin (below). Without it, `no_screen_share` makes Hyprland draw a black box there | Hyprland plugin API; layer rule in `omarchly.lua` |
 | Reacts to whole-screen shares | Omarchly follows Hyprland's `screencastv2` events and, after a share has lasted 1.5 s (screenshots are shorter), does what `[privacy] whole_screen_share` says: `keep` (and tell you once), shrink to the `bar`, or `hide` until the share ends, then puts back only what is still as the share left it | Hyprland IPC event socket |
 | Meeting reminders | name neither the meeting nor Omarchly, and aren't kept in the notification history | freedesktop notification hints (`transient`) |
 
@@ -31,6 +31,40 @@ Always, in either mode:
   tools see Omarchly as usual. Nothing touches the kernel, other processes or
   the compositor's code.
 
+## The capture plugin
+
+Hyprland builds a whole-screen capture by copying the finished frame and then
+painting black over every `no_screen_share` surface: by then, what was behind
+them is gone. For window, workspace and toplevel captures, Hyprland instead
+draws the scene again with those surfaces left out.
+
+`hyprland-plugin/` (about 150 lines of C++) does the same for whole-screen
+captures, which covers screen shares, recordings and screenshots, while a
+`no_screen_share` surface is on the captured monitor. It begins the capture the way Hyprland
+begins a workspace capture (its own blur buffers, the monitor's projection,
+the renderer's "capture" flag that skips hidden surfaces). Then it draws the
+active workspace with the shell layers: wallpaper, bar, windows, overlays,
+plus a special workspace if one is open, and the cursor. With nothing hidden
+on screen, or for region captures, rotated monitors or a locked session,
+Hyprland's own code runs unchanged.
+
+- **Install:** `install.sh` builds it against the installed Hyprland headers
+  into `~/.local/lib/omarchly/omarchly-capture.so`, and `omarchly.lua` loads it
+  with `hl.plugin.load`. Set `OMARCHLY_NO_CAPTURE_PLUGIN=1` to skip it.
+- **Hyprland updates:** the plugin only loads into the exact Hyprland build it
+  was compiled for (Hyprland checks this). After an update it refuses to load,
+  shows a notification, and captures fall back to black boxes until you run
+  `./install.sh --no-deps` again. `omarchly doctor` says which state you're in.
+- **Cost:** one extra scene render per captured frame, only while something
+  hidden is on screen (about 13 ms more per screenshot in testing).
+- **Scope:** it applies to every `no_screen_share` window and layer, not just
+  Omarchly's, so any window you hide with that rule disappears from captures
+  too, instead of turning black.
+- **Tested:** in a nested Hyprland 0.57.2, with a hidden layer, a hidden
+  floating window, a transparent window behind them, blur on, hyprbars
+  loaded, and 300 captures in a row while moving windows and switching
+  workspaces.
+
 ## GhostLayer, compared
 
 GhostLayer (GhostPrompt) is a Flutter teleprompter for macOS. Its privacy rests
@@ -38,7 +72,7 @@ on four native calls in `MainFlutterWindow.swift`:
 
 | GhostLayer (macOS) | Omarchly (Hyprland) |
 | --- | --- |
-| `NSWindow.sharingType = .none`: macOS composites captures without the window, so a share shows what's behind it | `no_screen_share`. Window, tab and workspace shares leave Omarchly out the same way. A whole-screen share copies the screen as displayed, so Hyprland can only cover Omarchly (see below) |
+| `NSWindow.sharingType = .none`: macOS composites captures without the window, so a share shows what's behind it | `no_screen_share` plus the capture plugin, which composites whole-screen captures without Omarchly the same way. Window, tab and workspace shares leave it out with or without the plugin |
 | `ignoresMouseEvents` click-through, with hotkeys to drive it | an empty Wayland input region, toggled by `omarchly clickthrough` or a key |
 | `LSUIElement`: no Dock icon | layer surfaces in undetectable mode: no dock entry or window-list entry |
 | `.statusBar` window level | the overlay layer, above full-screen windows |
@@ -51,13 +85,16 @@ reverse engineering (REA wasn't used).
 
 ## Limitations on Linux
 
-- **Whole-screen shares and screenshots show a black box.** They copy the
-  finished screen image. Hyprland 0.57 hard-codes black for hidden windows
-  there (`ScreenshareFrame.cpp`), and no setting or rule leaves the area
-  transparent. macOS can do it because its window server composites captures
-  separately. To leave no trace, share a window, a tab, or a workspace (the
-  Workspaces tab in Hyprland's share picker), or set
-  `whole_screen_share = "hide"`.
+- **Stock Hyprland shows a black box in whole-screen captures.** It copies
+  the finished screen image and paints black over hidden windows
+  (`ScreenshareFrame.cpp`). No setting or rule changes that, which is why the
+  capture plugin exists. Without the plugin (not built, or built for a
+  different Hyprland version), share a window, a tab, or a workspace instead,
+  or set `whole_screen_share = "hide"`.
+- **The plugin depends on Hyprland internals.** It is rebuilt for each
+  Hyprland version, and a future Hyprland may change the functions it builds
+  on. Then the build fails or the plugin won't load, and captures go back to
+  black boxes. It never fails open: Omarchly stays hidden either way.
 - **Direct framebuffer capture bypasses all of this.** Recorders that read the
   display through KMS/DRM (for example gpu-screen-recorder's KMS mode, which
   needs extra privileges) never ask Hyprland, so `no_screen_share` doesn't

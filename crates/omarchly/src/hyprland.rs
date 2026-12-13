@@ -131,3 +131,11 @@ pub fn watch_screencasts(tx: async_channel::Sender<hypr::Screencast>) {
         })
         .ok();
 }
+
+/// Whether Omarchly's capture plugin is loaded in Hyprland: then whole-screen
+/// captures show what's behind hidden windows instead of black boxes.
+pub fn capture_plugin_loaded() -> bool {
+    running() && hyprctl_output(&["-j", "plugin", "list"]).map(|j| hypr::has_plugin(&j, CAPTURE_PLUGIN)).unwrap_or(false)
+}
+
+pub const CAPTURE_PLUGIN: &str = "omarchly-capture";

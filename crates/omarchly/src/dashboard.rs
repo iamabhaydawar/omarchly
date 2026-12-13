@@ -1270,8 +1270,8 @@ impl Dashboard {
 
     fn build_privacy(self: &Rc<Self>) -> gtk::Widget {
         let (scroll, c) = page("Privacy & data", "Everything stays on this computer except what you send to the model and transcription providers you choose.");
-        c.append(&setting_row("\u{f06e}", "Detectable", "Off (undetectable): Omarchly leaves the dock and window lists, window, tab and workspace shares leave it out, and whole-screen shares and screenshots show a black box. Also the eye button on the overlay, or omarchly detectable.", &self.x_visible));
-        c.append(&setting_row("\u{f108}", "During a whole-screen share", "Undetectable only. Hyprland can only cover Omarchly with black in a copy of the whole screen: keep it, shrink it to the bar, or hide it until the share ends.", &self.x_share));
+        c.append(&setting_row("\u{f06e}", "Detectable", "Off (undetectable): Omarchly leaves the dock and window lists, and screen shares, recordings and screenshots leave it out (whole-screen ones show what's behind it with the capture plugin, a black box without). Also the eye button on the overlay, or omarchly detectable.", &self.x_visible));
+        c.append(&setting_row("\u{f108}", "During a whole-screen share", "Undetectable only. With the capture plugin (omarchly doctor says) a whole-screen share already shows what's behind Omarchly; without it Hyprland covers Omarchly with black. Keep it, shrink it to the bar, or hide it until the share ends.", &self.x_share));
         c.append(&setting_row("\u{f245}", "Click-through", "The mouse goes to the window under the overlay; Omarchly's keys still work. Also omarchly clickthrough, or a key in Keybinds.", &self.x_click));
         c.append(&setting_row("\u{f0c7}", "Save sessions", "Transcripts, answers and notes go to ~/.local/share/omarchly/sessions.", &self.x_save));
         c.append(&setting_row("\u{f133}", "Keep sessions for", "Older sessions are deleted when Omarchly starts.", &self.x_keep));

@@ -65,6 +65,26 @@ if [[ -d .git ]]; then
   pwd >"$HOME/.local/share/omarchly/source"
 fi
 
+# The capture plugin: whole-screen shares and screenshots show what's behind
+# Omarchly in undetectable mode instead of a black box. Built against the
+# installed Hyprland, so it's rebuilt on every install (run this again after a
+# Hyprland update). Skip it with OMARCHLY_NO_CAPTURE_PLUGIN=1.
+PLUGIN_DIR="$HOME/.local/lib/omarchly"
+PLUGIN="$PLUGIN_DIR/omarchly-capture.so"
+if [[ -z "${OMARCHLY_NO_CAPTURE_PLUGIN:-}" ]] && command -v Hyprland >/dev/null && pkg-config --exists hyprland 2>/dev/null; then
+  say "Building the Hyprland capture plugin"
+  if make -s -C hyprland-plugin >/dev/null; then
+    install -Dm755 hyprland-plugin/omarchly-capture.so "$PLUGIN"
+    if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && hyprctl plugin list 2>/dev/null | grep -q 'omarchly-capture'; then
+      # Swap in the new build now; the config loads it from here on.
+      hyprctl plugin unload "$PLUGIN" >/dev/null 2>&1 || true
+      hyprctl plugin load "$PLUGIN" >/dev/null 2>&1 || warn "Couldn't load the capture plugin; see omarchly doctor."
+    fi
+  else
+    warn "Couldn't build the capture plugin; whole-screen shares will show Omarchly as a black box."
+  fi
+fi
+
 if [[ -f "$HYPR_DIR/hyprland.lua" ]]; then
   say "Adding window rules and keybindings to Hyprland"
   if [[ -f "$HYPR_DIR/omarchly.lua" ]] && ! cmp -s omarchy/omarchly.lua "$HYPR_DIR/omarchly.lua"; then

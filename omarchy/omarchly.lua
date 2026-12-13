@@ -15,7 +15,7 @@ local function run(args)
 end
 
 -- The overlay: floating, on every workspace, top-centre, never stealing
--- focus when it appears, and drawn as a black box in screen shares and
+-- focus when it appears, and left out of screen shares and
 -- recordings (turn that off in Omarchly's settings). Hyprland blurs what
 -- is behind it when [ui] opacity is below 1, like Omarchy's glass windows.
 -- Matched by title too, so the dashboard window isn't treated as the overlay.
@@ -49,6 +49,16 @@ o.window({ class = "^dev\\.omarchly\\.Omarchly$", title = "^Omarchly Dashboard$"
 -- completely. A whole-screen share copies the screen as it looks, so
 -- Hyprland covers them with black there. Blur matches the overlay's glass.
 hl.layer_rule({ match = { namespace = "^omarchly-private$" }, no_screen_share = true, blur = true, ignore_alpha = 0.2 })
+
+-- The capture plugin (built by install.sh): whole-screen shares, recordings
+-- and screenshots draw what's behind no_screen_share windows instead of a
+-- black box. Window, tab and workspace shares leave them out either way.
+local capture_plugin = home .. "/.local/lib/omarchly/omarchly-capture.so"
+local p = io.open(capture_plugin, "r")
+if p then
+  p:close()
+  hl.plugin.load(capture_plugin)
+end
 
 -- Keys. SUPER + ALT + these are free in Omarchy's defaults. Change them in
 -- the dashboard (Settings > Keybinds), which writes

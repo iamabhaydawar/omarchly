@@ -6,10 +6,14 @@ APP_ID="dev.omarchly.Omarchly"
 HYPR_DIR="$HOME/.config/hypr"
 
 "$HOME/.local/bin/omarchly" quit 2>/dev/null || true
+if [[ -n "${HYPRLAND_INSTANCE_SIGNATURE:-}" ]] && hyprctl plugin list 2>/dev/null | grep -q 'omarchly-capture'; then
+  hyprctl plugin unload "$HOME/.local/lib/omarchly/omarchly-capture.so" >/dev/null 2>&1 || true
+fi
 rm -f "$HOME/.local/bin/omarchly" \
   "$HOME/.local/share/applications/$APP_ID.desktop" \
   "$HOME/.local/share/icons/hicolor/256x256/apps/$APP_ID.png" \
   "$HYPR_DIR/omarchly.lua" \
+  "$HOME/.local/lib/omarchly/omarchly-capture.so" \
   "$HOME/.local/share/omarchly/source"
 
 # The themed icon: its templates, then let Omarchy drop the drawn icon and

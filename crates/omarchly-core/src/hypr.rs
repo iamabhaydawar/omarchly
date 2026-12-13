@@ -183,6 +183,14 @@ pub fn screenshot_scale(physical_width: u32, monitor_scale: f64, max_width: u32)
     Some((max_width as f64 / logical * 1000.0).floor() / 1000.0)
 }
 
+/// Whether `hyprctl -j plugin list` lists a plugin of this name.
+pub fn has_plugin(plugins_json: &str, name: &str) -> bool {
+    serde_json::from_str::<Value>(plugins_json)
+        .ok()
+        .and_then(|v| v.as_array().map(|a| a.iter().any(|p| p.get("name").and_then(Value::as_str) == Some(name))))
+        .unwrap_or(false)
+}
+
 /// A capture starting or stopping, from Hyprland's event socket:
 /// `screencastv2>>1,monitor,HDMI-A-1`. Screenshots send one too, briefly.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -219,6 +227,14 @@ pub fn parse_screencast(line: &str) -> Option<Screencast> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_list() {
+        let json = r#"[{"name":"hyprbars","author":"Vaxry"},{"name":"omarchly-capture","author":"Omarchly"}]"#;
+        assert!(has_plugin(json, "omarchly-capture"));
+        assert!(!has_plugin(r#"[{"name":"hyprbars"}]"#, "omarchly-capture"));
+        assert!(!has_plugin("no plugins loaded", "omarchly-capture"));
+    }
 
     #[test]
     fn screencast_events() {

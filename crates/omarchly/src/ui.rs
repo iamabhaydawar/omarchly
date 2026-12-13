@@ -764,7 +764,15 @@ impl Ui {
         let restore = ShareRestore { overlay_open, overlay_shown: self.win().is_visible(), dashboard: dash.as_ref().map(|d| d.page()) };
         match action {
             ShareAction::Keep => {
-                self.notify("A whole-screen share started: Hyprland shows Omarchly there as a black box. Share a window, a tab or a workspace instead to leave it out completely.", false);
+                // With the capture plugin the share already shows what's
+                // behind Omarchly; without it, say why there's a box.
+                let u = self.clone();
+                glib::spawn_future_local(async move {
+                    let loaded = gtk::gio::spawn_blocking(hyprland::capture_plugin_loaded).await.unwrap_or(false);
+                    if !loaded && u.screen_captures.get() > 0 {
+                        u.notify("A whole-screen share started: Hyprland shows Omarchly there as a black box. Share a window, a tab or a workspace instead, or run ./install.sh to add the capture plugin.", false);
+                    }
+                });
                 return;
             }
             ShareAction::Bar => {
@@ -1781,6 +1789,7 @@ impl Ui {
                     "private": self.private.get(),
                     "click_through": self.click_through.get(),
                     "screen_captures": self.screen_captures.get(),
+                    "capture_plugin": hyprland::capture_plugin_loaded(),
                     "listening": st.listening,
                     "answering": st.answering,
                     "dictating": self.voice_active.get(),
