@@ -22,6 +22,8 @@ pub const BINDINGS: &[Binding] = &[
     Binding { id: "clear", label: "New session", default: "SUPER + ALT + N" },
     Binding { id: "dashboard", label: "Open the dashboard", default: "SUPER + ALT + D" },
     Binding { id: "detectable", label: "Detectable / undetectable (screenshots and screen share)", default: "none" },
+    Binding { id: "clickthrough", label: "Click-through: the mouse goes through the overlay", default: "none" },
+    Binding { id: "panic", label: "Panic: hide the overlay and the dashboard at once", default: "none" },
 ];
 
 /// Shortcuts inside the overlay (not editable; GTK handles them).

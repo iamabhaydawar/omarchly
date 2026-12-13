@@ -65,6 +65,8 @@ local keys = {
   { "dashboard", "SUPER + ALT + D", "Omarchly: dashboard", "dashboard" },
   -- No default key: pick one in Settings > Keybinds.
   { "detectable", "none", "Omarchly: detectable / undetectable", "detectable toggle" },
+  { "clickthrough", "none", "Omarchly: click-through on or off", "clickthrough toggle" },
+  { "panic", "none", "Omarchly: hide everything now", "panic" },
 }
 
 local custom = {}

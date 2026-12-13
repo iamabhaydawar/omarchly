@@ -374,7 +374,12 @@ popover.menu entry {{ margin-bottom: {pad_y}px; }}
 .model-picker label.muted {{ color: {muted}; }}
 .model-picker label.small {{ font-size: {small}px; }}
 .model-picker .providers button {{ padding: 0 {pad_x}px; min-height: 0; font-size: {small}px; color: {muted}; border: 1px solid transparent; }}
+.model-picker .providers button.connected {{ color: {fg}; }}
+.model-picker .providers button.unconfigured {{ color: {muted}; }}
+.model-picker .providers button.disconnected {{ color: {red}; }}
 .model-picker .providers button.active {{ color: {accent}; border-color: {accent}; font-weight: 700; }}
+.model-picker list.model-list > row.setup label {{ color: {muted}; font-style: italic; }}
+.model-picker list.model-list > row.setup:selected label {{ color: {accent}; }}
 
 tooltip, tooltip.background {{
   background-image: none; background-color: {tip_bg}; color: {fg};

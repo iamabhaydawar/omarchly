@@ -4,13 +4,13 @@ An AI meeting copilot overlay for [Omarchy](https://omarchy.org) and Hyprland, w
 
 - listens to your microphone and the call (PipeWire) and shows a live two-speaker transcript;
 - reads your screen (grim/slurp);
-- answers in real time with the model you pick: Claude by default, or OpenAI, Gemini, OpenRouter, Ollama, LM Studio or any OpenAI-style server, with your own keys;
+- answers in real time with the model you pick: Claude by default, or OpenAI, Gemini, xAI (Grok), DeepSeek, Mistral, OpenRouter, Groq, Ollama, LM Studio or any OpenAI-style server, with your own keys;
 - reads files you drop on it (CSV, Excel, PDF, Word, JSON, SQL, Python and other code) and, with Claude, runs real analysis over every row;
 - takes dictated questions through Superwhisper;
 - writes meeting notes and saves every session, titled and searchable;
 - has a dashboard with upcoming meetings from your calendar, session history, a modes manager and every setting.
 
-It follows your Omarchy theme, never takes focus unless you're typing, and has a **detectable / undetectable** switch: undetectable (the default), the overlay and the dashboard become private surfaces, like Omarchy's own bar and menus: they're not in the dock, the workspace indicators, the window switcher or a share picker's window list, window, tab and workspace shares leave them out completely, and meeting reminders don't name the meeting or Omarchly. A whole-screen share or screenshot copies the screen as it looks, so there Hyprland covers them with a black box; share a window, a tab or a workspace (the share picker's Workspaces tab) to leave no trace. The process stays visible to `ps` and system monitors. Detectable, they're normal windows again. Flip it with the eye button on the overlay (crossed out means undetectable), on the dashboard's home page, with `omarchly detectable`, or with a shortcut you choose. See [FEATURES.md](FEATURES.md) for how each feature maps to Cluely's, and [TESTING.md](TESTING.md) for a step-by-step test on Omarchy.
+It follows your Omarchy theme, never takes focus unless you're typing, and has a **detectable / undetectable** switch: undetectable (the default), the overlay and the dashboard become private surfaces, like Omarchy's own bar and menus: they're not in the dock, the workspace indicators, the window switcher or a share picker's window list, window, tab and workspace shares leave them out completely, and meeting reminders don't name the meeting or Omarchly. A whole-screen share or screenshot copies the screen as it looks, so there Hyprland covers them with a black box; share a window, a tab or a workspace (the share picker's Workspaces tab) to leave no trace, or let Omarchly shrink to its bar or hide while a whole-screen share runs (Settings > Privacy). Click-through (`omarchly clickthrough`) lets the mouse go to the window under the overlay, and `omarchly panic` hides everything at once. [PRIVACY.md](PRIVACY.md) explains how it works and what Linux can't do. The process stays visible to `ps` and system monitors. Detectable, they're normal windows again. Flip it with the eye button on the overlay (crossed out means undetectable), on the dashboard's home page, with `omarchly detectable`, or with a shortcut you choose. See [FEATURES.md](FEATURES.md) for how each feature maps to Cluely's, and [TESTING.md](TESTING.md) for a step-by-step test on Omarchy.
 
 > **Recording consent.** Omarchly transcribes other people's voices. Many places require everyone's consent before a conversation is recorded or transcribed. Tell the people you're talking to, and follow your workplace's and school's rules.
 
@@ -34,7 +34,7 @@ The installer:
 ### Sign in
 
 - **Claude:** run `ant auth login` (the Claude CLI, see the [quickstart](https://platform.claude.com/docs/en/cli-sdks-libraries/cli/quickstart)) and Omarchly uses that sign-in. Or paste an API key in the dashboard (Settings > Models & keys), or set `ANTHROPIC_API_KEY`.
-- **Other models:** paste an OpenAI, Gemini or OpenRouter key in Settings (or set `OPENAI_API_KEY`, `GEMINI_API_KEY`, `OPENROUTER_API_KEY`). Ollama and LM Studio need no key: start them and their models show up. See [Models and your own keys](#models-and-your-own-keys).
+- **Other models:** paste an OpenAI, Gemini, xAI, DeepSeek, Mistral, OpenRouter or Groq key in Settings (or set `OPENAI_API_KEY`, `GEMINI_API_KEY`, `XAI_API_KEY`, `DEEPSEEK_API_KEY`, `MISTRAL_API_KEY`, `OPENROUTER_API_KEY`, `GROQ_API_KEY`). Ollama and LM Studio need no key: start them and their models show up. See [Models and your own keys](#models-and-your-own-keys).
 - **Transcription** (for listening): a [Groq](https://console.groq.com) key is the default: free tier, fast `whisper-large-v3-turbo`. Paste it in Settings or set `GROQ_API_KEY`. OpenAI, any OpenAI-compatible server, or a local [whisper.cpp server](https://github.com/ggml-org/whisper.cpp/tree/master/examples/server) (fully offline) work too.
 
 ## Models and your own keys
@@ -42,17 +42,21 @@ The installer:
 The second row of the overlay picks the model:
 
 - **Fast / Reasoning** switches between two models you choose: a quick one for live help and a deeper one for hard questions (`omarchly reasoning`). With Claude, Reasoning also raises the thinking effort.
-- **The model menu** sets the model for the current slot. Click it and type: the search ignores case, punctuation and word order and matches names, model ids, providers and "local" (so `opus 5.5`, `claude-opus-5-5` and `5.5 opus` all find Claude Opus 5.5). Tab steps through providers, Up and Down move, Enter picks, Escape keeps the current model. Switching keeps the conversation. It lists the Claude models, plus every model each provider offers once its key is saved (OpenAI, Gemini, OpenRouter), plus whatever Ollama and LM Studio are serving right now. Models marked *text only* can't see screenshots or images; Omarchly answers without them.
+- **The model menu** sets the model for the current slot. Click it and type: the search ignores case, punctuation and word order and matches names, model ids, providers and their other names (`grok`, `google`, `gpt`, `local`), so `opus 5.5`, `claude-opus-5-5` and `5.5 opus` all find Claude Opus 5.5. The provider row lists every provider, set up or not: ● connected (with its model count), ○ not set up, ! not reachable; hover for why. Tab steps through it, Up and Down move, Enter picks, Escape keeps the current model. A provider that isn't set up shows as a row of its own; picking it opens Settings > Models & keys. Switching keeps the conversation. Each provider's models are listed live from its own API once its key is saved, and Ollama and LM Studio list whatever they're serving right now; nothing is a fixed catalog except Claude's. Models marked *text only* can't see screenshots or images; Omarchly answers without them.
 - From a terminal: `omarchly models` lists the menu, `omarchly model ollama:llama3.2` picks one.
 
-Keys stay on your machine in `~/.config/omarchly/secrets.toml` (mode 600) and go only to the provider they belong to. Claude can also use your `ant auth login` sign-in. OpenAI, Gemini and OpenRouter don't offer a sign-in for apps like this, so those need an API key.
+Keys stay on your machine in `~/.config/omarchly/secrets.toml` (mode 600) and go only to the provider they belong to. Claude can also use your `ant auth login` sign-in. The other cloud providers don't offer a sign-in for apps like this, so those need an API key. Groq's key does both chat and transcription.
 
 | Provider | Reference | Key |
 |---|---|---|
 | Claude | `anthropic:claude-opus-5-5` | `ant auth login`, Settings, or `ANTHROPIC_API_KEY` |
 | OpenAI | `openai:<model>` | Settings or `OPENAI_API_KEY` |
 | Gemini | `gemini:<model>` | Settings or `GEMINI_API_KEY` |
+| xAI (Grok) | `xai:<model>` | Settings or `XAI_API_KEY` |
+| DeepSeek | `deepseek:<model>` | Settings or `DEEPSEEK_API_KEY` |
+| Mistral | `mistral:<model>` | Settings or `MISTRAL_API_KEY` |
 | OpenRouter | `openrouter:<vendor/model>` | Settings or `OPENROUTER_API_KEY` |
+| Groq | `groq:<model>` | Settings or `GROQ_API_KEY` |
 | Ollama | `ollama:<model>` | none (`[providers] ollama_url`) |
 | LM Studio | `lmstudio:<model>` | none (`[providers] lmstudio_url`) |
 | Any OpenAI-style server | `custom:<model>` | Settings → Custom server, URL in Settings |
@@ -102,7 +106,7 @@ Drop files anywhere on the overlay, click 📎, or run `omarchly attach report.p
 | `SUPER + ALT + N` | new session (the old one is saved) |
 | `SUPER + ALT + D` | dashboard |
 
-Detectable / undetectable has no default key; give it one in the dashboard (Settings > Keybinds), where you change the others too. They're saved in `~/.config/omarchly/keybinds.conf`.
+Detectable / undetectable, click-through and panic have no default key; give it one in the dashboard (Settings > Keybinds), where you change the others too. They're saved in `~/.config/omarchly/keybinds.conf`.
 
 Inside the overlay: Esc closes or hides it, Ctrl+Enter assists, Ctrl+R starts a new session, Ctrl+Shift+\ toggles listening, Ctrl+arrows move it, Ctrl+Shift+Up/Down scroll the answer. Right-click **Screen** to pick a region. Drop files on the overlay to attach them. The **⋯** menu has follow-up questions, a recap, notes and a new session.
 
@@ -111,7 +115,7 @@ Everything is also a command, so you can bind your own keys or script it:
 ```
 omarchly [toggle|show|hide|assist|ask [text]|screen [--region] [text]|say|followups|recap|notes|
           listen [on|off]|voice [start|stop]|reasoning [on|off]|model <ref>|models|attach <file>...|
-          detach [name]|mode <name>|move <dir>|scroll <dir>|clear|stop|dashboard [page]|detectable [on|off]|settings|reload|status|quit|
+          detach [name]|mode <name>|move <dir>|scroll <dir>|clear|stop|dashboard [page]|detectable [on|off]|clickthrough [on|off]|panic|settings|reload|status|quit|
           doctor|config-path]
 ```
 
@@ -134,7 +138,7 @@ Superwhisper isn't used for meeting listening. It's built for dictating into the
 - `[profile]`: your name and a note about you for every prompt.
 - `[calendar]`: reminder minutes, days ahead, refresh interval (the iCal address itself is a secret, kept in secrets.toml).
 - `[screen]`: monitor or all monitors, size and quality, and what the overlay does during a screenshot.
-- `[privacy]`: hide from screen share, save sessions, how many days to keep them.
+- `[privacy]`: hide from screen share, click-through, what to do during a whole-screen share (`keep`, `bar`, `hide`), save sessions, how many days to keep them.
 - `[voice]`: the dictation start and stop commands.
 - `[ui]`: theme, hide everything or collapse to the bar, width, maximum answer height, opacity, font size (0 follows Omarchy's text size). The overlay also follows the theme's `shell.toml` and Hyprland's window rounding, so it looks like the rest of the shell.
 - `[[modes]]`: your own modes, each with its own prompt. Modes made in the dashboard live in `~/.config/omarchly/modes/<name>/` (`mode.toml` plus a `files/` folder).

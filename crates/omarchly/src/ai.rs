@@ -8,7 +8,7 @@ use futures_util::StreamExt;
 use omarchly_core::attach::Part;
 use omarchly_core::claude::{self, ChatTurn, ImageData, StreamEvent};
 use omarchly_core::config::{Config, Secrets};
-use omarchly_core::models::{self, Profile, Provider, ALL_PROVIDERS};
+use omarchly_core::models::{self, Profile, Provider, ProviderInfo, Status, ALL_PROVIDERS};
 use omarchly_core::openai;
 use omarchly_core::sse::SseParser;
 use serde_json::Value;
@@ -210,7 +210,7 @@ pub fn provider_key(profile: &Profile, secrets: &Secrets) -> Option<String> {
 }
 
 fn needs_key(p: Provider) -> bool {
-    matches!(p, Provider::Openai | Provider::Gemini | Provider::Openrouter)
+    p.needs_key()
 }
 
 async fn stream_openai(
@@ -323,7 +323,11 @@ pub async fn upload_to_claude(
 /// Lists the models every reachable provider offers: Claude with your
 /// sign-in or key, cloud providers with a key, local servers if running.
 /// Returns the models and a note for each provider that failed.
-pub async fn discover(client: &reqwest::Client, cfg: &Config, secrets: &Secrets, creds: &Mutex<CredentialCache>) -> (Vec<Profile>, Vec<String>) {
+/// Lists every provider's models and how each provider stands. A provider
+/// that isn't set up is reported as such, not skipped, so the picker can
+/// show it; a local server that isn't running is "not reachable", without
+/// a notice.
+pub async fn discover(client: &reqwest::Client, cfg: &Config, secrets: &Secrets, creds: &Mutex<CredentialCache>) -> (Vec<Profile>, Vec<String>, Vec<ProviderInfo>) {
     let tasks = ALL_PROVIDERS.into_iter().map(|provider| async move {
         let probe = Profile {
             reference: String::new(),
@@ -335,24 +339,19 @@ pub async fn discover(client: &reqwest::Client, cfg: &Config, secrets: &Secrets,
             vision: false,
         };
         let base = provider.base_url(&cfg.providers);
-        if base.is_empty() {
-            return (Vec::new(), None);
+        let key = if provider == Provider::Anthropic { None } else { provider_key(&probe, secrets) };
+        let signed_in = provider != Provider::Anthropic || creds.lock().await.resolve(secrets, None).await.is_ok();
+        if let Some(what) = models::missing_setup(provider, key.is_some(), !base.is_empty(), signed_in) {
+            return (Vec::new(), None, Status::Unconfigured(what));
         }
         let timeout = Duration::from_secs(if provider.is_local() { 2 } else { 10 });
         let resp = if provider == Provider::Anthropic {
-            if creds.lock().await.resolve(secrets, None).await.is_err() {
-                return (Vec::new(), None);
-            }
             let url = format!("{base}/v1/models?limit=100");
             send_claude(creds, secrets, None, |cred| {
                 with_auth(client.get(&url).header("anthropic-version", claude::API_VERSION).timeout(timeout), cred)
             })
             .await
         } else {
-            let key = provider_key(&probe, secrets);
-            if key.is_none() && needs_key(provider) {
-                return (Vec::new(), None);
-            }
             let mut rb = client.get(openai::models_url(&base)).timeout(timeout);
             if let Some(k) = key {
                 rb = rb.bearer_auth(k);
@@ -362,20 +361,27 @@ pub async fn discover(client: &reqwest::Client, cfg: &Config, secrets: &Secrets,
         match resp {
             Ok(r) if r.status().is_success() => {
                 let body = r.text().await.unwrap_or_default();
-                (models::parse_model_list(provider, &body), None)
+                let found = models::parse_model_list(provider, &body);
+                let n = found.len();
+                (found, None, Status::Connected(n))
             }
-            Ok(r) => (Vec::new(), Some(format!("{}: model list returned {}", provider.label(), r.status()))),
-            // A local server that isn't running is normal.
-            Err(_) if provider.is_local() => (Vec::new(), None),
-            Err(e) => (Vec::new(), Some(format!("{}: {e}", provider.label()))),
+            Ok(r) => {
+                let why = format!("model list returned {}", r.status());
+                (Vec::new(), Some(format!("{}: {why}", provider.label())), Status::Disconnected(why))
+            }
+            // A local server that isn't running is normal: no notice.
+            Err(_) if provider.is_local() => (Vec::new(), None, Status::Disconnected(format!("not running at {base}"))),
+            Err(e) => (Vec::new(), Some(format!("{}: {e}", provider.label())), Status::Disconnected(e)),
         }
     });
     let results = futures_util::future::join_all(tasks).await;
     let mut found = Vec::new();
     let mut notes = Vec::new();
-    for (models, note) in results {
+    let mut statuses = Vec::new();
+    for (provider, (models, note, status)) in ALL_PROVIDERS.into_iter().zip(results) {
         found.extend(models);
         notes.extend(note);
+        statuses.push(ProviderInfo { provider, status });
     }
-    (found, notes)
+    (found, notes, statuses)
 }

@@ -103,6 +103,14 @@ overlay_during_capture = "collapse"
 [privacy]
 # Black out Omarchly in screen shares and recordings (Hyprland no_screen_share).
 hide_from_screen_share = true
+# Let the mouse go through the overlay to the window under it; Omarchly's
+# keys still work (omarchly clickthrough).
+click_through = false
+# While a whole-screen share or recording runs in undetectable mode, where
+# Hyprland covers Omarchly with a black box: "keep" as it is, shrink to the
+# "bar", or "hide" until the share ends. Window, tab and workspace shares
+# leave Omarchly out completely, so they need nothing.
+whole_screen_share = "keep"
 # Save transcripts, answers and notes to ~/.local/share/omarchly/sessions.
 save_sessions = true
 # Delete saved sessions older than this many days (0: keep them).

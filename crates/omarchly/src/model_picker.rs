@@ -14,9 +14,10 @@ use std::rc::Rc;
 
 use gtk::glib;
 use gtk::prelude::*;
-use omarchly_core::models::{self, Profile, Provider};
+use omarchly_core::models::{self, Entry, Profile, Provider, ProviderInfo, Status, ALL_PROVIDERS};
 
 type PickFn = Box<dyn Fn(&Profile)>;
+type SetupFn = Box<dyn Fn(Provider)>;
 
 pub struct ModelPicker {
     pub button: gtk::MenuButton,
@@ -28,11 +29,14 @@ pub struct ModelPicker {
     empty: gtk::Label,
     menu: RefCell<Vec<Profile>>,
     selected: RefCell<String>,
-    /// Menu positions of the rows shown, in order.
-    shown: RefCell<Vec<usize>>,
+    /// The rows shown, in order.
+    shown: RefCell<Vec<Entry>>,
     /// Provider filter buttons, and which provider is picked (None: all).
-    providers: gtk::Box,
+    provider_row: gtk::Box,
     provider: Cell<Option<Provider>>,
+    /// How each provider stands; every provider is listed, set up or not.
+    statuses: RefCell<Vec<ProviderInfo>>,
+    on_setup: RefCell<Option<SetupFn>>,
     /// A new menu that arrived while the popover was open: applied on close
     /// so the list doesn't change under the cursor.
     pending: RefCell<Option<Vec<Profile>>>,
@@ -85,9 +89,9 @@ impl ModelPicker {
         empty.set_visible(false);
         let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
         body.add_css_class("model-picker");
-        let providers = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-        providers.add_css_class("providers");
-        let providers_scroll = gtk::ScrolledWindow::builder().vscrollbar_policy(gtk::PolicyType::Never).hscrollbar_policy(gtk::PolicyType::Automatic).propagate_natural_height(true).child(&providers).build();
+        let provider_row = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+        provider_row.add_css_class("providers");
+        let providers_scroll = gtk::ScrolledWindow::builder().vscrollbar_policy(gtk::PolicyType::Never).hscrollbar_policy(gtk::PolicyType::Automatic).propagate_natural_height(true).child(&provider_row).build();
         body.append(&providers_scroll);
         body.append(&entry);
         body.append(&scroll);
@@ -112,8 +116,10 @@ impl ModelPicker {
             menu: RefCell::new(Vec::new()),
             selected: RefCell::new(String::new()),
             shown: RefCell::new(Vec::new()),
-            providers,
+            provider_row,
             provider: Cell::new(None),
+            statuses: RefCell::new(Vec::new()),
+            on_setup: RefCell::new(None),
             pending: RefCell::new(None),
             open: Cell::new(false),
             on_pick: RefCell::new(None),
@@ -201,6 +207,31 @@ impl ModelPicker {
         *self.on_pick.borrow_mut() = Some(Box::new(f));
     }
 
+    /// Called with a provider that isn't set up when its row is picked:
+    /// the place to open Settings.
+    pub fn connect_setup(&self, f: impl Fn(Provider) + 'static) {
+        *self.on_setup.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// How each provider stands. Shown at once, even while open: a status
+    /// changing doesn't move the rows under the cursor.
+    pub fn set_providers(self: &Rc<Self>, list: &[ProviderInfo]) {
+        *self.statuses.borrow_mut() = list.to_vec();
+        if self.open.get() {
+            self.render_providers();
+        }
+    }
+
+    fn status_of(&self, p: Provider) -> Option<Status> {
+        self.statuses.borrow().iter().find(|i| i.provider == p).map(|i| i.status.clone())
+    }
+
+    /// Every provider, in registry order.
+    fn all_providers(&self) -> Vec<Provider> {
+        let list: Vec<Provider> = self.statuses.borrow().iter().map(|i| i.provider).collect();
+        if list.is_empty() { ALL_PROVIDERS.to_vec() } else { list }
+    }
+
     /// Replaces the models and which one is current. Doesn't call the pick
     /// handler. While the popover is open the new list waits until it closes.
     pub fn set(&self, menu: &[Profile], selected: &str) {
@@ -229,21 +260,36 @@ impl ModelPicker {
         self.current.set_text(&text);
     }
 
-    /// One button per provider in the menu, after "All".
+    /// "All", then a button for every provider, set up or not: a dot for
+    /// connected, a ring for not set up, an exclamation mark for not
+    /// reachable, and how many models each has.
     fn render_providers(self: &Rc<Self>) {
-        while let Some(c) = self.providers.first_child() {
-            self.providers.remove(&c);
+        while let Some(c) = self.provider_row.first_child() {
+            self.provider_row.remove(&c);
         }
-        let list = models::providers_in(&self.menu.borrow());
-        if self.provider.get().is_some_and(|p| !list.iter().any(|(q, _)| *q == p)) {
-            self.provider.set(None);
+        let counts = models::providers_in(&self.menu.borrow());
+        let count = |p: Provider| counts.iter().find(|(q, _)| *q == p).map(|(_, n)| *n).unwrap_or(0);
+        let total: usize = counts.iter().map(|(_, n)| n).sum();
+        let mut choices: Vec<(Option<Provider>, String, String, &str)> = vec![(None, format!("All {total}"), "Every provider".into(), "connected")];
+        for p in self.all_providers() {
+            let status = self.status_of(p);
+            let (glyph, class) = match &status {
+                Some(Status::Unconfigured(_)) => ("\u{25cb}", "unconfigured"),
+                Some(Status::Disconnected(_)) => ("!", "disconnected"),
+                _ if count(p) > 0 => ("\u{25cf}", "connected"),
+                Some(_) => ("\u{25cf}", "connected"),
+                None => ("\u{25cb}", "unconfigured"),
+            };
+            let n = count(p);
+            let text = if n > 0 { format!("{glyph} {} {n}", p.label()) } else { format!("{glyph} {}", p.label()) };
+            let tip = format!("{}: {}", p.label(), status.map(|s| s.describe()).unwrap_or_else(|| "checking\u{2026}".into()));
+            choices.push((Some(p), text, tip, class));
         }
-        let total: usize = list.iter().map(|(_, n)| n).sum();
-        let mut choices: Vec<(Option<Provider>, String)> = vec![(None, format!("All {total}"))];
-        choices.extend(list.iter().map(|(p, n)| (Some(*p), format!("{} {n}", p.label()))));
-        for (choice, text) in choices {
+        for (choice, text, tip, class) in choices {
             let b = gtk::Button::with_label(&text);
             b.add_css_class("flat");
+            b.add_css_class(class);
+            b.set_tooltip_text(Some(&tip));
             b.set_focus_on_click(false);
             b.set_focusable(false);
             if choice == self.provider.get() {
@@ -258,15 +304,13 @@ impl ModelPicker {
                     p.entry.grab_focus();
                 }
             });
-            self.providers.append(&b);
+            self.provider_row.append(&b);
         }
-        // One provider: the row would only repeat it.
-        self.providers.parent().and_then(|v| v.parent()).inspect(|w| w.set_visible(list.len() > 1));
     }
 
     fn cycle_provider(self: &Rc<Self>, step: i32) {
         let mut choices: Vec<Option<Provider>> = vec![None];
-        choices.extend(models::providers_in(&self.menu.borrow()).into_iter().map(|(p, _)| Some(p)));
+        choices.extend(self.all_providers().into_iter().map(Some));
         let at = choices.iter().position(|c| *c == self.provider.get()).unwrap_or(0) as i32;
         let n = choices.len() as i32;
         self.provider.set(choices[((at + step) % n + n) as usize % n as usize]);
@@ -282,30 +326,42 @@ impl ModelPicker {
         }
         let query = self.entry.text().to_string();
         let menu = self.menu.borrow();
-        let hits = models::search_in(&menu, &query, self.provider.get());
+        let hits = models::picker_entries(&menu, &self.all_providers(), &query, self.provider.get());
         let selected = self.selected.borrow().clone();
-        for &i in &hits {
-            let p = &menu[i];
+        for entry in &hits {
             let row = gtk::ListBoxRow::new();
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-            let name = gtk::Label::new(Some(&display(p)));
+            let (title, detail, tip) = match *entry {
+                Entry::Model(i) => {
+                    let p = &menu[i];
+                    if p.reference == selected {
+                        row.add_css_class("current");
+                    }
+                    (display(p), p.reference.clone(), p.reference.clone())
+                }
+                Entry::Setup(p) => {
+                    row.add_css_class("setup");
+                    let status = self.status_of(p).map(|s| s.describe()).unwrap_or_else(|| "checking\u{2026}".into());
+                    (format!("{} \u{b7} {status}", p.label()), "open Settings".into(), format!("{}: {status}. Enter opens Settings > Models & keys.", p.label()))
+                }
+            };
+            let name = gtk::Label::new(Some(&title));
             name.set_xalign(0.0);
             name.set_hexpand(true);
             name.set_ellipsize(gtk::pango::EllipsizeMode::End);
             name.set_max_width_chars(48);
+            if row.has_css_class("current") {
+                name.add_css_class("current");
+            }
             line.append(&name);
-            let where_ = gtk::Label::new(Some(&p.reference));
+            let where_ = gtk::Label::new(Some(&detail));
             where_.add_css_class("muted");
             where_.add_css_class("small");
             where_.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
             where_.set_max_width_chars(28);
             line.append(&where_);
-            if p.reference == selected {
-                row.add_css_class("current");
-                name.add_css_class("current");
-            }
             row.set_child(Some(&line));
-            row.set_tooltip_text(Some(&p.reference));
+            row.set_tooltip_text(Some(&tip));
             self.list.append(&row);
         }
         let none = hits.is_empty();
@@ -320,7 +376,7 @@ impl ModelPicker {
                 "No models match. Try a provider, a model id, or \u{201c}local\u{201d}."
             });
         }
-        let highlight = if query.trim().is_empty() { hits.iter().position(|&i| menu[i].reference == selected).unwrap_or(0) } else { 0 };
+        let highlight = if query.trim().is_empty() { hits.iter().position(|e| matches!(*e, Entry::Model(i) if menu[i].reference == selected)).unwrap_or(0) } else { 0 };
         *self.shown.borrow_mut() = hits;
         drop(menu);
         if let Some(row) = self.list.row_at_index(highlight as i32) {
@@ -361,10 +417,17 @@ impl ModelPicker {
     }
 
     fn pick_row(&self, index: i32) {
-        let profile = {
-            let shown = self.shown.borrow();
-            let menu = self.menu.borrow();
-            shown.get(index.max(0) as usize).and_then(|&i| menu.get(i)).cloned()
+        let entry = self.shown.borrow().get(index.max(0) as usize).copied();
+        let profile = match entry {
+            Some(Entry::Model(i)) => self.menu.borrow().get(i).cloned(),
+            Some(Entry::Setup(provider)) => {
+                self.popover.popdown();
+                if let Some(f) = self.on_setup.borrow().as_ref() {
+                    f(provider);
+                }
+                return;
+            }
+            None => None,
         };
         let Some(p) = profile else { return };
         *self.selected.borrow_mut() = p.reference.clone();

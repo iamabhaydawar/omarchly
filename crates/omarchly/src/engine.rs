@@ -6,7 +6,7 @@ use crate::capture::{self, CaptureMsg};
 use crate::creds::CredentialCache;
 use crate::{files, paths, screenshot, stt};
 use omarchly_core::attach::{self, Attachment, RenderOptions};
-use omarchly_core::models::{self, Profile};
+use omarchly_core::models::{self, Profile, ProviderInfo, ALL_PROVIDERS};
 use omarchly_core::audio::{duration_ms, wav_encode, SAMPLE_RATE};
 use omarchly_core::claude::{ChatTurn, Role};
 use omarchly_core::cli::Switch;
@@ -115,7 +115,7 @@ pub enum UiEvent {
     Mode(String),
     Reasoning(bool),
     /// The model menu and the two chosen references.
-    Models { menu: Vec<Profile>, fast: String, reasoning: String },
+    Models { menu: Vec<Profile>, fast: String, reasoning: String, providers: Vec<ProviderInfo> },
     Attachments(Vec<AttachInfo>),
     Credentials(String),
     SessionSaved(PathBuf),
@@ -145,7 +145,7 @@ type SttResult = (Speaker, Segment, Result<String, String>);
 enum SideMsg {
     Loaded(Result<Attachment, String>),
     Uploaded { id: u64, result: Result<String, String> },
-    Discovered(Vec<Profile>, Vec<String>),
+    Discovered(Vec<Profile>, Vec<String>, Vec<ProviderInfo>),
     ModeFiles(String, Vec<Attachment>),
     Meetings(Result<Vec<Meeting>, String>),
     StartFromReminder,
@@ -163,6 +163,8 @@ pub struct Engine {
     mode: String,
     reasoning: bool,
     discovered: Vec<Profile>,
+    /// How each provider stands: from what's set up, then from discovery.
+    providers: Vec<ProviderInfo>,
     attachments: Vec<Attachment>,
     next_attachment: u64,
     uploading: HashSet<u64>,
@@ -248,6 +250,7 @@ impl Engine {
             mode,
             reasoning,
             discovered: Vec::new(),
+            providers: Vec::new(),
             attachments: Vec::new(),
             next_attachment: 1,
             uploading: HashSet::new(),
@@ -295,6 +298,7 @@ impl Engine {
             menu: models::menu(&self.cfg, &self.discovered),
             fast: self.cfg.ai.fast_model.clone(),
             reasoning: self.cfg.ai.reasoning_model.clone(),
+            providers: if self.providers.is_empty() { self.initial_providers() } else { self.providers.clone() },
         });
     }
 
@@ -541,14 +545,29 @@ impl Engine {
         self.ensure_uploads();
     }
 
-    fn discover(&self) {
+    /// Provider statuses from what's set up, before (or without) discovery.
+    fn initial_providers(&self) -> Vec<ProviderInfo> {
+        ALL_PROVIDERS
+            .into_iter()
+            .map(|provider| {
+                let probe = Profile { provider, ..models::resolve(&self.cfg, "anthropic:x").expect("valid reference") };
+                let has_key = ai::provider_key(&probe, &self.secrets).is_some();
+                let has_url = !provider.base_url(&self.cfg.providers).is_empty();
+                // Claude's sign-in is checked by discovery; assume it until then.
+                ProviderInfo { provider, status: models::initial_status(provider, has_key, has_url, true) }
+            })
+            .collect()
+    }
+
+    fn discover(&mut self) {
+        self.providers = self.initial_providers();
         if !self.cfg.providers.discover {
             return;
         }
         let (client, cfg, secrets, creds, tx) = (self.client.clone(), self.cfg.clone(), self.secrets.clone(), self.creds.clone(), self.side_tx.clone());
         tokio::spawn(async move {
-            let (found, notes) = ai::discover(&client, &cfg, &secrets, &creds).await;
-            let _ = tx.send(SideMsg::Discovered(found, notes));
+            let (found, notes, providers) = ai::discover(&client, &cfg, &secrets, &creds).await;
+            let _ = tx.send(SideMsg::Discovered(found, notes, providers));
         });
     }
 
@@ -626,8 +645,9 @@ impl Engine {
                 self.send(UiEvent::Show);
                 self.start_listening();
             }
-            SideMsg::Discovered(found, notes) => {
+            SideMsg::Discovered(found, notes, providers) => {
                 self.discovered = found;
+                self.providers = providers;
                 self.send_models();
                 if !notes.is_empty() {
                     self.send(UiEvent::Notice(format!("Couldn't list some models: {}", notes.join("; "))));

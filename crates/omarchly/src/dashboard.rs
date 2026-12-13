@@ -8,9 +8,9 @@ use gtk::glib;
 use gtk::prelude::*;
 use omarchly_core::calendar::{self, Meeting};
 use omarchly_core::cli::Switch;
-use omarchly_core::config::{Config, CustomMode, NoteSection, Secrets};
+use omarchly_core::config::{Config, CustomMode, NoteSection, Secrets, ShareAction};
 use omarchly_core::keybinds::{self, Mods};
-use omarchly_core::models::Profile;
+use omarchly_core::models::{Profile, Provider, ProviderInfo, ALL_PROVIDERS};
 use omarchly_core::prompts::{self, Mode};
 use omarchly_core::session::{duration_badge, SessionRecord};
 use omarchly_core::theme::{self, Palette};
@@ -29,7 +29,23 @@ const STT: [(&str, &str); 5] = [
     ("whisper-cpp", "whisper.cpp (local, offline)"),
     ("off", "Off"),
 ];
-const KEY_NAMES: [&str; 6] = ["Anthropic (Claude)", "OpenAI", "Gemini", "OpenRouter", "Groq (transcription)", "Custom server"];
+/// The providers Settings has a key field for: every one that takes a key,
+/// so a provider added to the registry gets its field on its own.
+fn key_providers() -> Vec<Provider> {
+    let mut probe = Secrets::default();
+    ALL_PROVIDERS.into_iter().filter(|p| p.key_slot(&mut probe).is_some()).collect()
+}
+
+fn key_label(p: Provider) -> String {
+    match p {
+        Provider::Anthropic => "Anthropic (Claude)".into(),
+        Provider::Xai => "xAI (Grok)".into(),
+        Provider::Gemini => "Google (Gemini)".into(),
+        Provider::Groq => "Groq (chat, transcription)".into(),
+        Provider::Custom => "Custom server".into(),
+        p => p.label().into(),
+    }
+}
 const LANGS: [(&str, &str); 36] = [
     ("", "Detect automatically"),
     ("en", "English"),
@@ -91,6 +107,7 @@ struct DashState {
     mode: String,
     listening: bool,
     menu: Vec<Profile>,
+    providers: Vec<ProviderInfo>,
     fast_ref: String,
     reasoning_ref: String,
     meetings: Vec<Meeting>,
@@ -187,6 +204,8 @@ pub struct Dashboard {
     x_visible: gtk::Switch,
     x_save: gtk::Switch,
     x_keep: gtk::DropDown,
+    x_click: gtk::Switch,
+    x_share: gtk::DropDown,
 
     // language
     l_stt: gtk::DropDown,
@@ -200,7 +219,10 @@ pub struct Dashboard {
     m_notes_effort: gtk::DropDown,
     m_fast_mode: gtk::Switch,
     m_creds: gtk::Label,
-    m_keys: [gtk::PasswordEntry; 6],
+    /// One key field and status line per provider that takes a key.
+    m_keys: Vec<(Provider, gtk::PasswordEntry, gtk::Label)>,
+    /// Status lines for Ollama and LM Studio, which take no key.
+    m_local_status: Vec<(Provider, gtk::Label)>,
     m_custom_url: gtk::Entry,
     m_stt: gtk::DropDown,
 
@@ -464,6 +486,8 @@ impl Dashboard {
             x_visible: switch(),
             x_save: switch(),
             x_keep: dd(&KEEP.map(|k| k.1)),
+            x_click: switch(),
+            x_share: dd(&["Keep as it is", "Shrink to the bar", "Hide until it ends"]),
             l_stt: dd(&lang_names),
             l_out: dd(&out_names),
             m_fast: crate::model_picker::ModelPicker::new(36),
@@ -473,7 +497,8 @@ impl Dashboard {
             m_notes_effort: dd(&EFFORTS),
             m_fast_mode: switch(),
             m_creds: wrapped("", &["muted", "small", "mono"]),
-            m_keys: [key(), key(), key(), key(), key(), key()],
+            m_keys: key_providers().into_iter().map(|p| (p, key(), label("", &["muted", "small"]))).collect(),
+            m_local_status: ALL_PROVIDERS.into_iter().filter(|p| p.is_local()).map(|p| (p, label("", &["muted", "small"]))).collect(),
             m_custom_url: entry("http://host:8000/v1 (vLLM, llama.cpp, a company proxy)"),
             m_stt: dd(&STT.map(|s| s.1)),
             suppress: Cell::new(false),
@@ -484,6 +509,7 @@ impl Dashboard {
                 mode: String::new(),
                 listening: false,
                 menu: Vec::new(),
+                providers: Vec::new(),
                 fast_ref: String::new(),
                 reasoning_ref: String::new(),
                 meetings: Vec::new(),
@@ -1244,7 +1270,9 @@ impl Dashboard {
 
     fn build_privacy(self: &Rc<Self>) -> gtk::Widget {
         let (scroll, c) = page("Privacy & data", "Everything stays on this computer except what you send to the model and transcription providers you choose.");
-        c.append(&setting_row("\u{f06e}", "Detectable", "Off (undetectable): Omarchly is a black box in screenshots, recordings and screen shares. Also the eye button on the overlay, or omarchly detectable.", &self.x_visible));
+        c.append(&setting_row("\u{f06e}", "Detectable", "Off (undetectable): Omarchly leaves the dock and window lists, window, tab and workspace shares leave it out, and whole-screen shares and screenshots show a black box. Also the eye button on the overlay, or omarchly detectable.", &self.x_visible));
+        c.append(&setting_row("\u{f108}", "During a whole-screen share", "Undetectable only. Hyprland can only cover Omarchly with black in a copy of the whole screen: keep it, shrink it to the bar, or hide it until the share ends.", &self.x_share));
+        c.append(&setting_row("\u{f245}", "Click-through", "The mouse goes to the window under the overlay; Omarchly's keys still work. Also omarchly clickthrough, or a key in Keybinds.", &self.x_click));
         c.append(&setting_row("\u{f0c7}", "Save sessions", "Transcripts, answers and notes go to ~/.local/share/omarchly/sessions.", &self.x_save));
         c.append(&setting_row("\u{f133}", "Keep sessions for", "Older sessions are deleted when Omarchly starts.", &self.x_keep));
         let open = gtk::Button::with_label("Open folder");
@@ -1265,6 +1293,13 @@ impl Dashboard {
         self.x_visible.connect_active_notify(move |s| d.save(vec![("privacy", "hide_from_screen_share", (!s.is_active()).to_string())]));
         let d = self.clone();
         self.x_save.connect_active_notify(move |s| d.save(vec![("privacy", "save_sessions", s.is_active().to_string())]));
+        let d = self.clone();
+        self.x_click.connect_active_notify(move |s| d.save(vec![("privacy", "click_through", s.is_active().to_string())]));
+        let d = self.clone();
+        self.x_share.connect_selected_notify(move |dd| {
+            let v = ShareAction::ALL.get(dd.selected() as usize).copied().unwrap_or_default();
+            d.save(vec![("privacy", "whole_screen_share", paths::toml_string(v.id()))]);
+        });
         let d = self.clone();
         self.x_keep.connect_selected_notify(move |dd| {
             let days = KEEP.get(dd.selected() as usize).map(|k| k.0).unwrap_or(0);
@@ -1323,16 +1358,26 @@ impl Dashboard {
         c.append(&setting_row("\u{f135}", "Claude fast mode", "Faster output from Claude Opus 5.5 at twice the price.", &self.m_fast_mode));
         c.append(&self.m_creds);
         c.append(&label("Your keys", &["section-title"]));
-        c.append(&wrapped("Claude also works with your `ant auth login` sign-in. OpenAI, Gemini and OpenRouter need an API key. Ollama and LM Studio need none: start them and their models appear. Leave a field blank to keep the saved key.", &["muted", "small"]));
+        c.append(&wrapped("Claude also works with your `ant auth login` sign-in. The other cloud providers need an API key; each one's models are listed from its own API once the key is saved. Ollama and LM Studio need none: start them and their models appear. Leave a field blank to keep the saved key. Keys stay in ~/.config/omarchly/secrets.toml (readable only by you) and go only to their provider.", &["muted", "small"]));
         let grid = gtk::Grid::builder().row_spacing(6).column_spacing(10).build();
-        for (i, name) in KEY_NAMES.iter().enumerate() {
-            grid.attach(&label(name, &[]), 0, i as i32, 1, 1);
-            grid.attach(&self.m_keys[i], 1, i as i32, 1, 1);
+        let mut row = 0;
+        for (p, entry, status) in &self.m_keys {
+            grid.attach(&label(&key_label(*p), &[]), 0, row, 1, 1);
+            grid.attach(entry, 1, row, 1, 1);
+            status.set_xalign(0.0);
+            grid.attach(status, 2, row, 1, 1);
+            row += 1;
         }
-        grid.attach(&label("Custom server URL", &[]), 0, 6, 1, 1);
-        grid.attach(&self.m_custom_url, 1, 6, 1, 1);
-        grid.attach(&label("Transcription", &[]), 0, 7, 1, 1);
-        grid.attach(&self.m_stt, 1, 7, 1, 1);
+        for (p, status) in &self.m_local_status {
+            grid.attach(&label(p.label(), &[]), 0, row, 1, 1);
+            status.set_xalign(0.0);
+            grid.attach(status, 1, row, 2, 1);
+            row += 1;
+        }
+        grid.attach(&label("Custom server URL", &[]), 0, row, 1, 1);
+        grid.attach(&self.m_custom_url, 1, row, 1, 1);
+        grid.attach(&label("Transcription", &[]), 0, row + 1, 1, 1);
+        grid.attach(&self.m_stt, 1, row + 1, 1, 1);
         c.append(&grid);
         let save = gtk::Button::with_label("Save keys");
         save.add_css_class("primary");
@@ -1341,6 +1386,10 @@ impl Dashboard {
 
         let d = self.clone();
         self.m_fast.connect_pick(move |p| d.save(vec![("ai", "fast_model", paths::toml_string(&p.reference))]));
+        for picker in [&self.m_fast, &self.m_reason] {
+            let d = self.clone();
+            picker.connect_setup(move |_| d.go("models"));
+        }
         let d = self.clone();
         self.m_reason.connect_pick(move |p| d.save(vec![("ai", "reasoning_model", paths::toml_string(&p.reference))]));
         for (w, k) in [(&self.m_effort, "effort"), (&self.m_reason_effort, "reasoning_effort"), (&self.m_notes_effort, "notes_effort")] {
@@ -1354,22 +1403,16 @@ impl Dashboard {
         self.m_fast_mode.connect_active_notify(move |s| d.save(vec![("ai", "fast_mode", s.is_active().to_string())]));
         let d = self.clone();
         save.connect_clicked(move |_| {
-            let typed: Vec<String> = d.m_keys.iter().map(|e| e.text().trim().to_string()).collect();
             let mut secrets: Secrets = paths::load_secrets();
-            if typed.iter().any(|k| !k.is_empty()) {
-                let slots = [
-                    &mut secrets.anthropic_api_key,
-                    &mut secrets.openai_api_key,
-                    &mut secrets.gemini_api_key,
-                    &mut secrets.openrouter_api_key,
-                    &mut secrets.groq_api_key,
-                    &mut secrets.custom_api_key,
-                ];
-                for (slot, value) in slots.into_iter().zip(typed) {
-                    if !value.is_empty() {
-                        *slot = value;
-                    }
+            let mut changed = false;
+            for (p, entry, _) in &d.m_keys {
+                let value = entry.text().trim().to_string();
+                if let (false, Some(slot)) = (value.is_empty(), p.key_slot(&mut secrets)) {
+                    *slot = value;
+                    changed = true;
                 }
+            }
+            if changed {
                 d.send(EngineCmd::SaveSecrets(secrets));
             }
             let stt = STT.get(d.m_stt.selected() as usize).map(|s| s.0).unwrap_or("groq");
@@ -1393,6 +1436,8 @@ impl Dashboard {
         self.home_visible.set_active(visible);
         self.g_visible.set_active(visible);
         self.x_visible.set_active(visible);
+        self.x_click.set_active(cfg.privacy.click_through);
+        self.x_share.set_selected(ShareAction::ALL.iter().position(|a| *a == cfg.privacy.whole_screen_share).unwrap_or(0) as u32);
         self.g_chat.set_active(cfg.assistant.chat_outside_sessions);
         self.g_theme.set_selected(THEMES.iter().position(|t| t.0 == cfg.ui.theme).unwrap_or(0) as u32);
         self.g_screen.set_active(cfg.assistant.include_screen);
@@ -1460,18 +1505,11 @@ impl Dashboard {
             }
             "models" => {
                 let secrets = paths::load_secrets();
-                let saved = [
-                    &secrets.anthropic_api_key,
-                    &secrets.openai_api_key,
-                    &secrets.gemini_api_key,
-                    &secrets.openrouter_api_key,
-                    &secrets.groq_api_key,
-                    &secrets.custom_api_key,
-                ];
-                for (entry, key) in self.m_keys.iter().zip(saved) {
+                for (p, entry, _) in &self.m_keys {
                     entry.set_text("");
-                    entry.set_placeholder_text(Some(if key.trim().is_empty() { "not set" } else { "saved (leave blank to keep)" }));
+                    entry.set_placeholder_text(Some(if p.saved_key(&secrets).is_empty() { "not set" } else { "saved (leave blank to keep)" }));
                 }
+                self.render_provider_status();
                 self.m_custom_url.set_text(&cfg.providers.custom_url);
             }
             _ => {}
@@ -1523,14 +1561,30 @@ impl Dashboard {
         }
     }
 
-    pub fn set_models(&self, menu: &[Profile], fast: &str, reasoning: &str) {
+    pub fn set_models(self: &Rc<Self>, menu: &[Profile], fast: &str, reasoning: &str, providers: &[ProviderInfo]) {
         {
             let mut st = self.state.borrow_mut();
             st.menu = menu.to_vec();
             st.fast_ref = fast.to_string();
             st.reasoning_ref = reasoning.to_string();
+            st.providers = providers.to_vec();
         }
+        self.m_fast.set_providers(providers);
+        self.m_reason.set_providers(providers);
         self.render_model_menus();
+        self.render_provider_status();
+    }
+
+    /// Each provider's status beside its key field.
+    fn render_provider_status(&self) {
+        let st = self.state.borrow();
+        let describe = |p: Provider| st.providers.iter().find(|i| i.provider == p).map(|i| i.status.describe()).unwrap_or_default();
+        for (p, _, status) in &self.m_keys {
+            status.set_text(&describe(*p));
+        }
+        for (p, status) in &self.m_local_status {
+            status.set_text(&describe(*p));
+        }
     }
 
     pub fn set_credentials(&self, text: &str) {

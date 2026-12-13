@@ -45,6 +45,10 @@ pub enum Command {
     /// On: the overlay shows in screenshots, recordings and screen shares.
     /// Off: it's drawn as a black box there.
     Detectable(Switch),
+    /// The mouse goes through the overlay (on) or stops at it (off).
+    ClickThrough(Switch),
+    /// Hide the overlay and the dashboard at once.
+    Panic,
     Settings,
     Reload,
     Status,
@@ -118,6 +122,8 @@ Commands:
   settings             Open the dashboard's settings
   detectable [on|off]  Show the overlay in screenshots, recordings and screen
                        shares (on), or black it out there (off); toggles
+  clickthrough [on|off]  Let the mouse go through the overlay; toggles
+  panic                Hide the overlay and the dashboard at once
   reload               Reload config.toml and the theme
   status               Print the overlay's state as JSON
   quit                 Save and quit
@@ -213,6 +219,8 @@ pub fn parse(args: &[String]) -> Result<Result<Invocation, Local>, String> {
         "settings" => Command::Settings,
         "detectable" | "visible" => Command::Detectable(switch(rest.first(), "visible", "hidden")?),
         "undetectable" | "invisible" => Command::Detectable(Switch::Off),
+        "clickthrough" | "click-through" => Command::ClickThrough(switch(rest.first(), "on", "off")?),
+        "panic" => Command::Panic,
         "dashboard" | "home" => Command::Dashboard(rest.first().cloned()),
         "reload" => Command::Reload,
         "status" => Command::Status,
@@ -258,6 +266,9 @@ mod tests {
         assert_eq!(p(&["reasoning", "on"]).unwrap().unwrap().command, Command::Reasoning(Switch::On));
         assert_eq!(p(&["detectable"]).unwrap().unwrap().command, Command::Detectable(Switch::Toggle));
         assert_eq!(p(&["detectable", "off"]).unwrap().unwrap().command, Command::Detectable(Switch::Off));
+        assert_eq!(p(&["clickthrough"]).unwrap().unwrap().command, Command::ClickThrough(Switch::Toggle));
+        assert_eq!(p(&["click-through", "on"]).unwrap().unwrap().command, Command::ClickThrough(Switch::On));
+        assert_eq!(p(&["panic"]).unwrap().unwrap().command, Command::Panic);
         assert_eq!(p(&["undetectable"]).unwrap().unwrap().command, Command::Detectable(Switch::Off));
         assert_eq!(p(&["model", "ollama:llama3.2:3b"]).unwrap().unwrap().command, Command::Model("ollama:llama3.2:3b".into()));
         assert_eq!(p(&["model", "Work", "GPU"]).unwrap().unwrap().command, Command::Model("Work GPU".into()));

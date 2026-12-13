@@ -94,9 +94,12 @@ If nothing starts, run `omarchy-dictation start` in a terminal to check the back
 | press Omarchy's screenshot key (or `grim /tmp/t.png`) with the eye crossed out, then open | crossed out: the overlay is a black box in the image; open: it's in the image |
 | open the dashboard (SUPER+ALT+D) and take a screenshot with the eye crossed out, then open | crossed out: the dashboard is a black box too, even right after it opens; open: it's in the image |
 | `omarchly detectable off`, `omarchly detectable on`, `omarchly detectable` | hidden, shown, toggled; the overlay button and the dashboard switch follow. A half-typed question, the answer and the model survive the switch; an open dashboard reopens on the same page |
-| click the model menu and type `opus 5.5`, then `5.5 opus`, then `claude-opus-4-5`, then `local` | each finds just that model (`local`: Ollama and LM Studio models, or "No models match") |
-| in the model menu press Tab, Down, Enter | Tab steps through the providers you have keys for, Down moves the highlight, Enter switches to it; Escape closes without switching |
-| Settings > Keybinds → give "Detectable / undetectable" a key, press it | it toggles |
+| click the model menu and type `opus 5.5`, then `5.5 opus`, then `claude-opus-4-5` | each finds just that model |
+| Settings > Privacy & data → During a whole-screen share → Hide until it ends; eye crossed out; share your entire screen | after a second and a half the overlay and the dashboard go away; stop sharing and they come back as they were. "Shrink to the bar" leaves only the bar; "Keep as it is" shows a notice once |
+| take a screenshot with "Hide until it ends" set | nothing changes: a screenshot is over before the 1.5 s wait |
+| `omarchly clickthrough on`, then click on the overlay | the click goes to the window underneath; Omarchly's keys still work; `omarchly clickthrough off` takes clicks again (also Settings > Privacy & data) |
+| open the overlay and the dashboard, `omarchly panic` | both disappear at once; the eye stays as it was; the show key brings the overlay back |
+| Settings > Keybinds → give "Detectable / undetectable", "Click-through" or "Panic" a key, press it | it does the same as the command |
 | Settings > Privacy & data → Save sessions off | nothing new is written to the sessions folder |
 | Keep sessions for → 7 days, restart Omarchly | older sessions are deleted, with a notice |
 
@@ -104,8 +107,11 @@ If nothing starts, run `omarchy-dictation start` in a terminal to check the back
 
 | Try | Expect |
 |---|---|
-| open the model menu (second row) | Claude models listed; typing filters the list |
-| ⚙ → Models & keys → paste an OpenAI, Gemini or OpenRouter key → Save keys | a few seconds later that provider's models appear in the menu |
+| open the model menu (second row) | Claude models listed; typing filters the list. The provider row shows all eleven providers: ● with a count for connected ones, ○ for ones not set up, ! for local servers that aren't running; hovering says why |
+| type `grok`, `deepseek`, `google` or `local` | a row for xAI, DeepSeek, Gemini, or Ollama and LM Studio, saying what's missing; Enter on it opens Settings > Models & keys |
+| in the model menu press Tab, Down, Enter | Tab steps through every provider, Down moves the highlight, Enter switches to it; Escape closes without switching |
+| ⚙ → Models & keys → paste a key for any provider → Save keys | a few seconds later that provider's models appear in the menu, and the status beside the key says "connected · N models" |
+| with a Groq key saved for transcription | Groq's chat models are in the menu too (no speech or voice models) |
 | pick one, ask a question | the answer header shows e.g. `OpenAI · <model>` |
 | install Ollama, `ollama pull gemma3:4b`, `omarchly reload` | `Ollama · gemma3:4b` is in the menu; picking it answers locally, offline |
 | pick a model marked *text only*, press Screen | a notice says it answers without the screen |

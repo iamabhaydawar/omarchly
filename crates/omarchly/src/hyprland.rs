@@ -103,3 +103,31 @@ pub fn nudge(dx: i32, dy: i32) {
         hyprctl(hypr::move_window(syntax(), &format!("address:{}", c.address), c.at.0 + dx, c.at.1 + dy));
     }
 }
+
+/// Follows Hyprland's event socket and sends every capture starting or
+/// stopping (`screencastv2`), on a thread of its own. Reconnects if
+/// Hyprland restarts; ends when the receiver goes away.
+pub fn watch_screencasts(tx: async_channel::Sender<hypr::Screencast>) {
+    use std::io::{BufRead, BufReader};
+    let (Some(runtime), Some(sig)) = (std::env::var_os("XDG_RUNTIME_DIR"), std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")) else { return };
+    let path = std::path::Path::new(&runtime).join("hypr").join(sig).join(".socket2.sock");
+    std::thread::Builder::new()
+        .name("omarchly-screencast".into())
+        .spawn(move || loop {
+            if let Ok(stream) = std::os::unix::net::UnixStream::connect(&path) {
+                for line in BufReader::new(stream).lines() {
+                    let Ok(line) = line else { break };
+                    if let Some(event) = hypr::parse_screencast(&line) {
+                        if tx.send_blocking(event).is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+            if tx.is_closed() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_secs(5));
+        })
+        .ok();
+}

@@ -331,6 +331,12 @@ impl Default for ScreenConfig {
 #[serde(default)]
 pub struct PrivacyConfig {
     pub hide_from_screen_share: bool,
+    /// The mouse goes through the overlay to the window under it; Omarchly's
+    /// keys still work. Like GhostLayer's click-through mode.
+    pub click_through: bool,
+    /// What undetectable mode does while a whole-screen share or recording
+    /// runs, where Hyprland can only cover Omarchly with a black box.
+    pub whole_screen_share: ShareAction,
     pub save_sessions: bool,
     /// Delete saved sessions older than this many days (0: keep them).
     pub keep_days: u32,
@@ -338,7 +344,33 @@ pub struct PrivacyConfig {
 
 impl Default for PrivacyConfig {
     fn default() -> Self {
-        PrivacyConfig { hide_from_screen_share: true, save_sessions: true, keep_days: 0 }
+        PrivacyConfig { hide_from_screen_share: true, click_through: false, whole_screen_share: ShareAction::Keep, save_sessions: true, keep_days: 0 }
+    }
+}
+
+/// See [`PrivacyConfig::whole_screen_share`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ShareAction {
+    /// Leave everything as it is (a black box the overlay's size).
+    #[default]
+    Keep,
+    /// Shrink the overlay to its bar and close the dashboard: a small box.
+    Bar,
+    /// Hide the overlay and the dashboard: no box. Brought back when the
+    /// share ends, or with the show key.
+    Hide,
+}
+
+impl ShareAction {
+    pub const ALL: [ShareAction; 3] = [ShareAction::Keep, ShareAction::Bar, ShareAction::Hide];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            ShareAction::Keep => "keep",
+            ShareAction::Bar => "bar",
+            ShareAction::Hide => "hide",
+        }
     }
 }
 
@@ -416,7 +448,11 @@ pub struct Secrets {
     pub openai_api_key: String,
     pub gemini_api_key: String,
     pub openrouter_api_key: String,
+    /// Groq: transcription and chat.
     pub groq_api_key: String,
+    pub xai_api_key: String,
+    pub deepseek_api_key: String,
+    pub mistral_api_key: String,
     /// For a custom OpenAI-style server (chat and transcription).
     pub custom_api_key: String,
     /// Your calendar's private iCal address (Google: "Secret address in iCal format").

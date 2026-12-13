@@ -183,9 +183,57 @@ pub fn screenshot_scale(physical_width: u32, monitor_scale: f64, max_width: u32)
     Some((max_width as f64 / logical * 1000.0).floor() / 1000.0)
 }
 
+/// A capture starting or stopping, from Hyprland's event socket:
+/// `screencastv2>>1,monitor,HDMI-A-1`. Screenshots send one too, briefly.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Screencast {
+    pub active: bool,
+    /// What is captured: "monitor" (the whole screen), "window", ...
+    pub kind: String,
+    /// The monitor or window.
+    pub target: String,
+}
+
+impl Screencast {
+    /// A copy of the screen as it looks, where Hyprland can only cover a
+    /// hidden window with black. Window and workspace captures leave it out.
+    pub fn copies_screen(&self) -> bool {
+        matches!(self.kind.as_str(), "monitor" | "output" | "region")
+    }
+}
+
+/// Reads a `screencastv2` event line; anything else is `None`.
+pub fn parse_screencast(line: &str) -> Option<Screencast> {
+    let data = line.trim().strip_prefix("screencastv2>>")?;
+    let mut parts = data.splitn(3, ',');
+    let active = match parts.next()? {
+        "1" => true,
+        "0" => false,
+        _ => return None,
+    };
+    let kind = parts.next().unwrap_or("").to_string();
+    let target = parts.next().unwrap_or("").to_string();
+    Some(Screencast { active, kind, target })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn screencast_events() {
+        let on = parse_screencast("screencastv2>>1,monitor,HDMI-A-1").unwrap();
+        assert!(on.active && on.copies_screen());
+        assert_eq!(on.target, "HDMI-A-1");
+        let off = parse_screencast("screencastv2>>0,monitor,HDMI-A-1\n").unwrap();
+        assert!(!off.active);
+        let win = parse_screencast("screencastv2>>1,window,5a1b2c3d").unwrap();
+        assert!(win.active && !win.copies_screen());
+        // The older event and others are ignored.
+        assert_eq!(parse_screencast("screencast>>1,monitor"), None);
+        assert_eq!(parse_screencast("activewindow>>foot,~"), None);
+        assert_eq!(parse_screencast("screencastv2>>x,monitor,A"), None);
+    }
 
     #[test]
     fn lua_and_legacy_dispatch() {

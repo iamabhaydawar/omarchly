@@ -8,7 +8,7 @@ use crate::{hyprland, layer_shell, paths};
 use gtk::glib;
 use gtk::prelude::*;
 use omarchly_core::cli::{Command, Direction, Switch};
-use omarchly_core::config::{Config, OverlayDuringCapture, SttProvider};
+use omarchly_core::config::{Config, OverlayDuringCapture, ShareAction, SttProvider};
 use omarchly_core::markdown::{self, Block};
 use omarchly_core::models::Profile;
 use omarchly_core::prompts::{Action, Mode};
@@ -52,6 +52,7 @@ struct State {
     levels: (f32, f32),
     busy: Option<String>,
     session_start: Instant,
+    providers: Vec<omarchly_core::models::ProviderInfo>,
     prev_focus: Option<String>,
     before_capture: Option<(bool, bool, bool, bool)>,
     theme_sig: Vec<(PathBuf, SystemTime)>,
@@ -115,6 +116,13 @@ pub struct Ui {
     models_row: gtk::Box,
     /// Hidden with "hide everything" off: only the bar shows.
     collapsed: Cell<bool>,
+    /// The mouse goes through the overlay ([privacy] click_through).
+    click_through: Cell<bool>,
+    /// Whole-screen captures running now, and the one being waited on.
+    screen_captures: Cell<u32>,
+    capture_gen: Cell<u32>,
+    /// What a whole-screen share changed, to put back when it ends.
+    share_restore: RefCell<Option<ShareRestore>>,
     dashboard: RefCell<Option<Rc<Dashboard>>>,
     /// The last engine events the dashboard needs when it's first opened.
     credentials: RefCell<String>,
@@ -218,6 +226,15 @@ fn run_shell(cmd: &str) -> Result<(), String> {
         let _ = child.wait();
     });
     Ok(())
+}
+
+/// What a whole-screen share changed in undetectable mode.
+struct ShareRestore {
+    /// The overlay was open (not just its bar).
+    overlay_open: bool,
+    overlay_shown: bool,
+    /// The dashboard's page, if it was open.
+    dashboard: Option<String>,
 }
 
 /// The overlay's window. A private one is a layer surface over everything,
@@ -437,6 +454,10 @@ impl Ui {
             stop_btn,
             render_pending: Cell::new(false),
             keep_top_pending: Cell::new(false),
+            click_through: Cell::new(false),
+            screen_captures: Cell::new(0),
+            capture_gen: Cell::new(0),
+            share_restore: RefCell::new(None),
             ask_rev,
             ask_entry,
             ask_screen,
@@ -468,6 +489,7 @@ impl Ui {
                 levels: (0.0, 0.0),
                 busy: None,
                 session_start: Instant::now(),
+                providers: Vec::new(),
                 prev_focus: None,
                 before_capture: None,
                 theme_sig: Vec::new(),
@@ -509,6 +531,8 @@ impl Ui {
         ui.reason_btn.connect_clicked(move |_| u.send(EngineCmd::SetReasoning(Switch::On)));
         let u = ui.clone();
         ui.models.connect_pick(move |p| u.send(EngineCmd::SetModel(p.reference.clone())));
+        let u = ui.clone();
+        ui.models.connect_setup(move |_| u.open_dashboard(Some("models")));
         let u = ui.clone();
         attach_btn.connect_clicked(move |_| u.pick_files());
 
@@ -564,6 +588,17 @@ impl Ui {
             glib::ControlFlow::Continue
         });
         ui.apply_theme(true);
+
+        // Captures starting and stopping, for undetectable mode.
+        let (cast_tx, cast_rx) = async_channel::unbounded();
+        hyprland::watch_screencasts(cast_tx);
+        let weak = Rc::downgrade(&ui);
+        glib::spawn_future_local(async move {
+            while let Ok(event) = cast_rx.recv().await {
+                let Some(u) = weak.upgrade() else { break };
+                u.on_screencast(event);
+            }
+        });
         ui
     }
 
@@ -607,8 +642,12 @@ impl Ui {
         w.connect_realize(move |w| {
             if let Some(surface) = w.surface() {
                 let u = u.clone();
-                surface.connect_layout(move |_, _, _| u.schedule_keep_top());
+                surface.connect_layout(move |_, _, _| {
+                    u.schedule_keep_top();
+                    u.apply_input_region();
+                });
             }
+            u.apply_input_region();
         });
         let u = self.clone();
         w.connect_map(move |_| {
@@ -627,6 +666,143 @@ impl Ui {
         let u = self.clone();
         keys.connect_key_pressed(move |_, key, _, mods| u.on_key(key, mods));
         w.add_controller(keys);
+    }
+
+    /// Click-through: an empty input region, so Hyprland sends the mouse to
+    /// the window under the overlay (Wayland's documented way, like macOS's
+    /// ignoresMouseEvents in GhostLayer). Keys still reach Omarchly.
+    fn set_click_through(self: &Rc<Self>, sw: Switch, save: bool) {
+        let on = match sw {
+            Switch::On => true,
+            Switch::Off => false,
+            Switch::Toggle => !self.click_through.get(),
+        };
+        let changed = self.click_through.replace(on) != on;
+        self.apply_input_region();
+        if save {
+            self.state.borrow_mut().config.privacy.click_through = on;
+            self.send(EngineCmd::SaveConfig(vec![("privacy".into(), "click_through".into(), on.to_string())]));
+        }
+        if changed && save {
+            self.notify(
+                if on {
+                    "Click-through on: the mouse goes to the window under Omarchly. Your Omarchly keys still work; omarchly clickthrough turns it off."
+                } else {
+                    "Click-through off: Omarchly takes clicks again."
+                },
+                false,
+            );
+        }
+    }
+
+    fn apply_input_region(&self) {
+        let Some(surface) = self.win().surface() else { return };
+        if self.click_through.get() {
+            surface.set_input_region(Some(&gtk::cairo::Region::create()));
+        } else {
+            // None: the whole surface takes input again, as GTK left it.
+            surface.set_input_region(None);
+        }
+    }
+
+    /// Hides the overlay and the dashboard at once, whatever "hide
+    /// everything" says. Privacy stays as it is (GhostLayer's panic hide
+    /// turns its privacy off; hiding is the safer half of that). The show
+    /// key brings the overlay back.
+    fn panic(self: &Rc<Self>) {
+        if self.voice_active.get() {
+            self.voice(Switch::Off);
+        }
+        self.ask_rev.set_reveal_child(false);
+        self.collapsed.set(false);
+        self.models_row.set_visible(true);
+        self.win().set_visible(false);
+        if let Some(d) = self.dash() {
+            d.window.set_visible(false);
+        }
+        self.return_focus();
+    }
+
+    /// A capture started or stopped. Only whole-screen copies matter, and
+    /// only once they've lasted a moment: a screenshot is over before
+    /// anything could change, and window or workspace shares leave
+    /// Omarchly out anyway.
+    fn on_screencast(self: &Rc<Self>, event: omarchly_core::hypr::Screencast) {
+        if !event.copies_screen() {
+            return;
+        }
+        if event.active {
+            let n = self.screen_captures.get() + 1;
+            self.screen_captures.set(n);
+            if n == 1 {
+                let gen = self.capture_gen.get().wrapping_add(1);
+                self.capture_gen.set(gen);
+                let u = self.clone();
+                glib::timeout_add_local_once(Duration::from_millis(1500), move || {
+                    if u.capture_gen.get() == gen && u.screen_captures.get() > 0 {
+                        u.share_started();
+                    }
+                });
+            }
+        } else {
+            let n = self.screen_captures.get().saturating_sub(1);
+            self.screen_captures.set(n);
+            if n == 0 {
+                self.capture_gen.set(self.capture_gen.get().wrapping_add(1));
+                self.share_ended();
+            }
+        }
+    }
+
+    fn share_started(self: &Rc<Self>) {
+        if !self.private.get() {
+            return;
+        }
+        let action = self.state.borrow().config.privacy.whole_screen_share;
+        let dash = self.dash().filter(|d| d.window.is_visible());
+        let overlay_open = self.win().is_visible() && !self.collapsed.get();
+        let restore = ShareRestore { overlay_open, overlay_shown: self.win().is_visible(), dashboard: dash.as_ref().map(|d| d.page()) };
+        match action {
+            ShareAction::Keep => {
+                self.notify("A whole-screen share started: Hyprland shows Omarchly there as a black box. Share a window, a tab or a workspace instead to leave it out completely.", false);
+                return;
+            }
+            ShareAction::Bar => {
+                if overlay_open {
+                    self.collapse();
+                }
+            }
+            ShareAction::Hide => self.win().set_visible(false),
+        }
+        if let Some(d) = dash {
+            d.window.set_visible(false);
+        }
+        *self.share_restore.borrow_mut() = Some(restore);
+    }
+
+    fn share_ended(self: &Rc<Self>) {
+        let Some(r) = self.share_restore.borrow_mut().take() else { return };
+        let win = self.win();
+        // Put back only what is still as the share left it.
+        if (r.overlay_open && self.collapsed.get()) || (r.overlay_shown && !win.is_visible()) {
+            if r.overlay_open {
+                self.show();
+            } else {
+                win.present();
+            }
+        }
+        if let Some(page) = r.dashboard {
+            self.open_dashboard(Some(&page));
+        }
+    }
+
+    /// Shrinks the overlay to its bar.
+    fn collapse(&self) {
+        self.collapsed.set(true);
+        for r in [&self.transcript_rev, &self.answer_rev, &self.chips_rev, &self.notice_rev] {
+            r.set_reveal_child(false);
+        }
+        self.models_row.set_visible(false);
     }
 
     /// Undetectable mode moves the overlay, and the dashboard if it's open,
@@ -753,11 +929,7 @@ impl Ui {
             self.models_row.set_visible(true);
             self.win().set_visible(false);
         } else {
-            self.collapsed.set(true);
-            for r in [&self.transcript_rev, &self.answer_rev, &self.chips_rev, &self.notice_rev] {
-                r.set_reveal_child(false);
-            }
-            self.models_row.set_visible(false);
+            self.collapse();
         }
     }
 
@@ -781,7 +953,7 @@ impl Ui {
                     let st = self.state.borrow();
                     d.set_config(&st.config, &st.modes);
                     d.set_mode(&st.mode);
-                    d.set_models(&st.menu, &st.fast_ref, &st.reasoning_ref);
+                    d.set_models(&st.menu, &st.fast_ref, &st.reasoning_ref, &st.providers);
                     d.set_listening(st.listening);
                 }
                 d.set_credentials(&self.credentials.borrow());
@@ -1221,6 +1393,8 @@ impl Ui {
                 // overlay is showing.
                 self.apply_privacy(hidden);
                 hyprland::set_hidden_from_capture(hidden);
+                let click = self.state.borrow().config.privacy.click_through;
+                self.set_click_through(if click { Switch::On } else { Switch::Off }, false);
                 self.render_detectable();
                 if let Some(w) = warning {
                     self.notify(&w, true);
@@ -1245,17 +1419,19 @@ impl Ui {
                 self.state.borrow_mut().reasoning = on;
                 self.render_models();
             }
-            UiEvent::Models { menu, fast, reasoning } => {
+            UiEvent::Models { menu, fast, reasoning, providers } => {
                 {
                     let mut st = self.state.borrow_mut();
                     st.menu = menu;
                     st.fast_ref = fast;
                     st.reasoning_ref = reasoning;
+                    st.providers = providers;
                 }
+                self.models.set_providers(&self.state.borrow().providers);
                 self.render_models();
                 if let Some(d) = self.dash() {
                     let st = self.state.borrow();
-                    d.set_models(&st.menu, &st.fast_ref, &st.reasoning_ref);
+                    d.set_models(&st.menu, &st.fast_ref, &st.reasoning_ref, &st.providers);
                 }
             }
             UiEvent::Attachments(list) => {
@@ -1590,6 +1766,8 @@ impl Ui {
             Command::Mode(m) => self.send(EngineCmd::SetMode(m)),
             Command::Settings => self.open_dashboard(Some("settings")),
             Command::Detectable(sw) => self.set_detectable(sw),
+            Command::ClickThrough(sw) => self.set_click_through(sw, true),
+            Command::Panic => self.panic(),
             Command::Dashboard(page) => self.open_dashboard(page.as_deref()),
             Command::Reload => {
                 self.send(EngineCmd::Reload);
@@ -1600,6 +1778,9 @@ impl Ui {
                 let status = serde_json::json!({
                     "running": true,
                     "visible": self.win().is_visible(),
+                    "private": self.private.get(),
+                    "click_through": self.click_through.get(),
+                    "screen_captures": self.screen_captures.get(),
                     "listening": st.listening,
                     "answering": st.answering,
                     "dictating": self.voice_active.get(),
