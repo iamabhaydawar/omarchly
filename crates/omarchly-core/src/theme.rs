@@ -527,6 +527,13 @@ window.omarchly-dashboard {{ background-image: none; background-color: {bg}; col
 .omarchly-dashboard textview, .omarchly-dashboard textview text {{ background-image: none; background-color: transparent; color: {bright}; }}
 .omarchly-dashboard .editor {{ background-image: none; background-color: {n_fill}; border: {bw}px solid {n_border}; border-radius: {radius}px; padding: {pad_y}px; }}
 .omarchly-dashboard .editor:focus-within {{ border-color: {accent}; }}
+.omarchly-dashboard .note-card {{ padding: {pad_y}px {pad_x}px {pad_x}px {pad_x}px; }}
+.omarchly-dashboard .note-card:focus-within {{ border-color: {accent}; }}
+.omarchly-dashboard entry.note-title {{ background-image: none; background-color: transparent; border: none; box-shadow: none; padding: 0; min-height: 0; font-weight: 700; color: {bright}; }}
+.omarchly-dashboard textview.note-text, .omarchly-dashboard textview.note-text text {{ color: {fg}; }}
+.omarchly-dashboard button.note-remove {{ min-height: 0; padding: 0 {pad_y}px; color: {muted}; }}
+.omarchly-dashboard button.link {{ min-height: 0; padding: 0; color: {muted}; }}
+.omarchly-dashboard button.link:hover {{ background-image: none; background-color: transparent; border-color: transparent; color: {fg}; }}
 .omarchly-dashboard levelbar trough {{ background-image: none; background-color: {line}; border: none; border-radius: 0; min-height: {xs}px; }}
 .omarchly-dashboard levelbar block {{ border: none; border-radius: 0; min-height: {xs}px; }}
 .omarchly-dashboard levelbar block.filled {{ background-image: none; background-color: {accent}; }}

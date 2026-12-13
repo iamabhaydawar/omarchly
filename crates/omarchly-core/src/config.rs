@@ -428,8 +428,12 @@ pub struct CustomMode {
     pub name: String,
     pub label: String,
     pub prompt: String,
-    /// Sections for this mode's meeting notes (empty: the standard ones).
+    /// Sections for this mode's meeting notes (empty: the standard ones,
+    /// unless `free_form_notes`).
     pub notes: Vec<NoteSection>,
+    /// The template was removed: notes are written without fixed sections.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub free_form_notes: bool,
 }
 
 /// One section of a mode's notes template.

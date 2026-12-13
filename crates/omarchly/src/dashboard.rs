@@ -96,7 +96,8 @@ const PAGES: [(&str, &str); 7] = [
 ];
 
 /// A notes-template row: (row, title, instructions).
-type SectionRow = (gtk::Box, gtk::Entry, gtk::Entry);
+/// A notes-template card: the card, its title, its instructions.
+type SectionRow = (gtk::Box, gtk::Entry, gtk::TextView);
 /// An audio device: (PipeWire name, description).
 type Device = (String, String);
 type ActionFn = Rc<dyn Fn(&str)>;
@@ -164,6 +165,9 @@ pub struct Dashboard {
     me_prompt: gtk::TextView,
     me_sections: gtk::Box,
     me_section_rows: RefCell<Vec<SectionRow>>,
+    /// Shown instead of the cards when the template was removed.
+    me_sections_empty: gtk::Box,
+    me_remove_template: gtk::Button,
     me_files: gtk::Box,
     me_delete: gtk::Button,
 
@@ -456,6 +460,8 @@ impl Dashboard {
             me_prompt: editor(150),
             me_sections: gtk::Box::new(gtk::Orientation::Vertical, 6),
             me_section_rows: RefCell::new(Vec::new()),
+            me_sections_empty: gtk::Box::new(gtk::Orientation::Vertical, 6),
+            me_remove_template: gtk::Button::with_label("Remove template"),
             me_files: gtk::Box::new(gtk::Orientation::Vertical, 4),
             me_delete: gtk::Button::with_label("Delete mode"),
             g_update: wrapped("", &["muted", "small"]),
@@ -942,9 +948,25 @@ impl Dashboard {
         content.append(&label("Real-time prompt", &["section-title"]));
         content.append(&wrapped("Tell Omarchly how to respond during the conversation: who you are in it, what to watch for, how to answer.", &["muted", "small"]));
         content.append(&self.me_prompt);
-        content.append(&label("Notes template", &["section-title"]));
-        content.append(&wrapped("Sections for this mode's meeting notes. Leave empty for the standard notes (summary, decisions, action items, open questions, follow-up).", &["muted", "small"]));
+        // As on Cluely: the template's sections as cards, with "Remove
+        // template" beside the heading.
+        let notes_head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let notes_title = label("Notes template", &["section-title"]);
+        notes_title.set_hexpand(true);
+        notes_head.append(&notes_title);
+        self.me_remove_template.add_css_class("flat");
+        self.me_remove_template.add_css_class("link");
+        self.me_remove_template.set_valign(gtk::Align::End);
+        self.me_remove_template.set_tooltip_text(Some("Remove every section: notes for this mode are then written without fixed sections"));
+        notes_head.append(&self.me_remove_template);
+        content.append(&notes_head);
+        content.append(&wrapped("The sections of this mode's meeting notes, each with what to put in it.", &["muted", "small"]));
         content.append(&self.me_sections);
+        self.me_sections_empty.append(&wrapped("No template: notes for this mode are written without fixed sections.", &["muted", "small"]));
+        let use_standard = gtk::Button::with_label("Use the standard template");
+        use_standard.set_halign(gtk::Align::Start);
+        self.me_sections_empty.append(&use_standard);
+        content.append(&self.me_sections_empty);
         let add_section = gtk::Button::with_label("＋ Add section");
         add_section.set_halign(gtk::Align::Start);
         content.append(&add_section);
@@ -969,7 +991,19 @@ impl Dashboard {
         let d = self.clone();
         new_btn.connect_clicked(move |_| d.edit_mode(None));
         let d = self.clone();
-        add_section.connect_clicked(move |_| d.add_section_row("", ""));
+        add_section.connect_clicked(move |_| {
+            let (_, title, _) = d.add_section_row("", "");
+            title.grab_focus();
+        });
+        let d = self.clone();
+        self.me_remove_template.connect_clicked(move |_| d.clear_sections());
+        let d = self.clone();
+        use_standard.connect_clicked(move |_| {
+            d.clear_sections();
+            for n in prompts::standard_notes() {
+                d.add_section_row(&n.title, &n.instructions);
+            }
+        });
         let d = self.clone();
         save.connect_clicked(move |_| {
             if d.save_mode().is_some() {
@@ -1969,13 +2003,11 @@ impl Dashboard {
                 self.me_prompt.buffer().set_text("");
             }
         }
-        for (row, _, _) in self.me_section_rows.borrow_mut().drain(..) {
-            self.me_sections.remove(&row);
-        }
-        if let Some(m) = &mode {
-            for n in &m.notes {
-                self.add_section_row(&n.title, &n.instructions);
-            }
+        self.clear_sections();
+        // A new mode starts with the standard template, as on Cluely.
+        let notes = mode.as_ref().map(|m| m.notes.clone()).unwrap_or_else(prompts::standard_notes);
+        for n in &notes {
+            self.add_section_row(&n.title, &n.instructions);
         }
         self.render_mode_files();
         self.update_active_button();
@@ -2012,25 +2044,62 @@ impl Dashboard {
         self.me_delete.set_visible(deletable);
     }
 
-    fn add_section_row(self: &Rc<Self>, title: &str, instructions: &str) {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let t = gtk::Entry::builder().placeholder_text("Section title").text(title).width_chars(20).build();
-        let i = gtk::Entry::builder().placeholder_text("Instructions for Omarchly").text(instructions).hexpand(true).build();
+    /// Adds a section card: its title in bold, what to put in it below,
+    /// both edited in place, and a button to remove it.
+    fn add_section_row(self: &Rc<Self>, title: &str, instructions: &str) -> SectionRow {
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        card.add_css_class("card");
+        card.add_css_class("note-card");
+        let head = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let t = gtk::Entry::builder().placeholder_text("Section title").text(title).hexpand(true).has_frame(false).build();
+        t.add_css_class("note-title");
         let x = gtk::Button::with_label("\u{f00d}");
-        x.set_tooltip_text(Some("Delete section"));
-        row.append(&t);
-        row.append(&i);
-        row.append(&x);
-        self.me_sections.append(&row);
+        x.add_css_class("flat");
+        x.add_css_class("note-remove");
+        x.set_tooltip_text(Some("Remove this section"));
+        x.set_valign(gtk::Align::Start);
+        head.append(&t);
+        head.append(&x);
+        let i = gtk::TextView::builder().wrap_mode(gtk::WrapMode::WordChar).accepts_tab(false).build();
+        i.add_css_class("note-text");
+        i.buffer().set_text(instructions);
+        // A text view measures nothing until it has some height, so start it
+        // at two lines; it grows from there to fit what's written.
+        let line = i.create_pango_layout(Some("Ag")).pixel_size().1.max(14);
+        i.set_size_request(-1, line * 2);
+        i.update_property(&[gtk::accessible::Property::Label("What to put in this section")]);
+        card.append(&head);
+        card.append(&i);
+        self.me_sections.append(&card);
         let d = Rc::downgrade(self);
-        let r2 = row.clone();
+        let c2 = card.clone();
         x.connect_clicked(move |_| {
             if let Some(d) = d.upgrade() {
-                d.me_section_rows.borrow_mut().retain(|(r, _, _)| r != &r2);
-                d.me_sections.remove(&r2);
+                d.me_section_rows.borrow_mut().retain(|(c, _, _)| c != &c2);
+                d.me_sections.remove(&c2);
+                d.refresh_sections_state();
             }
         });
-        self.me_section_rows.borrow_mut().push((row, t, i));
+        let row = (card, t, i);
+        self.me_section_rows.borrow_mut().push(row.clone());
+        self.refresh_sections_state();
+        row
+    }
+
+    /// Removes every section card (Remove template).
+    fn clear_sections(&self) {
+        for (card, _, _) in self.me_section_rows.borrow_mut().drain(..) {
+            self.me_sections.remove(&card);
+        }
+        self.refresh_sections_state();
+    }
+
+    /// The empty note and "Remove template" follow whether there are cards.
+    fn refresh_sections_state(&self) {
+        let any = !self.me_section_rows.borrow().is_empty();
+        self.me_sections.set_visible(any);
+        self.me_sections_empty.set_visible(!any);
+        self.me_remove_template.set_visible(any);
     }
 
     fn render_mode_files(self: &Rc<Self>) {
@@ -2088,14 +2157,15 @@ impl Dashboard {
                 name
             }
         };
-        let notes: Vec<NoteSection> = self
+        let sections: Vec<NoteSection> = self
             .me_section_rows
             .borrow()
             .iter()
-            .map(|(_, t, i)| NoteSection { title: t.text().trim().to_string(), instructions: i.text().trim().to_string() })
+            .map(|(_, t, i)| NoteSection { title: t.text().trim().to_string(), instructions: text_of(i).trim().to_string() })
             .filter(|n| !n.title.is_empty())
             .collect();
-        let mode = CustomMode { name: name.clone(), label: label_text, prompt: text_of(&self.me_prompt).trim().to_string(), notes };
+        let (notes, free_form_notes) = prompts::store_notes(sections);
+        let mode = CustomMode { name: name.clone(), label: label_text, prompt: text_of(&self.me_prompt).trim().to_string(), notes, free_form_notes };
         if let Err(e) = paths::save_mode(&mode) {
             self.toast(&format!("Couldn't save the mode: {e}"));
             return None;
@@ -2111,6 +2181,7 @@ impl Dashboard {
         self.edit_mode(None);
         self.me_name.set_text(&t.label);
         self.me_prompt.buffer().set_text(&t.prompt);
+        self.clear_sections();
         for n in &t.notes {
             self.add_section_row(&n.title, &n.instructions);
         }

@@ -26,8 +26,20 @@ How to answer:
 The conversation transcript (if any) is machine transcription: \"You\" is the user's microphone and \"Them\" is the \
 other participants (the computer's audio output). Expect transcription errors and fix them silently when the meaning is clear.";
 
+/// The notes template every mode starts with, as on Cluely.
+pub fn standard_notes() -> Vec<NoteSection> {
+    let n = |t: &str, i: &str| NoteSection { title: t.into(), instructions: i.into() };
+    vec![
+        n("Action Items", "Everything I said I would do after the meeting, and what others agreed to do, with who and when if it was said."),
+        n("Summary", "A concise overview of the conversation and any noteworthy points that came up."),
+        n("Background", "Context about the conversation and the people involved, from what was said and my notes."),
+        n("Questions", "The questions I was asked during the conversation, and how they were answered."),
+        n("Overview", "Detailed notes of the conversation, including any deadlines, specifics and key reminders."),
+    ]
+}
+
 pub fn builtin_modes() -> Vec<Mode> {
-    let m = |name: &str, label: &str, prompt: &str| Mode { name: name.into(), label: label.into(), prompt: prompt.into(), notes: Vec::new() };
+    let m = |name: &str, label: &str, prompt: &str| Mode { name: name.into(), label: label.into(), prompt: prompt.into(), notes: standard_notes() };
     vec![
         m("general", "General", "Help with whatever the user is doing. Prefer the screen when no one is talking."),
         m(
@@ -68,7 +80,7 @@ pub fn all_modes(custom: &[CustomMode]) -> Vec<Mode> {
             name: c.name.trim().to_string(),
             label: if c.label.trim().is_empty() { title_case(c.name.trim()) } else { c.label.trim().to_string() },
             prompt: c.prompt.clone(),
-            notes: c.notes.iter().filter(|n| !n.title.trim().is_empty()).cloned().collect(),
+            notes: resolve_notes(c),
         };
         match modes.iter_mut().find(|m| m.name == mode.name) {
             Some(existing) => *existing = mode,
@@ -86,7 +98,7 @@ pub fn find_mode(name: &str, custom: &[CustomMode]) -> Mode {
 /// Starting points for new modes in the dashboard.
 pub fn templates() -> Vec<CustomMode> {
     let n = |t: &str, i: &str| NoteSection { title: t.into(), instructions: i.into() };
-    let t = |name: &str, label: &str, prompt: &str, notes: Vec<NoteSection>| CustomMode { name: name.into(), label: label.into(), prompt: prompt.into(), notes };
+    let t = |name: &str, label: &str, prompt: &str, notes: Vec<NoteSection>| CustomMode { name: name.into(), label: label.into(), prompt: prompt.into(), notes, free_form_notes: false };
     vec![
         t(
             "sales-call",
@@ -292,11 +304,36 @@ impl Action {
 }
 
 /// The notes request: the mode's own sections, or the standard ones.
+/// A mode's notes sections: its own, the standard ones if it has none, or
+/// none at all when its template was removed.
+pub fn resolve_notes(c: &CustomMode) -> Vec<NoteSection> {
+    let own: Vec<NoteSection> = c.notes.iter().filter(|n| !n.title.trim().is_empty()).cloned().collect();
+    if own.is_empty() && !c.free_form_notes {
+        standard_notes()
+    } else {
+        own
+    }
+}
+
+/// How a mode's edited sections are stored: the standard template is kept
+/// as "use the standard one" so it follows later changes to it, and no
+/// sections at all means the template was removed.
+pub fn store_notes(sections: Vec<NoteSection>) -> (Vec<NoteSection>, bool) {
+    if sections.is_empty() {
+        (Vec::new(), true)
+    } else if sections == standard_notes() {
+        (Vec::new(), false)
+    } else {
+        (sections, false)
+    }
+}
+
+/// No sections: the template was removed, so the notes take whatever
+/// shape suits the conversation.
 pub fn notes_request(sections: &[NoteSection]) -> String {
     if sections.is_empty() {
-        return "Write meeting notes from the transcript in Markdown with these sections: **Summary** (3-5 \
-             bullets), **Decisions**, **Action items** (owner, task, due date if said), **Open questions**, and a short \
-             **Follow-up message** I could send. Skip a section if there's nothing for it. Don't invent anything."
+        return "Write notes from the transcript in Markdown, organized however suits this conversation: the key \
+             points, anything decided, what I or others agreed to do, and anything to follow up on. Don't invent anything."
             .to_string();
     }
     let mut s = String::from("Write meeting notes from the transcript in Markdown, with one bold heading per section below, in this order. Follow each section's instructions. Skip a section if there's nothing for it. Don't invent anything.\n");
@@ -406,7 +443,23 @@ mod tests {
         assert_eq!(mode.notes.len(), 5);
         let req = user_message(&Action::Notes, "[00:01] Them: we use Postgres", false, &mode.notes);
         assert!(req.contains("**Prospect background**: Who they are"));
-        assert!(user_message(&Action::Notes, "x", false, &[]).contains("**Summary**"));
+        // Without a template of its own a mode uses the standard one...
+        let meeting = find_mode("meeting", &[]);
+        assert_eq!(meeting.notes, standard_notes());
+        let req = user_message(&Action::Notes, "x", false, &meeting.notes);
+        assert!(req.contains("**Action Items**") && req.contains("**Overview**"));
+        // ...and with its template removed, free-form notes.
+        let removed = CustomMode { name: "meeting".into(), free_form_notes: true, ..Default::default() };
+        assert!(find_mode("meeting", &[removed]).notes.is_empty());
+        assert!(!user_message(&Action::Notes, "x", false, &[]).contains("**Summary**"));
+        // Saving: the standard template is stored as "standard", none as removed.
+        assert_eq!(store_notes(standard_notes()), (Vec::new(), false));
+        assert_eq!(store_notes(Vec::new()), (Vec::new(), true));
+        let custom = vec![NoteSection { title: "Risks".into(), instructions: "x".into() }];
+        assert_eq!(store_notes(custom.clone()), (custom, false));
+        // A saved mode file says nothing about free-form notes unless removed.
+        let saved = toml::to_string(&CustomMode { name: "a".into(), ..Default::default() }).unwrap();
+        assert!(!saved.contains("free_form_notes"));
         assert_eq!(slug("Sales call / EMEA"), "sales-call-emea");
         assert_eq!(slug("  "), "mode");
         assert!(templates().iter().all(|t| !t.notes.is_empty() && t.name == slug(&t.name)));

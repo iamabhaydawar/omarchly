@@ -157,11 +157,15 @@ Make a test folder with a CSV of a few thousand rows, an .xlsx with two sheets, 
 | close the dashboard with SUPER+W | it hides; `omarchly status` still answers |
 | Start session on the home page | the overlay appears and starts listening; the button turns into ● Stop session |
 | talk for a minute, Stop session | within a few seconds the session appears under Today with a title and a duration badge |
-| open it → Notes → Write notes | notes stream in, following the mode's template if it has one |
+| open it → Notes → Write notes | notes stream in with the mode's template sections (by default Action Items, Summary, Background, Questions, Overview) |
 | Follow-up email → Open in mail app | your mail app opens with the subject and body filled in |
 | Ask about this meeting: "what did they say about pricing?" | an answer from that session's transcript |
 | Rename, then search for the new title on the home page | it's found; searching a word from the transcript finds it too |
 | Manage modes → Templates → Sales call → Add files (a PDF) → Set active | the overlay's mode menu shows it selected; Assist uses the PDF |
+| Manage modes → Meeting | the notes template shows five cards: Action Items, Summary, Background, Questions, Overview, each with its instructions under the title |
+| click into a card and write a longer instruction | the card grows to fit |
+| **Remove template**, Save mode, then write notes for a session in that mode | the cards go away ("No template…"); the notes come without fixed sections |
+| **Use the standard template**, Save mode | the five cards are back, and notes use them again |
 | Settings > General → microphone → Test microphone, speak | the level bar moves; it stops by itself after 30 s |
 | Theme → Light, then Dark, then Omarchy theme | the overlay and dashboard switch colours |
 | Advanced → Hide everything off, then `SUPER+ALT+\` | the overlay shrinks to its bar; pressing it again brings everything back |
