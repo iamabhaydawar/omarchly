@@ -152,12 +152,14 @@ name = ""
 about = ""
 
 [calendar]
-# Paste your calendar's private iCal address in the dashboard
-# (Settings > Calendar); it is kept in secrets.toml.
+# Sign in with Google or paste a private iCal address in the dashboard
+# (Settings > Calendar); both are kept in secrets.toml.
 # Minutes before a meeting to show a reminder (0: none).
 remind_minutes = 2
 days_ahead = 7
 refresh_minutes = 10
+# Write a short AI brief for the next meeting by itself (with your fast model).
+briefs = true
 
 # Add your own modes. Their prompt is added to Omarchly's base instructions.
 # Modes made in the dashboard (Manage modes) live in ~/.config/omarchly/modes/.

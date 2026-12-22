@@ -15,6 +15,7 @@ pub mod google;
 pub mod hypr;
 pub mod keybinds;
 pub mod markdown;
+pub mod meetings;
 pub mod models;
 pub mod openai;
 pub mod prompts;

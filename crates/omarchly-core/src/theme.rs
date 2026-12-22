@@ -544,6 +544,33 @@ window.omarchly-dashboard {{ background-image: none; background-color: {bg}; col
 .omarchly-dashboard button.danger:hover {{ border-color: {red}; }}
 .omarchly-dashboard button.session-row {{ background-image: none; background-color: transparent; border-color: transparent; padding: {pad_y}px {pad_x}px; }}
 .omarchly-dashboard button.session-row:hover {{ background-image: none; background-color: {h_fill}; border-color: {h_border}; }}
+.omarchly-dashboard .meeting-card {{
+  border-left: 3px solid {accent}; border-radius: 0 {small_radius}px {small_radius}px 0;
+  background-image: none; background-color: {h_fill};
+  padding: {pad_x}px {page_x}px; margin: {xs}px 0 {gap}px 0;
+}}
+.omarchly-dashboard .meeting-card:hover {{ background-image: none; background-color: {s_fill}; }}
+.omarchly-dashboard .meeting-title {{ font-size: {heading}px; font-weight: 700; color: {bright}; }}
+.omarchly-dashboard .meeting-title.big {{ font-size: {display}px; }}
+.omarchly-dashboard .meeting-brief {{ color: {fg}; }}
+.omarchly-dashboard button.join {{ color: {accent}; border-color: {accent}; }}
+.omarchly-dashboard .avatar {{
+  min-width: 40px; min-height: 40px; border-radius: 999px;
+  background-image: none; background-color: {s_fill}; border: 1px solid {n_border};
+  color: {bright}; font-weight: 700;
+}}
+.omarchly-dashboard .prev-title {{ margin-top: {xs}px; }}
+.omarchly-dashboard .prev-meeting {{
+  background-image: none; background-color: transparent;
+  border: 1px solid {n_border}; border-radius: {small_radius}px; padding: {pad_y}px {pad_x}px;
+}}
+.omarchly-dashboard button.prev-meeting:hover {{ background-image: none; background-color: {h_fill}; border-color: {h_border}; }}
+.omarchly-dashboard .account-card {{ padding: {pad_x}px; }}
+.omarchly-dashboard .account-icon {{
+  min-width: 40px; min-height: 40px; border-radius: {small_radius}px;
+  background-image: none; background-color: {s_fill}; font-size: {heading}px;
+}}
+.omarchly-dashboard .account-glyph {{ color: {accent}; }}
 .omarchly-dashboard dropdown arrow, .omarchly-dashboard menubutton arrow {{ color: {muted}; min-width: {small}px; min-height: {small}px; }}
 
 .omarchly-dashboard spinbutton {{

@@ -112,6 +112,14 @@ struct DashState {
     fast_ref: String,
     reasoning_ref: String,
     meetings: Vec<Meeting>,
+    /// The last 90 days' meetings, for "previous meetings" with someone.
+    past: Vec<Meeting>,
+    /// Briefs by meeting id (as they're written), and which are being written.
+    briefs: std::collections::HashMap<String, String>,
+    briefs_writing: std::collections::HashSet<String>,
+    brief_errors: std::collections::HashMap<String, String>,
+    /// The meeting page's meeting.
+    open_meeting: Option<String>,
     linked: bool,
     meetings_error: Option<String>,
     sessions: Vec<SessionRecord>,
@@ -142,6 +150,10 @@ pub struct Dashboard {
     start_btn: gtk::Button,
     home_visible: gtk::Switch,
     meetings_box: gtk::Box,
+    /// The meeting page, rebuilt for each meeting.
+    mv_box: gtk::Box,
+    /// Profile > Connected accounts.
+    p_accounts: gtk::Box,
     search: gtk::SearchEntry,
     sessions_box: gtk::Box,
 
@@ -343,6 +355,18 @@ fn page(title: &str, subtitle: &str) -> (gtk::ScrolledWindow, gtk::Box) {
     (scroll, content)
 }
 
+/// A pill that opens a meeting link.
+fn join_button(link: &str, text: &str) -> gtk::Button {
+    let join = gtk::Button::with_label(text);
+    join.add_css_class("pill");
+    join.add_css_class("join");
+    join.set_valign(gtk::Align::Center);
+    join.set_tooltip_text(Some(link));
+    let link = link.to_string();
+    join.connect_clicked(move |_| open_uri(&link));
+    join
+}
+
 fn open_uri(uri: &str) {
     let _ = std::process::Command::new("xdg-open").arg(uri).spawn().map(|mut c| {
         std::thread::spawn(move || {
@@ -393,6 +417,11 @@ fn day_label(unix: i64) -> String {
         1 => "Yesterday".into(),
         _ => dt.format("%a, %b %-d").map(|s| s.to_string()).unwrap_or_default(),
     }
+}
+
+/// "Thu 10 Dec, 10:00", for earlier meetings.
+fn day_clock(unix: i64) -> String {
+    glib::DateTime::from_unix_local(unix).ok().and_then(|d| d.format("%a %d %b, %H:%M").ok()).map(|s| s.to_string()).unwrap_or_default()
 }
 
 fn clock(unix: i64) -> String {
@@ -451,6 +480,8 @@ impl Dashboard {
             start_btn: gtk::Button::with_label("Start session"),
             home_visible: switch(),
             meetings_box: gtk::Box::new(gtk::Orientation::Vertical, 6),
+            mv_box: gtk::Box::new(gtk::Orientation::Vertical, 12),
+            p_accounts: gtk::Box::new(gtk::Orientation::Vertical, 6),
             search: gtk::SearchEntry::builder().placeholder_text("Search sessions, transcripts and notes").hexpand(true).build(),
             sessions_box: gtk::Box::new(gtk::Orientation::Vertical, 2),
             sv_title: label("", &["page-title"]),
@@ -537,6 +568,11 @@ impl Dashboard {
                 fast_ref: String::new(),
                 reasoning_ref: String::new(),
                 meetings: Vec::new(),
+                past: Vec::new(),
+                briefs: Default::default(),
+                briefs_writing: Default::default(),
+                brief_errors: Default::default(),
+                open_meeting: None,
                 linked: false,
                 meetings_error: None,
                 sessions: Vec::new(),
@@ -614,7 +650,7 @@ impl Dashboard {
     pub fn page(&self) -> String {
         match self.stack.visible_child_name().as_deref() {
             Some("settings") => self.settings_stack.visible_child_name().map(|n| n.to_string()).unwrap_or_else(|| "general".into()),
-            Some("session") | None => "home".into(),
+            Some("session") | Some("meeting") | None => "home".into(),
             Some(other) => other.to_string(),
         }
     }
@@ -646,7 +682,7 @@ impl Dashboard {
             self.edit_mode(Some(editing.unwrap_or(current)));
         }
         for (name, b) in self.nav.borrow().iter() {
-            if name == id || (id == "session" && name == "home") {
+            if name == id || ((id == "session" || id == "meeting") && name == "home") {
                 b.add_css_class("selected");
             } else {
                 b.remove_css_class("selected");
@@ -705,6 +741,7 @@ impl Dashboard {
 
         self.stack.add_named(&self.build_home(), Some("home"));
         self.stack.add_named(&self.build_session(), Some("session"));
+        self.stack.add_named(&self.build_meeting(), Some("meeting"));
         self.stack.add_named(&self.build_modes(), Some("modes"));
         self.settings_stack.add_named(&self.build_general(), Some("general"));
         self.settings_stack.add_named(&self.build_calendar(), Some("calendar"));
@@ -762,7 +799,6 @@ impl Dashboard {
         top.append(&space);
         top.append(&self.start_btn);
         hero.append(&top);
-        hero.append(&label("UPCOMING MEETINGS", &["side-title"]));
         hero.append(&self.meetings_box);
         col.append(&hero);
 
@@ -1171,14 +1207,25 @@ impl Dashboard {
         c.append(&self.c_status);
 
         // --- Google sign-in ---
-        c.append(&label("Google Calendar", &["section-title"]));
-        c.append(&self.c_g_status);
-        let g_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let g_card = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        g_card.add_css_class("card");
+        g_card.add_css_class("account-card");
+        let g_icon = label("\u{f133}", &["account-icon"]);
+        g_icon.set_valign(gtk::Align::Center);
+        let g_text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        g_text.set_hexpand(true);
+        g_text.set_valign(gtk::Align::Center);
+        g_text.append(&label("Google Calendar", &["row-title"]));
+        g_text.append(&self.c_g_status);
         self.c_g_signin.add_css_class("primary");
         self.c_g_signout.add_css_class("danger");
-        g_row.append(&self.c_g_signin);
-        g_row.append(&self.c_g_signout);
-        c.append(&g_row);
+        self.c_g_signin.set_valign(gtk::Align::Center);
+        self.c_g_signout.set_valign(gtk::Align::Center);
+        g_card.append(&g_icon);
+        g_card.append(&g_text);
+        g_card.append(&self.c_g_signin);
+        g_card.append(&self.c_g_signout);
+        c.append(&g_card);
         let setup = gtk::Box::new(gtk::Orientation::Vertical, 8);
         setup.set_margin_top(8);
         setup.append(&wrapped(
@@ -1359,7 +1406,10 @@ impl Dashboard {
     }
 
     fn build_profile(self: &Rc<Self>) -> gtk::Widget {
-        let (scroll, c) = page("Profile", "Omarchly runs on your computer with your own keys, so there's no account. What you write here goes into every prompt so answers fit you.");
+        let (scroll, c) = page("Profile", "Omarchly runs on your computer with your own keys, so there's no Omarchly account. What you write here goes into every prompt so answers fit you.");
+        c.append(&label("Connected accounts", &["section-title"]));
+        c.append(&self.p_accounts);
+        self.render_accounts(&paths::load_secrets().google_account);
         c.append(&label("Name", &["section-title"]));
         c.append(&self.p_name);
         c.append(&label("About you", &["section-title"]));
@@ -1833,24 +1883,329 @@ impl Dashboard {
         let s = paths::load_secrets();
         let has_client = !s.google_client_id.trim().is_empty() && !s.google_client_secret.trim().is_empty();
         self.c_g_signin.set_label("\u{f1a0}  Sign in with Google");
-        self.c_g_signout.set_visible(!account.is_empty());
+        let signed_in = !account.is_empty();
+        self.c_g_signout.set_visible(signed_in);
+        self.c_g_signout.set_label("Disconnect");
+        self.c_g_signin.set_visible(!signed_in);
+        // Once connected, the setup is done; disconnecting brings it back.
+        self.c_g_setup.set_visible(!signed_in);
         self.c_g_setup.set_expanded(!has_client);
-        let text = match (account.is_empty(), error) {
+        let text = match (signed_in, error) {
             (_, Some(e)) => format!("\u{f071} {e}"),
-            (false, None) => format!("Signed in as {account}. Omarchly reads every calendar you have ticked in Google Calendar."),
-            (true, None) if has_client => "Not signed in. Your client is set up: click Sign in with Google.".into(),
-            (true, None) => "Not signed in. Do the one-time setup below, then sign in.".into(),
+            (true, None) => format!("Account connected: {account}"),
+            (false, None) if has_client => "Not connected. Your client is set up: click Sign in with Google.".into(),
+            (false, None) => "Not connected. Do the one-time setup below, then sign in.".into(),
         };
         self.c_g_status.set_text(&text);
-        if !account.is_empty() {
-            self.c_g_signin.set_label("Sign in again");
+        self.render_accounts(account);
+    }
+
+    /// The next meeting on Home, as on Cluely: when, the title, the brief
+    /// (or the invite text) and Join. Click it for the meeting page.
+    fn meeting_card(self: &Rc<Self>, m: &Meeting, st: &DashState, now: jiff::Timestamp, tz: &jiff::tz::TimeZone) -> gtk::Widget {
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        card.add_css_class("meeting-card");
+        let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let when = label(&calendar::when_label(m, now, tz), &["muted", "small"]);
+        when.set_hexpand(true);
+        top.append(&when);
+        if let Some(link) = &m.link {
+            top.append(&join_button(link, "\u{f03d}  Join meeting"));
+        }
+        card.append(&top);
+        let title = label(&m.title, &["meeting-title"]);
+        title.set_wrap(true);
+        card.append(&title);
+        let brief = st.briefs.get(&m.id).cloned().unwrap_or_default();
+        let text = if !brief.trim().is_empty() {
+            brief
+        } else if st.briefs_writing.contains(&m.id) {
+            "Writing a brief\u{2026}".into()
+        } else {
+            m.description.lines().map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ")
+        };
+        if !text.trim().is_empty() {
+            let b = wrapped(&text, &["meeting-brief"]);
+            b.set_lines(4);
+            b.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            card.append(&b);
+        }
+        let bottom = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let my_name = st.config.profile.name.trim().to_string();
+        let people = omarchly_core::meetings::others(m, &paths::load_secrets().google_account)
+            .into_iter()
+            .filter(|a| my_name.is_empty() || !a.name.trim().eq_ignore_ascii_case(&my_name))
+            .count();
+        let who = label(
+            &if people > 0 { format!("\u{f0c0}  {people} {}", if people == 1 { "other person" } else { "other people" }) } else { String::new() },
+            &["muted", "small"],
+        );
+        who.set_hexpand(true);
+        who.set_xalign(0.0);
+        bottom.append(&who);
+        // The whole card opens the meeting; this is the same for the keyboard.
+        let details = gtk::Button::with_label("Details \u{f054}");
+        details.add_css_class("link");
+        let (d, id) = (self.clone(), m.id.clone());
+        details.connect_clicked(move |_| d.open_meeting(&id));
+        bottom.append(&details);
+        card.append(&bottom);
+        card.set_tooltip_text(Some("Open the meeting: the brief, the people and earlier meetings with them"));
+        let click = gtk::GestureClick::new();
+        let (d, id) = (self.clone(), m.id.clone());
+        click.connect_released(move |g, _, _, _| {
+            g.set_state(gtk::EventSequenceState::Claimed);
+            d.open_meeting(&id);
+        });
+        card.add_controller(click);
+        card.set_cursor_from_name(Some("pointer"));
+        card.upcast()
+    }
+
+    fn build_meeting(self: &Rc<Self>) -> gtk::Widget {
+        let (scroll, content) = page("", "");
+        if let Some(first) = content.first_child() {
+            content.remove(&first);
+        }
+        let back = gtk::Button::with_label("\u{f060} Home");
+        back.set_halign(gtk::Align::Start);
+        back.add_css_class("pill");
+        content.append(&back);
+        content.append(&self.mv_box);
+        let d = self.clone();
+        back.connect_clicked(move |_| d.go("home"));
+        scroll.upcast()
+    }
+
+    fn open_meeting(self: &Rc<Self>, id: &str) {
+        self.state.borrow_mut().open_meeting = Some(id.to_string());
+        if self.state.borrow().sessions.is_empty() {
+            self.state.borrow_mut().sessions = paths::list_sessions();
+        }
+        let cached = self.state.borrow().briefs.contains_key(id);
+        if !cached {
+            self.state.borrow_mut().briefs_writing.insert(id.to_string());
+            self.send(EngineCmd::MeetingBrief { id: id.to_string(), force: false });
+        }
+        self.render_meeting_page();
+        self.go("meeting");
+    }
+
+    /// The meeting page: when, Join, the brief, the people in the call with
+    /// earlier meetings and sessions with each, and the invite.
+    fn render_meeting_page(self: &Rc<Self>) {
+        clear(&self.mv_box);
+        let st = self.state.borrow();
+        let Some(id) = st.open_meeting.clone() else { return };
+        let Some(m) = st.meetings.iter().chain(st.past.iter()).find(|m| m.id == id).cloned() else {
+            self.mv_box.append(&label("That meeting isn't in your calendar any more.", &["muted"]));
+            return;
+        };
+        let (now, tz) = (jiff::Timestamp::now(), jiff::tz::TimeZone::system());
+        let me = paths::load_secrets().google_account;
+        let my_name = st.config.profile.name.clone();
+        let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let when = label(&calendar::when_label(&m, now, &tz), &["muted"]);
+        when.set_hexpand(true);
+        top.append(&when);
+        if let Some(link) = &m.link {
+            top.append(&join_button(link, "\u{f03d}  Join meeting"));
+        }
+        self.mv_box.append(&top);
+        let title = label(&m.title, &["meeting-title", "big"]);
+        title.set_wrap(true);
+        self.mv_box.append(&title);
+
+        // The brief.
+        let brief = st.briefs.get(&id).cloned().unwrap_or_default();
+        let writing = st.briefs_writing.contains(&id);
+        if !brief.trim().is_empty() {
+            let b = wrapped(&brief, &["meeting-brief"]);
+            b.set_selectable(true);
+            self.mv_box.append(&b);
+        } else if writing {
+            self.mv_box.append(&wrapped("Writing a brief from the invite and earlier meetings\u{2026}", &["muted"]));
+        }
+        if let Some(e) = st.brief_errors.get(&id) {
+            self.mv_box.append(&wrapped(&format!("\u{f071} Couldn't write the brief: {e}"), &["warn", "small"]));
+        }
+        let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let rewrite = gtk::Button::with_label(if brief.trim().is_empty() { "Write a brief" } else { "Rewrite the brief" });
+        rewrite.add_css_class("link");
+        rewrite.set_sensitive(!writing);
+        let (d, id2) = (self.clone(), id.clone());
+        rewrite.connect_clicked(move |_| {
+            {
+                let mut st = d.state.borrow_mut();
+                st.briefs.remove(&id2);
+                st.brief_errors.remove(&id2);
+                st.briefs_writing.insert(id2.clone());
+            }
+            d.send(EngineCmd::MeetingBrief { id: id2.clone(), force: true });
+            d.render_meeting_page();
+        });
+        actions.append(&rewrite);
+        let soon = m.start.as_second() - now.as_second() < 15 * 60 && m.end > now;
+        if soon && !st.listening {
+            let start = gtk::Button::with_label("Start Omarchly for this meeting");
+            start.add_css_class("primary");
+            let d = self.clone();
+            start.connect_clicked(move |_| {
+                d.act("show-overlay");
+                d.send(EngineCmd::Listen(Switch::On));
+            });
+            actions.append(&start);
+        }
+        self.mv_box.append(&actions);
+
+        // People in this call.
+        self.mv_box.append(&label("People in this call", &["section-title"]));
+        // iCal feeds don't mark you; your Profile name finds you there.
+        let people: Vec<_> = omarchly_core::meetings::others(&m, &me)
+            .into_iter()
+            .filter(|a| my_name.trim().is_empty() || !a.name.trim().eq_ignore_ascii_case(my_name.trim()))
+            .collect();
+        if people.is_empty() {
+            self.mv_box.append(&label("Nobody else is on the invite.", &["muted"]));
+        }
+        for a in people {
+            let name = omarchly_core::meetings::display_name(a);
+            let person = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            let avatar = label(&omarchly_core::meetings::initials(&name), &["avatar"]);
+            avatar.set_valign(gtk::Align::Start);
+            person.append(&avatar);
+            let info = gtk::Box::new(gtk::Orientation::Vertical, 2);
+            info.set_hexpand(true);
+            let name_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            name_row.append(&label(&name, &["row-title"]));
+            if a.organizer {
+                name_row.append(&label("Organizer", &["badge"]));
+            }
+            let r = omarchly_core::meetings::response_label(&a.response);
+            if !r.is_empty() {
+                name_row.append(&label(r, &["muted", "small"]));
+            }
+            info.append(&name_row);
+            let mut line = a.email.clone();
+            if let Some(org) = omarchly_core::meetings::org_domain(&a.email) {
+                line.push_str(&format!("  \u{2022}  {org}"));
+            }
+            let l = label(&line, &["muted", "small"]);
+            l.set_selectable(true);
+            info.append(&l);
+            // Earlier meetings with them: Omarchly sessions, then calendar events.
+            let sessions: Vec<&SessionRecord> = st.sessions.iter().filter(|r| r.with_person(&a.email)).collect();
+            let calendar_only: Vec<&Meeting> = omarchly_core::meetings::previous_with(&a.email, &st.past)
+                .into_iter()
+                .filter(|p| p.id != m.id && !sessions.iter().any(|r| r.meeting.as_ref().is_some_and(|x| x.id == p.id)))
+                .collect();
+            let total = sessions.len() + calendar_only.len();
+            if total > 0 {
+                info.append(&label("Previous meetings", &["muted", "small", "prev-title"]));
+                for r in sessions.iter().take(5) {
+                    let b = gtk::Button::new();
+                    b.add_css_class("prev-meeting");
+                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                    let col = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                    col.set_hexpand(true);
+                    let t = label(&r.display_title(), &["row-title"]);
+                    t.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    col.append(&t);
+                    col.append(&label(&format!("{} \u{2022} Omarchly session", day_clock(r.started_unix)), &["muted", "small"]));
+                    row.append(&col);
+                    row.append(&label("\u{f054}", &["muted"]));
+                    b.set_child(Some(&row));
+                    let (d, sid) = (self.clone(), r.id.clone());
+                    b.connect_clicked(move |_| d.open_session(&sid));
+                    info.append(&b);
+                }
+                for p in calendar_only.iter().take(5) {
+                    let row = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                    row.add_css_class("prev-meeting");
+                    let t = label(&p.title, &["row-title"]);
+                    t.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                    row.append(&t);
+                    row.append(&label(&p.start.to_zoned_datetime(tz.clone()).strftime("%a %d %b, %H:%M").to_string(), &["muted", "small"]));
+                    info.append(&row);
+                }
+                info.append(&label(&format!("{total} total"), &["muted", "small"]));
+            }
+            person.append(&info);
+            self.mv_box.append(&person);
+        }
+
+        // The invite itself.
+        if !m.location.trim().is_empty() || !m.description.trim().is_empty() {
+            self.mv_box.append(&label("From the invite", &["section-title"]));
+            if !m.location.trim().is_empty() {
+                self.mv_box.append(&wrapped(&format!("\u{f3c5}  {}", m.location.trim()), &["small"]));
+            }
+            if !m.description.trim().is_empty() {
+                let dsc = wrapped(m.description.trim(), &["small"]);
+                dsc.set_selectable(true);
+                self.mv_box.append(&dsc);
+            }
         }
     }
 
-    pub fn set_meetings(&self, linked: bool, result: Result<Vec<Meeting>, String>) {
+    /// A meeting brief arrived (or is arriving) from the engine.
+    pub fn set_brief(self: &Rc<Self>, id: &str, text: &str, done: bool, error: Option<&str>) {
+        {
+            let mut st = self.state.borrow_mut();
+            if !text.trim().is_empty() {
+                st.briefs.insert(id.to_string(), text.to_string());
+            }
+            if done {
+                st.briefs_writing.remove(id);
+            } else {
+                st.briefs_writing.insert(id.to_string());
+            }
+            match error {
+                Some(e) => {
+                    st.brief_errors.insert(id.to_string(), e.to_string());
+                }
+                None => {
+                    st.brief_errors.remove(id);
+                }
+            }
+        }
+        self.render_meetings();
+        if self.state.borrow().open_meeting.as_deref() == Some(id) && self.stack.visible_child_name().as_deref() == Some("meeting") {
+            self.render_meeting_page();
+        }
+    }
+
+    /// Profile > Connected accounts.
+    fn render_accounts(&self, account: &str) {
+        clear(&self.p_accounts);
+        if account.is_empty() {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            row.append(&label("No accounts connected.", &["muted"]));
+            let connect = gtk::Button::with_label("\u{f067}  Connect account");
+            connect.add_css_class("link");
+            let (stack, settings) = (self.stack.clone(), self.settings_stack.clone());
+            connect.connect_clicked(move |_| {
+                settings.set_visible_child_name("calendar");
+                stack.set_visible_child_name("settings");
+            });
+            row.append(&connect);
+            self.p_accounts.append(&row);
+            return;
+        }
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        row.append(&label("\u{f1a0}", &["account-glyph"]));
+        let t = label(&format!("Google \u{2022} {account}"), &["row-title"]);
+        t.set_hexpand(true);
+        row.append(&t);
+        row.append(&label("Calendar", &["badge"]));
+        self.p_accounts.append(&row);
+    }
+
+    pub fn set_meetings(self: &Rc<Self>, linked: bool, result: Result<Vec<Meeting>, String>, past: Vec<Meeting>) {
         {
             let mut st = self.state.borrow_mut();
             st.linked = linked;
+            st.past = past;
             match result {
                 Ok(list) => {
                     st.meetings = list;
@@ -1860,9 +2215,12 @@ impl Dashboard {
             }
         }
         self.render_meetings();
+        if self.stack.visible_child_name().as_deref() == Some("meeting") {
+            self.render_meeting_page();
+        }
     }
 
-    fn render_meetings(&self) {
+    fn render_meetings(self: &Rc<Self>) {
         let st = self.state.borrow();
         let now = jiff::Timestamp::now();
         let tz = jiff::tz::TimeZone::system();
@@ -1880,6 +2238,7 @@ impl Dashboard {
                 stack.set_visible_child_name("settings");
             });
             row.append(&link);
+            self.meetings_box.prepend(&label("UPCOMING MEETINGS", &["side-title"]));
             self.meetings_box.append(&row);
             self.c_status.set_text("Not connected.");
             self.c_list.append(&label("Connect a calendar to see meetings here.", &["muted"]));
@@ -1896,27 +2255,41 @@ impl Dashboard {
             self.meetings_box.append(&label("No upcoming meetings.", &["muted"]));
             self.c_list.append(&label("No upcoming meetings.", &["muted"]));
         }
-        for (i, m) in st.meetings.iter().enumerate() {
-            for (target, limit) in [(&self.meetings_box, 4), (&self.c_list, 30)] {
-                if i >= limit {
-                    continue;
-                }
-                let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-                let t = label(&m.title, &["row-title"]);
-                t.set_hexpand(true);
-                t.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                row.append(&t);
-                row.append(&label(&calendar::when_label(m, now, &tz), &["muted", "small"]));
-                if let Some(link) = &m.link {
-                    let join = gtk::Button::with_label("Join");
-                    join.add_css_class("pill");
-                    join.set_tooltip_text(Some(link));
-                    let link = link.clone();
-                    join.connect_clicked(move |_| open_uri(&link));
-                    row.append(&join);
-                }
-                target.append(&row);
+        // Home: the next meeting as a card with its brief, then the rest.
+        let next = omarchly_core::meetings::next_meeting(&st.meetings, now).cloned();
+        if let Some(m) = &next {
+            self.meetings_box.append(&self.meeting_card(m, &st, now, &tz));
+        }
+        let rest: Vec<&Meeting> = st.meetings.iter().filter(|m| Some(&m.id) != next.as_ref().map(|n| &n.id)).take(4).collect();
+        if !rest.is_empty() {
+            self.meetings_box.append(&label("LATER", &["side-title"]));
+        }
+        for m in rest {
+            let b = gtk::Button::new();
+            b.add_css_class("session-row");
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            let t = label(&m.title, &["row-title"]);
+            t.set_hexpand(true);
+            t.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            row.append(&t);
+            row.append(&label(&calendar::when_label(m, now, &tz), &["muted", "small"]));
+            b.set_child(Some(&row));
+            let (d, id) = (self.clone(), m.id.clone());
+            b.connect_clicked(move |_| d.open_meeting(&id));
+            self.meetings_box.append(&b);
+        }
+        // Settings > Calendar: the plain list.
+        for m in st.meetings.iter().take(30) {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            let t = label(&m.title, &["row-title"]);
+            t.set_hexpand(true);
+            t.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            row.append(&t);
+            row.append(&label(&calendar::when_label(m, now, &tz), &["muted", "small"]));
+            if let Some(link) = &m.link {
+                row.append(&join_button(link, "Join"));
             }
+            self.c_list.append(&row);
         }
     }
 

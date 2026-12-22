@@ -6,7 +6,7 @@
 //! Only reading calendars is asked for (`calendar.readonly`), plus the
 //! account's email address to show who is signed in.
 
-use crate::calendar::{meeting_link, Meeting};
+use crate::calendar::{meeting_link, Attendee, Meeting};
 use base64::Engine as _;
 use jiff::{civil::Date, tz::TimeZone, Timestamp};
 use serde_json::Value;
@@ -268,7 +268,36 @@ pub fn meetings_from_events(reply: &Value, now: Timestamp, tz: &TimeZone) -> Vec
             .map(str::to_string)
             .unwrap_or_else(|| s("hangoutLink"));
         let title = s("summary");
+        let organizer = e.pointer("/organizer/email").and_then(Value::as_str).unwrap_or_default().to_string();
+        let mut attendees: Vec<Attendee> = e
+            .get("attendees")
+            .and_then(Value::as_array)
+            .map(|list| {
+                list.iter()
+                    .filter(|p| p.get("resource").and_then(Value::as_bool) != Some(true))
+                    .map(|p| {
+                        let g = |k: &str| p.get(k).and_then(Value::as_str).unwrap_or_default().to_string();
+                        let email = g("email");
+                        Attendee {
+                            name: g("displayName"),
+                            organizer: p.get("organizer").and_then(Value::as_bool) == Some(true) || (!organizer.is_empty() && email.eq_ignore_ascii_case(&organizer)),
+                            me: p.get("self").and_then(Value::as_bool) == Some(true),
+                            response: g("responseStatus"),
+                            email,
+                        }
+                    })
+                    .filter(|a| !a.email.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        // An event you made alone has no attendee list; the organizer is still someone.
+        if attendees.is_empty() && !organizer.is_empty() {
+            let me = e.pointer("/organizer/self").and_then(Value::as_bool) == Some(true);
+            let name = e.pointer("/organizer/displayName").and_then(Value::as_str).unwrap_or_default().to_string();
+            attendees.push(Attendee { name, email: organizer.clone(), response: "accepted".into(), organizer: true, me });
+        }
         out.push(Meeting {
+            id: s("id"),
             title: if title.trim().is_empty() { "Untitled meeting".into() } else { title.trim().to_string() },
             start,
             end,
@@ -276,6 +305,7 @@ pub fn meetings_from_events(reply: &Value, now: Timestamp, tz: &TimeZone) -> Vec
             location: s("location").trim().to_string(),
             link: meeting_link(&video, &s("location"), "", &s("description")),
             description: s("description").trim().to_string(),
+            attendees,
         });
     }
     out
@@ -350,7 +380,11 @@ mod tests {
             {"summary": "Standup", "start": {"dateTime": "2026-12-22T10:00:00+05:30"}, "end": {"dateTime": "2026-12-22T10:15:00+05:30"},
              "conferenceData": {"entryPoints": [{"entryPointType": "phone", "uri": "tel:+1"}, {"entryPointType": "video", "uri": "https://meet.google.com/abc-defg-hij"}]}},
             {"summary": "Design review", "start": {"dateTime": "2026-12-22T11:00:00Z"}, "end": {"dateTime": "2026-12-22T12:00:00Z"},
-             "description": "Join https://zoom.us/j/123 please"},
+             "description": "Join https://zoom.us/j/123 please", "id": "dr1",
+             "organizer": {"email": "lead@acme.com"},
+             "attendees": [{"email": "me@gmail.com", "self": true, "responseStatus": "accepted"},
+                           {"email": "lead@acme.com", "displayName": "Lead", "responseStatus": "accepted"},
+                           {"email": "room@resource.calendar.google.com", "resource": true}]},
             {"summary": "Declined", "start": {"dateTime": "2026-12-22T13:00:00Z"}, "end": {"dateTime": "2026-12-22T14:00:00Z"},
              "attendees": [{"email": "me@gmail.com", "self": true, "responseStatus": "declined"}]},
             {"summary": "Office", "eventType": "workingLocation", "start": {"date": "2026-12-22"}, "end": {"date": "2026-12-23"}},
@@ -362,6 +396,9 @@ mod tests {
         // Standup was at 04:30 UTC, so it's over.
         assert_eq!(titles, vec!["Design review", "Offsite"]);
         assert_eq!(m[0].link.as_deref(), Some("https://zoom.us/j/123"));
+        assert_eq!(m[0].id, "dr1");
+        assert_eq!(m[0].attendees.len(), 2);
+        assert!(m[0].attendees[0].me && m[0].attendees[1].organizer);
         assert!(m[1].all_day);
         let early = meetings_from_events(&reply, "2026-12-22T04:00:00Z".parse().unwrap(), &tz);
         assert_eq!(early[0].link.as_deref(), Some("https://meet.google.com/abc-defg-hij"));

@@ -58,6 +58,8 @@ pub enum EngineCmd {
     /// Sign in with Google in the browser to read your calendars.
     GoogleSignIn,
     GoogleSignOut,
+    /// Write (or fetch the saved) brief for a meeting; `force` rewrites it.
+    MeetingBrief { id: String, force: bool },
     /// A mode was saved or deleted in the dashboard.
     ModesChanged,
     Quit(async_channel::Sender<()>),
@@ -129,7 +131,10 @@ pub enum UiEvent {
     SessionReply { id: String, kind: String, text: String, done: bool, error: Option<String> },
     /// The microphone test's level; None when the test stops.
     MicLevel(Option<f32>),
-    Meetings { linked: bool, result: Result<Vec<Meeting>, String> },
+    /// Upcoming meetings, and the last 90 days' for "previous meetings".
+    Meetings { linked: bool, result: Result<Vec<Meeting>, String>, past: Vec<Meeting> },
+    /// A meeting's brief, as it's written.
+    MeetingBrief { id: String, text: String, done: bool, error: Option<String> },
     /// Google sign-in finished, or you signed out (`account` empty).
     GoogleAccount { account: String, error: Option<String> },
     /// Show the overlay (a reminder's "Start" was clicked).
@@ -153,7 +158,8 @@ enum SideMsg {
     Uploaded { id: u64, result: Result<String, String> },
     Discovered(Vec<Profile>, Vec<String>, Vec<ProviderInfo>),
     ModeFiles(String, Vec<Attachment>),
-    Meetings(Result<Vec<Meeting>, String>),
+    Meetings(Result<(Vec<Meeting>, Vec<Meeting>), String>),
+    BriefDone(String),
     /// (refresh token, email) from signing in with Google.
     GoogleSignedIn(Result<(String, String), String>),
     StartFromReminder,
@@ -204,6 +210,9 @@ pub struct Engine {
     last_calendar: Option<Instant>,
     /// Bumped by each Google sign-in, so an older one waiting on the browser gives up.
     google_attempt: Arc<std::sync::atomic::AtomicU64>,
+    past_meetings: Vec<Meeting>,
+    /// Briefs being written now, by meeting id.
+    briefs_running: std::collections::HashSet<String>,
     reminded: HashSet<String>,
     last_activity: Instant,
 }
@@ -256,6 +265,8 @@ impl Engine {
             meetings: Vec::new(),
             last_calendar: None,
             google_attempt: Arc::new(std::sync::atomic::AtomicU64::new(0)),
+            past_meetings: Vec::new(),
+            briefs_running: std::collections::HashSet::new(),
             reminded: HashSet::new(),
             last_activity: Instant::now(),
             mode,
@@ -338,7 +349,7 @@ impl Engine {
         self.discover();
         self.load_mode_files();
         if !self.calendar_linked() {
-            self.send(UiEvent::Meetings { linked: false, result: Ok(Vec::new()) });
+            self.send(UiEvent::Meetings { linked: false, result: Ok(Vec::new()), past: Vec::new() });
         }
         let mut tick = tokio::time::interval(Duration::from_millis(200));
         loop {
@@ -461,6 +472,7 @@ impl Engine {
             EngineCmd::RefreshCalendar => self.refresh_calendar(),
             EngineCmd::GoogleSignIn => self.google_sign_in(),
             EngineCmd::GoogleSignOut => self.google_sign_out(),
+            EngineCmd::MeetingBrief { id, force } => self.meeting_brief(id, force),
             EngineCmd::ModesChanged => {
                 self.custom_modes = compute_modes(&self.cfg);
                 self.mode_files_for.clear();
@@ -484,7 +496,7 @@ impl Engine {
         self.last_calendar = None;
         if !self.calendar_linked() {
             self.meetings.clear();
-            self.send(UiEvent::Meetings { linked: false, result: Ok(Vec::new()) });
+            self.send(UiEvent::Meetings { linked: false, result: Ok(Vec::new()), past: Vec::new() });
         }
         self.send_config(warning);
         self.discover();
@@ -649,10 +661,25 @@ impl Engine {
                 }
             }
             SideMsg::Meetings(result) => {
-                if let Ok(list) = &result {
-                    self.meetings = list.clone();
+                let result = match result {
+                    Ok((upcoming, past)) => {
+                        self.meetings = upcoming.clone();
+                        self.past_meetings = past;
+                        Ok(upcoming)
+                    }
+                    Err(e) => Err(e),
+                };
+                self.send(UiEvent::Meetings { linked: true, result, past: self.past_meetings.clone() });
+                // A brief for the next meeting, before it starts.
+                if self.cfg.calendar.briefs {
+                    if let Some(next) = omarchly_core::meetings::next_meeting(&self.meetings, jiff::Timestamp::now()) {
+                        let id = next.id.clone();
+                        self.meeting_brief(id, false);
+                    }
                 }
-                self.send(UiEvent::Meetings { linked: true, result });
+            }
+            SideMsg::BriefDone(id) => {
+                self.briefs_running.remove(&id);
             }
             SideMsg::GoogleSignedIn(result) => match result {
                 Ok((refresh, email)) => {
@@ -724,7 +751,110 @@ impl Engine {
             }
         }
         self.last_activity = Instant::now();
+        self.attach_meeting();
         self.send(UiEvent::Listening(self.listening()));
+    }
+
+    /// A session started during a calendar meeting (or just before it)
+    /// belongs to it: it's named after it, and answers know who's there.
+    fn attach_meeting(&mut self) {
+        if self.log.meeting.is_some() {
+            return;
+        }
+        let now = jiff::Timestamp::now();
+        let Some(m) = omarchly_core::meetings::current_meeting(&self.meetings, now) else { return };
+        let brief = paths::load_briefs().get(&m.id).map(|(_, t)| t.clone()).unwrap_or_default();
+        let when = calendar::when_label(m, now, &jiff::tz::TimeZone::system());
+        self.log.meeting = Some(sessions::MeetingRef {
+            id: m.id.clone(),
+            title: m.title.clone(),
+            when,
+            attendees: m.attendees.clone(),
+            description: m.description.clone(),
+            brief,
+        });
+        self.send(UiEvent::Notice(format!("Session for \u{201c}{}\u{201d} from your calendar.", m.title)));
+    }
+
+    fn meeting_context(&self, m: Option<&sessions::MeetingRef>) -> String {
+        m.map(|m| omarchly_core::meetings::meeting_context(&m.title, &m.when, &m.attendees, &m.description, &m.brief)).unwrap_or_default()
+    }
+
+    /// A short brief before a meeting, written with the fast model from the
+    /// invite, the people and earlier sessions with them; saved, so it's
+    /// written once per version of the meeting.
+    fn meeting_brief(&mut self, id: String, force: bool) {
+        let Some(m) = self.meetings.iter().chain(self.past_meetings.iter()).find(|m| m.id == id).cloned() else {
+            self.send(UiEvent::MeetingBrief { id, text: String::new(), done: true, error: Some("That meeting isn't in your calendar any more.".into()) });
+            return;
+        };
+        let key = omarchly_core::meetings::brief_key(&m);
+        if !force {
+            if let Some((k, text)) = paths::load_briefs().get(&id) {
+                if *k == key {
+                    let text = text.clone();
+                    self.send(UiEvent::MeetingBrief { id, text, done: true, error: None });
+                    return;
+                }
+            }
+        }
+        if !self.briefs_running.insert(id.clone()) {
+            return;
+        }
+        let profile = match models::resolve(&self.cfg, &self.cfg.ai.fast_model) {
+            Ok(p) => p,
+            Err(e) => {
+                self.briefs_running.remove(&id);
+                return self.send(UiEvent::MeetingBrief { id, text: String::new(), done: true, error: Some(e) });
+            }
+        };
+        // What earlier meetings with these people were about.
+        let me = self.secrets.google_account.clone();
+        let people: Vec<String> = omarchly_core::meetings::others(&m, &me).iter().map(|a| a.email.clone()).collect();
+        let mut history = Vec::new();
+        for rec in paths::list_sessions().iter().filter(|r| people.iter().any(|e| r.with_person(e))).take(5) {
+            history.push(format!("- {} ({}): {}", rec.display_title(), rec.started, rec.overview.trim()));
+        }
+        for p in self.past_meetings.iter().filter(|p| p.id != m.id && people.iter().any(|e| p.attendees.iter().any(|a| a.email.eq_ignore_ascii_case(e)))).take(8) {
+            history.push(format!("- calendar: {} on {}", p.title, p.start.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%a %d %b")));
+        }
+        let when = calendar::when_label(&m, jiff::Timestamp::now(), &jiff::tz::TimeZone::system());
+        let about = prompts::about_user(&self.cfg.profile.name, &self.cfg.profile.about);
+        let system = format!(
+            "You are Omarchly, a meeting assistant. You prepare short, factual briefs before meetings.{about}{}",
+            if self.cfg.assistant.answer_language.trim().is_empty() { String::new() } else { format!("\nWrite in {}.", self.cfg.assistant.answer_language.trim()) }
+        );
+        let user_text = omarchly_core::meetings::brief_request(&m, &when, &me, &history.join("\n"));
+        let req = AiRequest { system, history: Vec::new(), user_text, image: None, effort: "low".into(), files: Vec::new(), files_intro: String::new(), code_execution: false };
+        let (client, cfg, secrets, creds, ui, tx) = (self.client.clone(), self.cfg.clone(), self.secrets.clone(), self.creds.clone(), self.ui.clone(), self.side_tx.clone());
+        tokio::spawn(async move {
+            let mut text = String::new();
+            let mut last_sent = Instant::now();
+            let (ui2, id2) = (ui.clone(), id.clone());
+            let mut on_event = |ev: AiEvent| {
+                if let AiEvent::Text(t) = ev {
+                    text.push_str(&t);
+                    if last_sent.elapsed() > Duration::from_millis(150) {
+                        last_sent = Instant::now();
+                        let _ = ui2.try_send(UiEvent::MeetingBrief { id: id2.clone(), text: text.clone(), done: false, error: None });
+                    }
+                }
+            };
+            match ai::stream(&client, &cfg, &profile, &secrets, &creds, &req, &mut on_event).await {
+                Ok(r) => {
+                    let reply = if r.text.trim().is_empty() { text.clone() } else { r.text };
+                    let reply = reply.trim().to_string();
+                    if !reply.is_empty() {
+                        paths::save_brief(&id, &key, &reply);
+                    }
+                    let _ = ui.try_send(UiEvent::MeetingBrief { id: id.clone(), text: reply, done: true, error: None });
+                }
+                Err(e) => {
+                    let _ = ui.try_send(UiEvent::MeetingBrief { id: id.clone(), text, done: true, error: Some(e) });
+                }
+            }
+            let _ = tx.send(SideMsg::BriefDone(id));
+        });
     }
 
     fn stop_listening(&mut self) {
@@ -863,7 +993,7 @@ impl Engine {
         }
 
         let mode = prompts::find_mode(&self.mode, &self.custom_modes);
-        let about = prompts::about_user(&self.cfg.profile.name, &self.cfg.profile.about);
+        let about = prompts::about_user(&self.cfg.profile.name, &self.cfg.profile.about) + &self.meeting_context(self.log.meeting.as_ref());
         let personality = prompts::find_personality(&self.cfg.assistant.personality, &paths::load_personalities());
         let system = prompts::system_prompt(&mode, &personality, &paths::load_context_docs(), &self.cfg.assistant.answer_language, &about);
         let notes_sections = mode.notes.clone();
@@ -1039,7 +1169,7 @@ impl Engine {
 
     fn refresh_calendar(&mut self) {
         if !self.calendar_linked() {
-            self.send(UiEvent::Meetings { linked: false, result: Ok(Vec::new()) });
+            self.send(UiEvent::Meetings { linked: false, result: Ok(Vec::new()), past: Vec::new() });
             return;
         }
         self.last_calendar = Some(Instant::now());
@@ -1050,21 +1180,25 @@ impl Engine {
             (g.google_client_id.trim().to_string(), g.google_client_secret.trim().to_string(), g.google_refresh_token.trim().to_string())
         });
         tokio::spawn(async move {
-            let mut list = Vec::new();
+            let (mut list, mut past) = (Vec::new(), Vec::new());
             let mut errors = Vec::new();
             if let Some(url) = ics_url {
                 match ics_meetings(&client, url, days).await {
-                    Ok(m) => list = m,
+                    Ok((m, p)) => (list, past) = (m, p),
                     Err(e) => errors.push(e),
                 }
             }
             if let Some((id, secret, refresh)) = google {
                 match google_meetings(&client, &id, &secret, &refresh, days).await {
-                    Ok(m) => list = google::merge(list, m),
+                    Ok((m, p)) => {
+                        list = google::merge(list, m);
+                        past = google::merge(past, p);
+                    }
                     Err(e) => errors.push(e),
                 }
             }
-            let result = if errors.is_empty() { Ok(list) } else { Err(errors.join(" ")) };
+            past.reverse();
+            let result = if errors.is_empty() { Ok((list, past)) } else { Err(errors.join(" ")) };
             let _ = tx.send(SideMsg::Meetings(result));
         });
     }
@@ -1221,7 +1355,7 @@ impl Engine {
         };
         let modes = prompts::all_modes(&self.custom_modes);
         let mode = modes.iter().find(|m| m.label == rec.mode || m.name == rec.mode).cloned().unwrap_or_else(|| modes[0].clone());
-        let about = prompts::about_user(&self.cfg.profile.name, &self.cfg.profile.about);
+        let about = prompts::about_user(&self.cfg.profile.name, &self.cfg.profile.about) + &self.meeting_context(rec.meeting.as_ref());
         let personality = prompts::find_personality(&self.cfg.assistant.personality, &paths::load_personalities());
         let system = prompts::system_prompt(&mode, &personality, &paths::load_context_docs(), &self.cfg.assistant.answer_language, &about);
         let transcript: String = {
@@ -1284,6 +1418,8 @@ impl Engine {
                             }
                             SessionAsk::Title => {
                                 let (title, overview) = sessions::parse_title_reply(&reply);
+                                // A meeting's session keeps the meeting's name.
+                                let title = rec.meeting.as_ref().map(|m| m.title.trim().to_string()).filter(|t| !t.is_empty()).unwrap_or(title);
                                 if !title.is_empty() {
                                     rec.title = title;
                                     rec.overview = overview;
@@ -1421,7 +1557,7 @@ impl AnswerJob {
 
 // ----- calendars: an iCal link and Google sign-in -----
 
-async fn ics_meetings(client: &reqwest::Client, url: String, days: i64) -> Result<Vec<Meeting>, String> {
+async fn ics_meetings(client: &reqwest::Client, url: String, days: i64) -> Result<(Vec<Meeting>, Vec<Meeting>), String> {
     let resp = client.get(&url).send().await.map_err(|e| format!("Couldn't reach the calendar: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("The calendar address returned {} (check it in Settings > Calendar).", resp.status()));
@@ -1430,10 +1566,18 @@ async fn ics_meetings(client: &reqwest::Client, url: String, days: i64) -> Resul
     if !text.contains("BEGIN:VCALENDAR") {
         return Err("That address isn't an iCal feed (it should end in .ics).".to_string());
     }
-    tokio::task::spawn_blocking(move || calendar::upcoming(&text, jiff::Timestamp::now(), days, &jiff::tz::TimeZone::system()))
-        .await
-        .map_err(|e| e.to_string())
+    tokio::task::spawn_blocking(move || {
+        let (now, tz) = (jiff::Timestamp::now(), jiff::tz::TimeZone::system());
+        let mut past = omarchly_core::meetings::past_from_ics(&text, now, PAST_DAYS, &tz);
+        past.reverse();
+        (calendar::upcoming(&text, now, days, &tz), past)
+    })
+    .await
+    .map_err(|e| e.to_string())
 }
+
+/// How far back "previous meetings" look.
+const PAST_DAYS: i64 = 90;
 
 fn random_bytes(n: usize) -> Result<Vec<u8>, String> {
     use std::io::Read;
@@ -1551,7 +1695,7 @@ fn google_api_error(status: reqwest::StatusCode, body: &str) -> String {
     }
 }
 
-async fn google_meetings(client: &reqwest::Client, id: &str, secret: &str, refresh: &str, days: i64) -> Result<Vec<Meeting>, String> {
+async fn google_meetings(client: &reqwest::Client, id: &str, secret: &str, refresh: &str, days: i64) -> Result<(Vec<Meeting>, Vec<Meeting>), String> {
     let body = google::form(&[("client_id", id), ("client_secret", secret), ("refresh_token", refresh), ("grant_type", "refresh_token")]);
     let resp = client
         .post(google::TOKEN_URL)
@@ -1582,20 +1726,27 @@ async fn google_meetings(client: &reqwest::Client, id: &str, secret: &str, refre
     let list = get(format!("{}/users/me/calendarList?minAccessRole=reader&maxResults=250", google::API)).await?;
     let now = jiff::Timestamp::now();
     let until = jiff::Timestamp::from_second(now.as_second() + days * 86400).map_err(|e| e.to_string())?;
+    let since = jiff::Timestamp::from_second(now.as_second() - PAST_DAYS * 86400).map_err(|e| e.to_string())?;
     let tz = jiff::tz::TimeZone::system();
-    let mut all = Vec::new();
-    for cal in google::calendars_to_read(&list) {
-        let url = format!(
+    let events = |cal: &str, from: jiff::Timestamp, to: jiff::Timestamp| {
+        format!(
             "{}/calendars/{}/events?singleEvents=true&orderBy=startTime&maxResults=250&timeMin={}&timeMax={}",
             google::API,
-            google::enc(&cal),
-            google::enc(&now.to_string()),
-            google::enc(&until.to_string())
-        );
-        let reply = get(url).await?;
+            google::enc(cal),
+            google::enc(&from.to_string()),
+            google::enc(&to.to_string())
+        )
+    };
+    let (mut all, mut past) = (Vec::new(), Vec::new());
+    for cal in google::calendars_to_read(&list) {
+        let reply = get(events(&cal, now, until)).await?;
         all = google::merge(all, google::meetings_from_events(&reply, now, &tz));
+        // The last 90 days, for "previous meetings" with each person.
+        let reply = get(events(&cal, since, now)).await?;
+        let earlier: Vec<Meeting> = google::meetings_from_events(&reply, since, &tz).into_iter().filter(|m| m.start < now).collect();
+        past = google::merge(past, earlier);
     }
-    Ok(all)
+    Ok((all, past))
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
 //! Sessions: the live log the engine keeps, and the saved record the
 //! dashboard lists (`<id>.json`, with a readable `<id>.md` next to it).
 
+use crate::calendar::Attendee;
 use crate::transcript::{format_clock, Utterance};
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +25,21 @@ pub struct SessionLog {
     pub mode: String,
     pub exchanges: Vec<Exchange>,
     pub notes: Option<String>,
+    /// The calendar meeting this session belongs to, if any.
+    pub meeting: Option<MeetingRef>,
+}
+
+/// The calendar meeting a session was part of.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct MeetingRef {
+    pub id: String,
+    pub title: String,
+    /// When it was, as shown ("Friday 07:00").
+    pub when: String,
+    pub attendees: Vec<Attendee>,
+    pub description: String,
+    pub brief: String,
 }
 
 impl SessionLog {
@@ -50,6 +66,7 @@ impl SessionLog {
             transcript: transcript.to_vec(),
             exchanges: self.exchanges.clone(),
             notes: self.notes.clone(),
+            meeting: self.meeting.clone(),
             ..Default::default()
         }
     }
@@ -79,6 +96,9 @@ pub struct SessionRecord {
     pub notes: Option<String>,
     /// Notes you typed yourself in the dashboard.
     pub my_notes: String,
+    /// The calendar meeting it was part of.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meeting: Option<MeetingRef>,
 }
 
 impl SessionRecord {
@@ -105,11 +125,22 @@ impl SessionRecord {
         if self.notes.is_none() {
             self.notes = saved.notes.clone();
         }
+        if self.meeting.is_none() {
+            self.meeting = saved.meeting.clone();
+        }
+    }
+
+    /// Whether someone (by email) was invited to this session's meeting.
+    pub fn with_person(&self, email: &str) -> bool {
+        self.meeting.as_ref().is_some_and(|m| m.attendees.iter().any(|a| a.email.eq_ignore_ascii_case(email)))
     }
 
     pub fn display_title(&self) -> String {
         if !self.title.trim().is_empty() {
             return self.title.trim().to_string();
+        }
+        if let Some(m) = self.meeting.as_ref().filter(|m| !m.title.trim().is_empty()) {
+            return m.title.trim().to_string();
         }
         self.exchanges
             .iter()

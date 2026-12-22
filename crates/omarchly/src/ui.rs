@@ -100,6 +100,8 @@ pub struct Ui {
     pill_hide_btn: gtk::Button,
     panel_hidden: Cell<bool>,
     detect_btn: gtk::Button,
+    /// Finished meeting briefs, for a dashboard opened later.
+    briefs: RefCell<std::collections::HashMap<String, String>>,
     /// The pill and panel: "undetectable" draws their lining.
     outer: gtk::Box,
     stealth_badge: gtk::Label,
@@ -491,6 +493,7 @@ impl Ui {
             pill_hide_btn,
             panel_hidden: Cell::new(false),
             detect_btn,
+            briefs: RefCell::new(Default::default()),
             outer: outer.clone(),
             stealth_badge,
             capture_plugin: Cell::new(None),
@@ -1109,8 +1112,11 @@ impl Ui {
                     d.set_listening(st.listening);
                 }
                 d.set_credentials(&self.credentials.borrow());
-                if let Some(UiEvent::Meetings { linked, result }) = self.meetings.borrow().as_ref() {
-                    d.set_meetings(*linked, result.clone());
+                for (id, text) in self.briefs.borrow().iter() {
+                    d.set_brief(id, text, true, None);
+                }
+                if let Some(UiEvent::Meetings { linked, result, past }) = self.meetings.borrow().as_ref() {
+                    d.set_meetings(*linked, result.clone(), past.clone());
                 }
                 d.apply_palette(&self.palette(), &self.shell.borrow());
                 // Undetectable covers the dashboard too. Its window rule
@@ -1639,11 +1645,19 @@ impl Ui {
                     d.mic_level(level);
                 }
             }
-            UiEvent::Meetings { linked, result } => {
+            UiEvent::Meetings { linked, result, past } => {
                 if let Some(d) = self.dash() {
-                    d.set_meetings(linked, result.clone());
+                    d.set_meetings(linked, result.clone(), past.clone());
                 }
-                *self.meetings.borrow_mut() = Some(UiEvent::Meetings { linked, result });
+                *self.meetings.borrow_mut() = Some(UiEvent::Meetings { linked, result, past });
+            }
+            UiEvent::MeetingBrief { id, text, done, error } => {
+                if done {
+                    self.briefs.borrow_mut().insert(id.clone(), text.clone());
+                }
+                if let Some(d) = self.dash() {
+                    d.set_brief(&id, &text, done, error.as_deref());
+                }
             }
             UiEvent::GoogleAccount { account, error } => match self.dash() {
                 Some(d) => d.set_google(&account, error.as_deref()),

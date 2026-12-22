@@ -137,11 +137,13 @@ pub struct CalendarConfig {
     pub remind_minutes: u32,
     pub days_ahead: u32,
     pub refresh_minutes: u32,
+    /// Write a short AI brief for the next meeting by itself.
+    pub briefs: bool,
 }
 
 impl Default for CalendarConfig {
     fn default() -> Self {
-        CalendarConfig { remind_minutes: 2, days_ahead: 7, refresh_minutes: 10 }
+        CalendarConfig { remind_minutes: 2, days_ahead: 7, refresh_minutes: 10, briefs: true }
     }
 }
 

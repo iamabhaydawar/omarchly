@@ -51,6 +51,10 @@ Renderer screens include quick actions ("What should I say", "Follow-up", "Recap
 | Question box with Ctrl ↵ for Assist | ✅ | always visible under the answer; Enter asks, Ctrl+Enter assists |
 | "What should I say" | ✅ | the What should I say? button, `omarchly say` |
 | Follow-up questions, recap | ✅ | the quick actions row, `omarchly followups`, `omarchly recap` |
+| Next meeting with a brief on Home | ✅ | the next meeting as a card: when, title, an AI brief written with your fast model from the invite, the people and earlier meetings with them (cached per version of the meeting; `[calendar] briefs`), Join meeting, Details |
+| Meeting page, People in this call | ✅ | names (from the calendar, or made from the address), organizer, replies, email and organization domain, and Previous meetings per person: Omarchly sessions with them and calendar meetings from the last 90 days. Cluely also shows job titles and locations from a people-data service; Omarchly shows only what the invite and your history hold |
+| Sessions named after the calendar meeting | ✅ | a session started during a meeting (or up to 10 minutes before) takes its name and its people; answers get the meeting, the attendees, the invite and the brief as context |
+| Connected accounts | ✅ | Settings > Calendar: "Account connected: you@…" with Disconnect; Profile > Connected accounts |
 | Personalities | ✅ | answer styles: Default, Concise, Detailed, Friendly, Professional, Technical, Confident, plus your own (Settings > Profile); the menu next to Smart, `omarchly personality <name>` |
 | Meeting notes / summary / action items | ✅ | `SUPER+ALT+.`: summary, decisions, action items, open questions, a follow-up message draft |
 | Home dashboard and session history | ✅ | dashboard window: sessions grouped by day with AI titles and duration badges, search, and a session page with notes, transcript, answers, your own notes, copy, follow-up email, "ask about this meeting", rename and delete |

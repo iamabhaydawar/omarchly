@@ -180,6 +180,10 @@ Make a test folder with a CSV of a few thousand rows, an .xlsx with two sheets, 
 | do setup steps 1–5 (each Open button goes to the right Google Cloud page), then Choose the JSON file… | "Client saved. Now click Sign in with Google." |
 | Sign in with Google → pick your account → Advanced > Go to Omarchly → Continue | the browser tab says "Signed in"; the page says "Signed in as you@…", and meetings from all your ticked calendars appear (no holidays, no declined ones) |
 | `omarchly doctor` | "calendar: signed in to Google as you@…" |
+| Home, with a meeting coming up | the card shows when, the title, a brief (after a few seconds), Join meeting and "N other people"; Details opens the meeting page |
+| the meeting page | the brief with Rewrite the brief; People in this call with initials, Organizer, Going/Maybe, email • domain; Previous meetings with earlier sessions (click to open) and calendar meetings; the invite at the bottom; "Start Omarchly for this meeting" within 15 minutes of the start |
+| start a session within 10 minutes of a meeting, ask "who's on this call?" | a notice names the meeting; the answer lists the invitees; afterwards the session is titled after the meeting and shows under each person's Previous meetings |
+| Settings > Calendar and Profile when signed in | "Account connected: you@…" with Disconnect (the setup is hidden); Profile > Connected accounts lists "Google • you@…" |
 | Sign out | the account goes away, and Omarchly no longer appears at myaccount.google.com/permissions |
 | create a test event 3 minutes from now with a Meet link, wait | a "Meeting soon" notification with **Start Omarchly**; clicking it opens the overlay and starts listening |
 | Settings > General → Check for updates | "You're up to date" (or the number of new commits) |

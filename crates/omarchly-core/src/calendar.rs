@@ -13,8 +13,23 @@ use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp};
 use std::collections::HashMap;
 
+/// Someone invited to a meeting.
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Attendee {
+    pub name: String,
+    pub email: String,
+    /// accepted | declined | tentative | needsAction ("" when the feed doesn't say).
+    pub response: String,
+    pub organizer: bool,
+    /// You (Google marks it; for iCal, your signed-in address).
+    pub me: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Meeting {
+    /// The calendar's id for this occurrence (iCal: UID plus start).
+    pub id: String,
     pub title: String,
     pub start: Timestamp,
     pub end: Timestamp,
@@ -23,6 +38,8 @@ pub struct Meeting {
     /// The video-call link, if the event has one.
     pub link: Option<String>,
     pub description: String,
+    /// Everyone invited, the organizer included (meeting rooms left out).
+    pub attendees: Vec<Attendee>,
 }
 
 /// A property line: name, parameters and the raw value.
@@ -354,6 +371,7 @@ struct RawEvent {
     exdates: Vec<Timestamp>,
     recurrence_id: Option<Timestamp>,
     cancelled: bool,
+    attendees: Vec<Attendee>,
 }
 
 impl RawEvent {
@@ -372,6 +390,7 @@ impl RawEvent {
             exdates: Vec::new(),
             recurrence_id: None,
             cancelled: false,
+            attendees: Vec::new(),
         }
     }
 
@@ -475,6 +494,35 @@ fn parse_events(text: &str, local: &TimeZone) -> Vec<RawEvent> {
                 }
             }
             "RECURRENCE-ID" => e.recurrence_id = raw_time(&p, local).and_then(|r| r.timestamp()),
+            "ATTENDEE" | "ORGANIZER" => {
+                let email = p.value.trim();
+                let email = email.strip_prefix("mailto:").or_else(|| email.strip_prefix("MAILTO:")).unwrap_or(email).trim().to_string();
+                let param = |k: &str| p.params.get(k).map(|v| v.trim_matches('"').to_string()).unwrap_or_default();
+                // Rooms and other resources aren't people.
+                if email.is_empty() || matches!(param("CUTYPE").to_ascii_uppercase().as_str(), "ROOM" | "RESOURCE") {
+                    continue;
+                }
+                let organizer = p.name == "ORGANIZER";
+                let response = match param("PARTSTAT").to_ascii_uppercase().as_str() {
+                    "ACCEPTED" => "accepted",
+                    "DECLINED" => "declined",
+                    "TENTATIVE" => "tentative",
+                    "NEEDS-ACTION" => "needsAction",
+                    _ => "",
+                };
+                match e.attendees.iter_mut().find(|a| a.email.eq_ignore_ascii_case(&email)) {
+                    Some(a) => {
+                        a.organizer |= organizer;
+                        if a.name.is_empty() {
+                            a.name = param("CN");
+                        }
+                        if a.response.is_empty() {
+                            a.response = response.into();
+                        }
+                    }
+                    None => e.attendees.push(Attendee { name: param("CN"), email, response: response.into(), organizer, me: false }),
+                }
+            }
             _ => {}
         }
     }
@@ -556,6 +604,7 @@ pub fn upcoming(ics: &str, now: Timestamp, days: i64, local: &TimeZone) -> Vec<M
                 continue;
             }
             out.push(Meeting {
+                id: format!("{}@{}", e.uid, s.as_second()),
                 title: if e.title.is_empty() { "Untitled meeting".into() } else { e.title.clone() },
                 start: s,
                 end,
@@ -563,6 +612,7 @@ pub fn upcoming(ics: &str, now: Timestamp, days: i64, local: &TimeZone) -> Vec<M
                 location: e.location.trim().to_string(),
                 link: e.link(),
                 description: e.description.trim().to_string(),
+                attendees: e.attendees.clone(),
             });
         }
     }
@@ -742,5 +792,22 @@ BEGIN:VEVENT\nUID:c\nSUMMARY:Last day\nDTSTART:20261031T090000Z\nDTEND:20261031T
         assert_eq!(p.params["TZID"], "Europe/London");
         assert_eq!(p.value, "20261201T090000");
         assert_eq!(unescape("a\\, b\\; c\\nd"), "a, b; c\nd");
+    }
+
+    #[test]
+    fn attendees_from_ical() {
+        let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nUID:iv1\r\nSUMMARY:Data Analyst Interview\r\nDTSTART:20261225T070000Z\r\nDTEND:20261225T074500Z\r\n\
+ORGANIZER;CN=Jordan Lee:mailto:jordan.lee@example.com\r\n\
+ATTENDEE;CN=Jordan Lee;PARTSTAT=ACCEPTED:mailto:jordan.lee@example.com\r\n\
+ATTENDEE;CN=\"Rivera, Sam\";PARTSTAT=TENTATIVE:mailto:sam.rivera@example.com\r\n\
+ATTENDEE;CUTYPE=ROOM;CN=Room 4:mailto:room4@resource.example.com\r\n\
+END:VEVENT\r\nEND:VCALENDAR\r\n";
+        let now: Timestamp = "2026-12-22T00:00:00Z".parse().unwrap();
+        let m = &upcoming(ics, now, 7, &TimeZone::UTC)[0];
+        assert_eq!(m.attendees.len(), 2);
+        assert!(m.attendees[0].organizer && m.attendees[0].response == "accepted");
+        assert_eq!(m.attendees[1].name, "Rivera, Sam");
+        assert_eq!(m.attendees[1].response, "tentative");
+        assert!(m.id.starts_with("iv1@"));
     }
 }

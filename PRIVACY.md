@@ -111,3 +111,5 @@ reverse engineering (REA wasn't used).
 ## Google sign-in
 
 Signing in with Google (Settings > Calendar) uses your own OAuth client, so no one else's server is involved: the browser talks to Google, Google hands the result back to a one-time address on 127.0.0.1, and Omarchly talks to Google's Calendar API directly. It asks only to read your calendars (`calendar.readonly`) and for your email address, to show who's signed in. The client and the sign-in are kept in `secrets.toml` (readable only by you). Sign out removes them and tells Google to revoke the access.
+
+Meeting briefs, and answers during a meeting's session, send that meeting's title, time, invite text and the attendees' names and email addresses to the AI model you chose (your fast model for briefs), like everything else Omarchly asks it. Briefs are kept in `briefs.json` next to your config. Turn automatic briefs off with `[calendar] briefs = false`; a meeting page still lets you write one when you want it.

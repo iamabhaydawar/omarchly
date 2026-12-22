@@ -30,6 +30,32 @@ pub fn context_dir() -> PathBuf {
     config_dir().join("context")
 }
 
+/// Meeting briefs, by meeting id: (key, text). The key changes when the
+/// meeting does, so a stale brief is rewritten.
+pub fn briefs_file() -> PathBuf {
+    config_dir().join("briefs.json")
+}
+
+pub fn load_briefs() -> std::collections::HashMap<String, (String, String)> {
+    fs::read_to_string(briefs_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+pub fn save_brief(id: &str, key: &str, text: &str) {
+    let mut all = load_briefs();
+    all.insert(id.to_string(), (key.to_string(), text.to_string()));
+    // Keep the file small: the newest few hundred are plenty.
+    if all.len() > 300 {
+        let extra: Vec<String> = all.keys().take(all.len() - 300).cloned().collect();
+        for k in extra {
+            all.remove(&k);
+        }
+    }
+    if let Ok(text) = serde_json::to_string(&all) {
+        let _ = fs::create_dir_all(config_dir());
+        let _ = write_private(&briefs_file(), text.as_bytes());
+    }
+}
+
 /// Your own answer styles.
 pub fn personalities_file() -> PathBuf {
     config_dir().join("personalities.toml")
