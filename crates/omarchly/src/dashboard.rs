@@ -189,6 +189,13 @@ pub struct Dashboard {
 
     // calendar
     c_url: gtk::PasswordEntry,
+    /// Google sign-in: who's signed in, the buttons, and the one-time setup.
+    c_g_status: gtk::Label,
+    c_g_signin: gtk::Button,
+    c_g_signout: gtk::Button,
+    c_g_setup: gtk::Expander,
+    c_g_id: gtk::Entry,
+    c_g_secret: gtk::PasswordEntry,
     c_status: gtk::Label,
     c_remind: gtk::SpinButton,
     c_days: gtk::SpinButton,
@@ -482,6 +489,12 @@ impl Dashboard {
             g_auto: switch(),
             g_idle: spin(0.0, 240.0),
             c_url: key(),
+            c_g_status: wrapped("", &["muted"]),
+            c_g_signin: gtk::Button::with_label("\u{f1a0}  Sign in with Google"),
+            c_g_signout: gtk::Button::with_label("Sign out"),
+            c_g_setup: gtk::Expander::new(Some("One-time setup (about 5 minutes)")),
+            c_g_id: gtk::Entry::builder().placeholder_text("Client ID (…apps.googleusercontent.com)").hexpand(true).build(),
+            c_g_secret: key(),
             c_status: wrapped("", &["muted"]),
             c_remind: spin(0.0, 60.0),
             c_days: spin(1.0, 60.0),
@@ -1156,6 +1169,102 @@ impl Dashboard {
     fn build_calendar(self: &Rc<Self>) -> gtk::Widget {
         let (scroll, c) = page("Calendar", "See upcoming meetings on the home page and get a reminder before they start.");
         c.append(&self.c_status);
+
+        // --- Google sign-in ---
+        c.append(&label("Google Calendar", &["section-title"]));
+        c.append(&self.c_g_status);
+        let g_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        self.c_g_signin.add_css_class("primary");
+        self.c_g_signout.add_css_class("danger");
+        g_row.append(&self.c_g_signin);
+        g_row.append(&self.c_g_signout);
+        c.append(&g_row);
+        let setup = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        setup.set_margin_top(8);
+        setup.append(&wrapped(
+            "Google only lets an app sign you in through an OAuth client that someone registers. For your own copy of Omarchly that's you. \
+             It's free and you do it once; after that, signing in is one click.",
+            &["muted", "small"],
+        ));
+        let steps: [(&str, &str); 5] = [
+            ("Create a Google Cloud project (any name, like Omarchly).", "https://console.cloud.google.com/projectcreate"),
+            ("Turn on the Google Calendar API in that project.", "https://console.cloud.google.com/apis/library/calendar-json.googleapis.com"),
+            ("Google Auth Platform > Get started: app name Omarchly, your email, Audience: External.", "https://console.cloud.google.com/auth/overview"),
+            ("Audience > Publish app (\u{201c}In production\u{201d}), so the sign-in doesn't expire every 7 days.", "https://console.cloud.google.com/auth/audience"),
+            ("Clients > Create client > Desktop app > Create, then Download JSON.", "https://console.cloud.google.com/auth/clients"),
+        ];
+        for (i, (text, url)) in steps.iter().enumerate() {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+            let t = wrapped(&format!("{}. {text}", i + 1), &["small"]);
+            t.set_hexpand(true);
+            row.append(&t);
+            let open = gtk::Button::with_label("Open");
+            open.add_css_class("pill");
+            open.set_valign(gtk::Align::Center);
+            open.set_tooltip_text(Some(url));
+            let url = url.to_string();
+            open.connect_clicked(move |_| open_uri(&url));
+            row.append(&open);
+            setup.append(&row);
+        }
+        setup.append(&wrapped("6. Pick the file you downloaded, or paste the client ID and secret from it:", &["small"]));
+        let pick = gtk::Button::with_label("\u{f15b}  Choose the JSON file\u{2026}");
+        pick.set_halign(gtk::Align::Start);
+        setup.append(&pick);
+        self.c_g_secret.set_placeholder_text(Some("Client secret (GOCSPX-…)"));
+        setup.append(&self.c_g_id);
+        setup.append(&self.c_g_secret);
+        let save_client = gtk::Button::with_label("Save client");
+        save_client.set_halign(gtk::Align::Start);
+        setup.append(&save_client);
+        setup.append(&wrapped(
+            "When you sign in, Google warns that it hasn't verified the app. It's your own client, so click Advanced > Go to Omarchly. \
+             Omarchly asks only to read your calendars and your email address, and keeps the sign-in in secrets.toml on this computer.",
+            &["muted", "small"],
+        ));
+        self.c_g_setup.set_child(Some(&setup));
+        c.append(&self.c_g_setup);
+
+        let d = self.clone();
+        self.c_g_signin.connect_clicked(move |b| {
+            let s = paths::load_secrets();
+            if s.google_client_id.trim().is_empty() || s.google_client_secret.trim().is_empty() {
+                d.c_g_setup.set_expanded(true);
+                d.toast("Do the one-time setup below first, then sign in.");
+                return;
+            }
+            b.set_label("Waiting for the browser\u{2026}");
+            d.c_g_status.set_text("Finish signing in in your browser. Click the button again to start over.");
+            d.send(EngineCmd::GoogleSignIn);
+        });
+        let d = self.clone();
+        self.c_g_signout.connect_clicked(move |_| d.send(EngineCmd::GoogleSignOut));
+        let d = self.clone();
+        save_client.connect_clicked(move |_| {
+            let (id, secret) = (d.c_g_id.text().trim().to_string(), d.c_g_secret.text().trim().to_string());
+            d.save_google_client(id, secret);
+        });
+        let d = self.clone();
+        pick.connect_clicked(move |_| {
+            let filter = gtk::FileFilter::new();
+            filter.set_name(Some("Google client file (.json)"));
+            filter.add_pattern("*.json");
+            let filters = gio::ListStore::new::<gtk::FileFilter>();
+            filters.append(&filter);
+            let dialog = gtk::FileDialog::builder().title("The client file from Google Cloud").modal(true).filters(&filters).build();
+            let d2 = d.clone();
+            dialog.open(Some(&d.window), None::<&gio::Cancellable>, move |res| {
+                let Some(path) = res.ok().and_then(|f| f.path()) else { return };
+                match std::fs::read_to_string(&path).map_err(|e| e.to_string()).and_then(|t| omarchly_core::google::parse_client_json(&t)) {
+                    Ok((id, secret)) => d2.save_google_client(id, secret),
+                    Err(e) => d2.toast(&e),
+                }
+            });
+        });
+        self.render_google(&paths::load_secrets().google_account, None);
+
+        // --- or an iCal link ---
+        c.append(&label("Or use an iCal link", &["section-title"]));
         let steps = wrapped(
             "Google Calendar: open calendar.google.com > Settings (gear) > pick your calendar under \"Settings for my calendars\" > \
              \"Integrate calendar\" > copy \"Secret address in iCal format\".\n\
@@ -1685,6 +1794,56 @@ impl Dashboard {
                 self.g_level.set_value(0.0);
                 self.g_test.set_label("Test microphone");
             }
+        }
+    }
+
+    /// Saves your own Google OAuth client. A different client can't use the
+    /// old sign-in, so that's cleared.
+    fn save_google_client(&self, id: String, secret: String) {
+        if !id.ends_with(".apps.googleusercontent.com") || secret.is_empty() {
+            self.toast("That doesn't look like a Google client: the ID ends in .apps.googleusercontent.com, and the secret is needed too.");
+            return;
+        }
+        let mut s: Secrets = paths::load_secrets();
+        if s.google_client_id.trim() != id {
+            s.google_refresh_token.clear();
+            s.google_account.clear();
+        }
+        s.google_client_id = id;
+        s.google_client_secret = secret;
+        self.send(EngineCmd::SaveSecrets(s));
+        self.c_g_id.set_text("");
+        self.c_g_secret.set_text("");
+        self.c_g_setup.set_expanded(false);
+        self.render_google(&paths::load_secrets().google_account, None);
+        self.c_g_status.set_text("Client saved. Now click Sign in with Google.");
+    }
+
+    /// Who's signed in with Google, after signing in or out (or a failure).
+    pub fn set_google(&self, account: &str, error: Option<&str>) {
+        self.render_google(account, error);
+        if let Some(e) = error {
+            self.toast(e);
+        } else if !account.is_empty() {
+            self.toast(&format!("Signed in to Google as {account}."));
+        }
+    }
+
+    fn render_google(&self, account: &str, error: Option<&str>) {
+        let s = paths::load_secrets();
+        let has_client = !s.google_client_id.trim().is_empty() && !s.google_client_secret.trim().is_empty();
+        self.c_g_signin.set_label("\u{f1a0}  Sign in with Google");
+        self.c_g_signout.set_visible(!account.is_empty());
+        self.c_g_setup.set_expanded(!has_client);
+        let text = match (account.is_empty(), error) {
+            (_, Some(e)) => format!("\u{f071} {e}"),
+            (false, None) => format!("Signed in as {account}. Omarchly reads every calendar you have ticked in Google Calendar."),
+            (true, None) if has_client => "Not signed in. Your client is set up: click Sign in with Google.".into(),
+            (true, None) => "Not signed in. Do the one-time setup below, then sign in.".into(),
+        };
+        self.c_g_status.set_text(&text);
+        if !account.is_empty() {
+            self.c_g_signin.set_label("Sign in again");
         }
     }
 

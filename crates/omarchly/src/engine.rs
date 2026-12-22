@@ -11,6 +11,7 @@ use omarchly_core::audio::{duration_ms, wav_encode, SAMPLE_RATE};
 use omarchly_core::claude::{ChatTurn, Role};
 use omarchly_core::cli::Switch;
 use omarchly_core::calendar::{self, Meeting};
+use omarchly_core::google;
 use omarchly_core::config::{Config, CustomMode, OverlayDuringCapture, Secrets, SttProvider};
 use omarchly_core::prompts::{self, Action, Mode};
 use omarchly_core::session::{self as sessions, Exchange, SessionLog};
@@ -54,6 +55,9 @@ pub enum EngineCmd {
     /// Show the microphone's level for a while (Settings > Audio).
     TestMic { on: bool, device: Option<String> },
     RefreshCalendar,
+    /// Sign in with Google in the browser to read your calendars.
+    GoogleSignIn,
+    GoogleSignOut,
     /// A mode was saved or deleted in the dashboard.
     ModesChanged,
     Quit(async_channel::Sender<()>),
@@ -126,6 +130,8 @@ pub enum UiEvent {
     /// The microphone test's level; None when the test stops.
     MicLevel(Option<f32>),
     Meetings { linked: bool, result: Result<Vec<Meeting>, String> },
+    /// Google sign-in finished, or you signed out (`account` empty).
+    GoogleAccount { account: String, error: Option<String> },
     /// Show the overlay (a reminder's "Start" was clicked).
     Show,
     Cleared,
@@ -148,6 +154,8 @@ enum SideMsg {
     Discovered(Vec<Profile>, Vec<String>, Vec<ProviderInfo>),
     ModeFiles(String, Vec<Attachment>),
     Meetings(Result<Vec<Meeting>, String>),
+    /// (refresh token, email) from signing in with Google.
+    GoogleSignedIn(Result<(String, String), String>),
     StartFromReminder,
 }
 
@@ -194,6 +202,8 @@ pub struct Engine {
     mic_test: Option<MicTest>,
     meetings: Vec<Meeting>,
     last_calendar: Option<Instant>,
+    /// Bumped by each Google sign-in, so an older one waiting on the browser gives up.
+    google_attempt: Arc<std::sync::atomic::AtomicU64>,
     reminded: HashSet<String>,
     last_activity: Instant,
 }
@@ -245,6 +255,7 @@ impl Engine {
             mic_test: None,
             meetings: Vec::new(),
             last_calendar: None,
+            google_attempt: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             reminded: HashSet::new(),
             last_activity: Instant::now(),
             mode,
@@ -326,7 +337,7 @@ impl Engine {
         self.check_credentials();
         self.discover();
         self.load_mode_files();
-        if self.calendar_url().is_none() {
+        if !self.calendar_linked() {
             self.send(UiEvent::Meetings { linked: false, result: Ok(Vec::new()) });
         }
         let mut tick = tokio::time::interval(Duration::from_millis(200));
@@ -448,6 +459,8 @@ impl Engine {
             EngineCmd::SessionAsk { id, kind } => self.session_ask(id, kind),
             EngineCmd::TestMic { on, device } => self.test_mic(on, device),
             EngineCmd::RefreshCalendar => self.refresh_calendar(),
+            EngineCmd::GoogleSignIn => self.google_sign_in(),
+            EngineCmd::GoogleSignOut => self.google_sign_out(),
             EngineCmd::ModesChanged => {
                 self.custom_modes = compute_modes(&self.cfg);
                 self.mode_files_for.clear();
@@ -469,7 +482,7 @@ impl Engine {
         self.mode_files_for.clear();
         self.load_mode_files();
         self.last_calendar = None;
-        if self.calendar_url().is_none() {
+        if !self.calendar_linked() {
             self.meetings.clear();
             self.send(UiEvent::Meetings { linked: false, result: Ok(Vec::new()) });
         }
@@ -641,6 +654,23 @@ impl Engine {
                 }
                 self.send(UiEvent::Meetings { linked: true, result });
             }
+            SideMsg::GoogleSignedIn(result) => match result {
+                Ok((refresh, email)) => {
+                    self.secrets.google_refresh_token = refresh;
+                    self.secrets.google_account = email.clone();
+                    if let Err(e) = paths::save_secrets(&self.secrets) {
+                        self.send(UiEvent::GoogleAccount { account: String::new(), error: Some(format!("Signed in, but couldn't save it: {e}")) });
+                        return;
+                    }
+                    self.send(UiEvent::GoogleAccount { account: email, error: None });
+                    self.refresh_calendar();
+                }
+                Err(e) => {
+                    let account = self.secrets.google_account.clone();
+                    let linked = !self.secrets.google_refresh_token.trim().is_empty();
+                    self.send(UiEvent::GoogleAccount { account: if linked { account } else { String::new() }, error: Some(e) });
+                }
+            },
             SideMsg::StartFromReminder => {
                 self.send(UiEvent::Show);
                 self.start_listening();
@@ -997,34 +1027,91 @@ impl Engine {
         Some(url.strip_prefix("webcal://").map(|r| format!("https://{r}")).unwrap_or_else(|| url.to_string()))
     }
 
+    /// Signed in with Google (and the client is still there).
+    fn google_linked(&self) -> bool {
+        let g = &self.secrets;
+        !g.google_refresh_token.trim().is_empty() && !g.google_client_id.trim().is_empty() && !g.google_client_secret.trim().is_empty()
+    }
+
+    fn calendar_linked(&self) -> bool {
+        self.calendar_url().is_some() || self.google_linked()
+    }
+
     fn refresh_calendar(&mut self) {
-        let Some(url) = self.calendar_url() else {
+        if !self.calendar_linked() {
             self.send(UiEvent::Meetings { linked: false, result: Ok(Vec::new()) });
             return;
-        };
+        }
         self.last_calendar = Some(Instant::now());
         let (client, tx, days) = (self.client.clone(), self.side_tx.clone(), self.cfg.calendar.days_ahead.max(1) as i64);
+        let ics_url = self.calendar_url();
+        let google = self.google_linked().then(|| {
+            let g = &self.secrets;
+            (g.google_client_id.trim().to_string(), g.google_client_secret.trim().to_string(), g.google_refresh_token.trim().to_string())
+        });
         tokio::spawn(async move {
-            let result = async {
-                let resp = client.get(&url).send().await.map_err(|e| format!("Couldn't reach the calendar: {e}"))?;
-                if !resp.status().is_success() {
-                    return Err(format!("The calendar address returned {} (check it in Settings > Calendar).", resp.status()));
+            let mut list = Vec::new();
+            let mut errors = Vec::new();
+            if let Some(url) = ics_url {
+                match ics_meetings(&client, url, days).await {
+                    Ok(m) => list = m,
+                    Err(e) => errors.push(e),
                 }
-                let text = resp.text().await.map_err(|e| e.to_string())?;
-                if !text.contains("BEGIN:VCALENDAR") {
-                    return Err("That address isn't an iCal feed (it should end in .ics).".to_string());
-                }
-                tokio::task::spawn_blocking(move || calendar::upcoming(&text, jiff::Timestamp::now(), days, &jiff::tz::TimeZone::system()))
-                    .await
-                    .map_err(|e| e.to_string())
             }
-            .await;
+            if let Some((id, secret, refresh)) = google {
+                match google_meetings(&client, &id, &secret, &refresh, days).await {
+                    Ok(m) => list = google::merge(list, m),
+                    Err(e) => errors.push(e),
+                }
+            }
+            let result = if errors.is_empty() { Ok(list) } else { Err(errors.join(" ")) };
             let _ = tx.send(SideMsg::Meetings(result));
         });
     }
 
+    /// Opens Google's sign-in page in the browser and waits for it to come
+    /// back to a loopback address (OAuth for desktop apps, with PKCE).
+    fn google_sign_in(&mut self) {
+        let (id, secret) = (self.secrets.google_client_id.trim().to_string(), self.secrets.google_client_secret.trim().to_string());
+        if id.is_empty() || secret.is_empty() {
+            self.send(UiEvent::GoogleAccount { account: String::new(), error: Some("Add your Google client first (the last setup step).".into()) });
+            return;
+        }
+        use std::sync::atomic::Ordering;
+        let attempt = self.google_attempt.fetch_add(1, Ordering::SeqCst) + 1;
+        let (client, tx, current) = (self.client.clone(), self.side_tx.clone(), self.google_attempt.clone());
+        tokio::spawn(async move {
+            let result = google_sign_in(&client, &id, &secret, current, attempt).await;
+            let _ = tx.send(SideMsg::GoogleSignedIn(result));
+        });
+    }
+
+    fn google_sign_out(&mut self) {
+        self.google_attempt.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let token = std::mem::take(&mut self.secrets.google_refresh_token);
+        self.secrets.google_account.clear();
+        if let Err(e) = paths::save_secrets(&self.secrets) {
+            self.send(UiEvent::Error(format!("Couldn't save: {e}")));
+        }
+        // Also tell Google, so the access is gone from your account too.
+        if !token.is_empty() {
+            let client = self.client.clone();
+            tokio::spawn(async move {
+                let _ = client
+                    .post("https://oauth2.googleapis.com/revoke")
+                    .header("content-type", "application/x-www-form-urlencoded")
+                    .body(google::form(&[("token", &token)]))
+                    .send()
+                    .await;
+            });
+        }
+        self.meetings.clear();
+        self.send(UiEvent::GoogleAccount { account: String::new(), error: None });
+        self.refresh_calendar();
+    }
+
     fn tick_calendar(&mut self) {
-        if self.calendar_url().is_none() {
+        if !self.calendar_linked() {
             return;
         }
         let every = Duration::from_secs(self.cfg.calendar.refresh_minutes.max(2) as u64 * 60);
@@ -1329,5 +1416,218 @@ impl AnswerJob {
                 let _ = self.done.send(Finished { action: self.action, at_ms: self.at_ms, answer: String::new(), stop: String::new(), ok: false });
             }
         }
+    }
+}
+
+// ----- calendars: an iCal link and Google sign-in -----
+
+async fn ics_meetings(client: &reqwest::Client, url: String, days: i64) -> Result<Vec<Meeting>, String> {
+    let resp = client.get(&url).send().await.map_err(|e| format!("Couldn't reach the calendar: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("The calendar address returned {} (check it in Settings > Calendar).", resp.status()));
+    }
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    if !text.contains("BEGIN:VCALENDAR") {
+        return Err("That address isn't an iCal feed (it should end in .ics).".to_string());
+    }
+    tokio::task::spawn_blocking(move || calendar::upcoming(&text, jiff::Timestamp::now(), days, &jiff::tz::TimeZone::system()))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+fn random_bytes(n: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut buf = vec![0u8; n];
+    std::fs::File::open("/dev/urandom").and_then(|mut f| f.read_exact(&mut buf)).map_err(|e| format!("No randomness for sign-in: {e}"))?;
+    Ok(buf)
+}
+
+async fn google_sign_in(
+    client: &reqwest::Client,
+    id: &str,
+    secret: &str,
+    current: Arc<std::sync::atomic::AtomicU64>,
+    attempt: u64,
+) -> Result<(String, String), String> {
+    let verifier = google::verifier(&random_bytes(48)?);
+    let state = google::verifier(&random_bytes(16)?);
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| format!("Couldn't open a local port for sign-in: {e}"))?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let redirect = format!("http://127.0.0.1:{port}");
+    let url = google::auth_url(id, &redirect, &google::challenge(&verifier), &state);
+    tokio::process::Command::new("xdg-open").arg(&url).spawn().map_err(|e| format!("Couldn't open the browser: {e}"))?;
+    let code = tokio::task::spawn_blocking(move || wait_for_code(listener, &state, &current, attempt)).await.map_err(|e| e.to_string())??;
+    let body = google::form(&[
+        ("code", &code),
+        ("client_id", id),
+        ("client_secret", secret),
+        ("redirect_uri", &redirect),
+        ("grant_type", "authorization_code"),
+        ("code_verifier", &verifier),
+    ]);
+    let resp = client
+        .post(google::TOKEN_URL)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| format!("Couldn't reach Google: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(google::token_error(status.as_u16(), &text));
+    }
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let refresh = v.get("refresh_token").and_then(|t| t.as_str()).unwrap_or_default().to_string();
+    if refresh.is_empty() {
+        return Err("Google didn't hand out a lasting sign-in. Remove Omarchly at myaccount.google.com/permissions and sign in again.".into());
+    }
+    let email = v.get("id_token").and_then(|t| t.as_str()).and_then(google::email_from_id_token).unwrap_or_else(|| "your Google account".into());
+    Ok((refresh, email))
+}
+
+/// Waits (up to 5 minutes) for the browser to come back with the code.
+fn wait_for_code(listener: std::net::TcpListener, state: &str, current: &std::sync::atomic::AtomicU64, attempt: u64) -> Result<String, String> {
+    use std::io::{Read, Write};
+    listener.set_nonblocking(true).map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(300);
+    let page = |title: &str, body: &str| {
+        let html = format!(
+            "<!doctype html><meta charset=utf-8><title>Omarchly</title>\
+             <body style=\"background:#111;color:#ddd;font:16px monospace;display:grid;place-items:center;height:90vh\">\
+             <div><h2>{title}</h2><p>{body}</p></div>"
+        );
+        format!("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{html}", html.len())
+    };
+    loop {
+        if current.load(std::sync::atomic::Ordering::SeqCst) != attempt {
+            return Err("Sign-in was cancelled.".into());
+        }
+        if Instant::now() > deadline {
+            return Err("Sign-in timed out. Click Sign in with Google to try again.".into());
+        }
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+                let mut buf = vec![0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buf[..n]).to_string();
+                let first = request.lines().next().unwrap_or_default().to_string();
+                match google::parse_callback(&first, state) {
+                    google::Callback::Code(code) => {
+                        let _ = stream.write_all(page("Signed in", "Omarchly can now see your calendars. You can close this tab.").as_bytes());
+                        return Ok(code);
+                    }
+                    google::Callback::Denied(msg) => {
+                        let _ = stream.write_all(page("Not signed in", &msg).as_bytes());
+                        return Err(msg);
+                    }
+                    google::Callback::Other => {
+                        let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => std::thread::sleep(Duration::from_millis(100)),
+            Err(e) => return Err(format!("Sign-in failed: {e}")),
+        }
+    }
+}
+
+/// Google's error message from an API reply, in words.
+fn google_api_error(status: reqwest::StatusCode, body: &str) -> String {
+    let v: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let msg = v.pointer("/error/message").and_then(|m| m.as_str()).unwrap_or_default();
+    if body.contains("SERVICE_DISABLED") || body.contains("accessNotConfigured") || msg.contains("has not been used in project") {
+        return "The Google Calendar API isn't turned on in your Google Cloud project (setup step 2).".into();
+    }
+    if status.as_u16() == 401 || status.as_u16() == 403 {
+        return format!("Google refused to share your calendars ({status}). Sign in again in Settings > Calendar.");
+    }
+    if msg.is_empty() {
+        format!("Google Calendar returned {status}.")
+    } else {
+        format!("Google Calendar: {msg}")
+    }
+}
+
+async fn google_meetings(client: &reqwest::Client, id: &str, secret: &str, refresh: &str, days: i64) -> Result<Vec<Meeting>, String> {
+    let body = google::form(&[("client_id", id), ("client_secret", secret), ("refresh_token", refresh), ("grant_type", "refresh_token")]);
+    let resp = client
+        .post(google::TOKEN_URL)
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(body)
+        .send()
+        .await
+        .map_err(|e| format!("Couldn't reach Google: {e}"))?;
+    let status = resp.status();
+    let text = resp.text().await.map_err(|e| e.to_string())?;
+    if !status.is_success() {
+        return Err(google::token_error(status.as_u16(), &text));
+    }
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let token = v.get("access_token").and_then(|t| t.as_str()).ok_or("Google sent no access token.")?.to_string();
+    let get = |url: String| {
+        let (client, token) = (client.clone(), token.clone());
+        async move {
+            let resp = client.get(&url).bearer_auth(&token).send().await.map_err(|e| format!("Couldn't reach Google Calendar: {e}"))?;
+            let status = resp.status();
+            let text = resp.text().await.map_err(|e| e.to_string())?;
+            if !status.is_success() {
+                return Err(google_api_error(status, &text));
+            }
+            serde_json::from_str::<serde_json::Value>(&text).map_err(|e| e.to_string())
+        }
+    };
+    let list = get(format!("{}/users/me/calendarList?minAccessRole=reader&maxResults=250", google::API)).await?;
+    let now = jiff::Timestamp::now();
+    let until = jiff::Timestamp::from_second(now.as_second() + days * 86400).map_err(|e| e.to_string())?;
+    let tz = jiff::tz::TimeZone::system();
+    let mut all = Vec::new();
+    for cal in google::calendars_to_read(&list) {
+        let url = format!(
+            "{}/calendars/{}/events?singleEvents=true&orderBy=startTime&maxResults=250&timeMin={}&timeMax={}",
+            google::API,
+            google::enc(&cal),
+            google::enc(&now.to_string()),
+            google::enc(&until.to_string())
+        );
+        let reply = get(url).await?;
+        all = google::merge(all, google::meetings_from_events(&reply, now, &tz));
+    }
+    Ok(all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[test]
+    fn sign_in_listener_takes_the_browser_redirect() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let browser = std::thread::spawn(move || {
+            let get = |path: &str| {
+                let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+                write!(s, "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").unwrap();
+                let mut reply = String::new();
+                let _ = s.read_to_string(&mut reply);
+                reply
+            };
+            let favicon = get("/favicon.ico");
+            let done = get("/?state=st8&code=4%2Fabc&scope=email");
+            (favicon, done)
+        });
+        let current = std::sync::atomic::AtomicU64::new(1);
+        let code = wait_for_code(listener, "st8", &current, 1);
+        let (favicon, done) = browser.join().unwrap();
+        assert_eq!(code, Ok("4/abc".to_string()));
+        assert!(favicon.starts_with("HTTP/1.1 404"));
+        assert!(done.starts_with("HTTP/1.1 200") && done.contains("Signed in"));
+        // A newer sign-in makes a waiting one give up.
+        let idle = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let newer = std::sync::atomic::AtomicU64::new(2);
+        assert_eq!(wait_for_code(idle, "x", &newer, 1), Err("Sign-in was cancelled.".to_string()));
     }
 }

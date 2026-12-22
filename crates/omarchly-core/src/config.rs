@@ -482,6 +482,12 @@ pub struct Secrets {
     pub custom_api_key: String,
     /// Your calendar's private iCal address (Google: "Secret address in iCal format").
     pub calendar_ics_url: String,
+    /// Google sign-in for calendars: your own "Desktop app" OAuth client...
+    pub google_client_id: String,
+    pub google_client_secret: String,
+    /// ...and what signing in gave back.
+    pub google_refresh_token: String,
+    pub google_account: String,
 }
 
 impl Secrets {

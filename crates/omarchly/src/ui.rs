@@ -1645,6 +1645,14 @@ impl Ui {
                 }
                 *self.meetings.borrow_mut() = Some(UiEvent::Meetings { linked, result });
             }
+            UiEvent::GoogleAccount { account, error } => match self.dash() {
+                Some(d) => d.set_google(&account, error.as_deref()),
+                None => {
+                    if let Some(e) = error {
+                        self.notify(&e, true);
+                    }
+                }
+            },
             UiEvent::Show => self.show(),
             UiEvent::Listening(on) => {
                 {

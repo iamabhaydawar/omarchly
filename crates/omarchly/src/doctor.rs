@@ -105,10 +105,13 @@ pub fn run() -> ExitCode {
     r.ok("context notes", &format!("{} file(s) in {}", docs.len(), paths::context_dir().display()));
     r.ok("dashboard modes", &format!("{} in {}", paths::load_modes().len(), paths::modes_dir().display()));
     r.ok("saved sessions", &format!("{} in {}", paths::list_sessions().len(), paths::sessions_dir().display()));
-    if paths::load_secrets().calendar_ics_url.trim().is_empty() {
-        r.ok("calendar", "not linked (optional: dashboard > Calendar)");
-    } else {
-        r.ok("calendar", "linked");
+    let sec = paths::load_secrets();
+    let google = !sec.google_refresh_token.trim().is_empty();
+    match (google, !sec.calendar_ics_url.trim().is_empty()) {
+        (false, false) if !sec.google_client_id.trim().is_empty() => r.ok("calendar", "Google client saved, not signed in (dashboard > Calendar)"),
+        (false, false) => r.ok("calendar", "not linked (optional: dashboard > Calendar)"),
+        (true, ics) => r.ok("calendar", &format!("signed in to Google as {}{}", sec.google_account, if ics { ", plus an iCal link" } else { "" })),
+        (false, true) => r.ok("calendar", "linked (iCal)"),
     }
     if paths::no_autostart_file().exists() {
         r.ok("start at login", "off");

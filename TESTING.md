@@ -176,6 +176,11 @@ Make a test folder with a CSV of a few thousand rows, an .xlsx with two sheets, 
 | Advanced → Open at login off, log out and in | Omarchly isn't running until you press a shortcut |
 | Settings > Keybinds → Record next to "Open the dashboard", press SUPER+ALT+H | the field shows `SUPER + ALT + H`; SUPER+ALT+H opens the dashboard right away |
 | Settings > Calendar → paste the Google "Secret address in iCal format" → Save and connect | "Connected. N meeting(s)…", and the home page lists them with Join buttons |
+| Settings > Calendar → Sign in with Google before the setup | it says to do the one-time setup first and opens it; no browser |
+| do setup steps 1–5 (each Open button goes to the right Google Cloud page), then Choose the JSON file… | "Client saved. Now click Sign in with Google." |
+| Sign in with Google → pick your account → Advanced > Go to Omarchly → Continue | the browser tab says "Signed in"; the page says "Signed in as you@…", and meetings from all your ticked calendars appear (no holidays, no declined ones) |
+| `omarchly doctor` | "calendar: signed in to Google as you@…" |
+| Sign out | the account goes away, and Omarchly no longer appears at myaccount.google.com/permissions |
 | create a test event 3 minutes from now with a Meet link, wait | a "Meeting soon" notification with **Start Omarchly**; clicking it opens the overlay and starts listening |
 | Settings > General → Check for updates | "You're up to date" (or the number of new commits) |
 

@@ -11,6 +11,7 @@ pub mod calendar;
 pub mod claude;
 pub mod cli;
 pub mod config;
+pub mod google;
 pub mod hypr;
 pub mod keybinds;
 pub mod markdown;

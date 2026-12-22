@@ -84,7 +84,7 @@ You can also name models yourself with `[[models]]` in config.toml (for example 
 - **Manage modes:** each mode has a real-time prompt, a notes template and reference files. The template is a list of section cards, each a title with what to put in it, edited in place; every mode starts with Action Items, Summary, Background, Questions and Overview, as on Cluely. **＋ Add section** adds one, ✕ removes one, and **Remove template** clears them all so that mode's notes are written without fixed sections (**Use the standard template** brings them back). Reference files (PDF, Word, Excel, CSV, text, up to 20 MB each) used as context whenever it's active. Start from a template (sales call, recruiting, team meeting, 1:1, lecture, customer support) or from scratch. Built-in modes can be edited and reset.
 - **Settings:**
   - *General:* updates, detectable, chat outside sessions, colour theme (Omarchy, dark, light), microphone and call-audio devices with a microphone test, and Advanced (use the screen, hide everything or collapse to the bar, open at login, auto-suggest, end idle sessions).
-  - *Calendar:* paste your calendar's private iCal address (Google: Settings > your calendar > Integrate calendar > "Secret address in iCal format"; Outlook, Proton, Fastmail and Apple have one too). No Google sign-in or cloud project is needed. A notification with a **Start Omarchly** button comes a few minutes before each meeting.
+  - *Calendar:* **Sign in with Google** reads every calendar you have ticked in Google Calendar (not holidays or birthdays, and not meetings you declined). Google only allows sign-in through an OAuth client someone registers, so the first time you register your own: a free Google Cloud project with the Calendar API on, published "In production", and a "Desktop app" client. The Calendar page walks you through it with an Open button per step, and reads the client file Google lets you download. That takes about five minutes, once; afterwards it's one click. Omarchly asks only to read calendars and your email address. Or paste a private iCal address instead (Google: Settings > your calendar > Integrate calendar > "Secret address in iCal format"; Outlook, Proton, Fastmail and Apple have one too). You can use both. A notification with a **Start Omarchly** button comes a few minutes before each meeting.
   - *Keybinds:* change any global shortcut (type it or record it); Hyprland reloads with it at once.
   - *Profile:* your name and a few lines about you, added to every prompt, plus context notes.
   - *Privacy & data:* how long to keep sessions, delete them all, forget saved keys.
@@ -148,7 +148,7 @@ Superwhisper isn't used for meeting listening. It's built for dictating into the
 - `[audio]`: devices (`@DEFAULT_SOURCE@` and `@DEFAULT_MONITOR@`), speech-detection timing and sensitivity.
 - `[assistant]`: mode, auto-assist, whether to include the screen, how much transcript to send, answer language, chat outside sessions, end idle sessions.
 - `[profile]`: your name and a note about you for every prompt.
-- `[calendar]`: reminder minutes, days ahead, refresh interval (the iCal address itself is a secret, kept in secrets.toml).
+- `[calendar]`: reminder minutes, days ahead, refresh interval (the iCal address and the Google client and sign-in are secrets, kept in secrets.toml).
 - `[screen]`: monitor or all monitors, size and quality, and what the overlay does during a screenshot.
 - `[privacy]`: hide from screen share, click-through, what to do during a whole-screen share (`keep`, `bar`, `hide`), save sessions, how many days to keep them.
 - `[voice]`: the dictation start and stop commands.
@@ -164,7 +164,8 @@ Notes in `~/.config/omarchly/context/*.md` (your role, a product sheet, an agend
 crates/omarchly-core   pure Rust, unit-tested anywhere: config, theme→CSS, speech detection,
                        transcript (echo + phantom filtering), prompts and mode templates, Claude/OpenAI
                        request bodies and stream decoding, SSE, Markdown→Pango, session records,
-                       iCalendar parsing with recurrence, keybinds, CLI, hyprctl
+                       iCalendar parsing with recurrence, Google sign-in (PKCE) and Calendar API
+                       events, keybinds, CLI, hyprctl
 crates/omarchly        the app: GTK4 overlay (ui.rs), dashboard (dashboard.rs), tokio engine (engine.rs), PipeWire capture,
                        Whisper client, Claude streaming over HTTPS, grim screenshots, Hyprland
                        control, Superwhisper voice, `doctor`

@@ -395,14 +395,19 @@ impl RawEvent {
     }
 
     fn link(&self) -> Option<String> {
-        if !self.conference.trim().is_empty() {
-            return Some(self.conference.trim().to_string());
-        }
-        let hay = [&self.location, &self.url, &self.description];
-        let known = ["meet.google.com", "zoom.us", "teams.microsoft.com", "teams.live.com", "webex.com", "whereby.com", "meet.jit.si", "gotomeeting.com", "chime.aws"];
-        let urls: Vec<String> = hay.iter().flat_map(|t| find_urls(t)).collect();
-        urls.iter().find(|u| known.iter().any(|k| u.contains(k))).cloned().or_else(|| find_urls(&self.url).into_iter().next())
+        meeting_link(&self.conference, &self.location, &self.url, &self.description)
     }
+}
+
+/// The video-call link: the event's conference link, else a known meeting
+/// service's link in the location, URL or description, else its URL.
+pub fn meeting_link(conference: &str, location: &str, url: &str, description: &str) -> Option<String> {
+    if !conference.trim().is_empty() {
+        return Some(conference.trim().to_string());
+    }
+    let known = ["meet.google.com", "zoom.us", "teams.microsoft.com", "teams.live.com", "webex.com", "whereby.com", "meet.jit.si", "gotomeeting.com", "chime.aws"];
+    let urls: Vec<String> = [location, url, description].iter().flat_map(|t| find_urls(t)).collect();
+    urls.iter().find(|u| known.iter().any(|k| u.contains(k))).cloned().or_else(|| find_urls(url).into_iter().next())
 }
 
 fn find_urls(text: &str) -> Vec<String> {
