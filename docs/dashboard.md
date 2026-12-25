@@ -1,0 +1,24 @@
+# Dashboard
+
+`SUPER + ALT + D`, ⚙ on the overlay, the app launcher, or `omarchly dashboard [page]` opens it. It's a normal window; closing it doesn't quit Omarchly.
+
+- **Home:** Start/Stop session, the Detectable switch, your next meetings with a **Join** button for Meet, Zoom and Teams links, and every saved session grouped by day with its duration. Search covers titles, transcripts, answers, notes and the people in each meeting; click a person to see only the sessions with them. **Ask** (or Enter on a longer question) answers from all your saved sessions and lists the ones it read in full. The transcripts it uses go to the model you've picked, as with any question.
+- **A session:** **Resume session** picks it up where it stopped and adds to it. An AI-written title and one-line overview, then tabs for Notes (written on demand with the mode's notes template), Transcript, Answers and My notes. Copy the notes or transcript, draft a **follow-up email** (**Send with Gmail** opens it as a draft in your browser, **Open in mail app** in your mail program; you send it), **ask about the meeting**, rename, open the Markdown, delete.
+- **Manage modes:** each mode has a real-time prompt, a notes template and reference files. The template is a list of section cards, each a title with what to put in it, edited in place; every mode starts with Action Items, Summary, Background, Questions and Overview, as on Cluely. **＋ Add section** adds one, ✕ removes one, and **Remove template** clears them all so that mode's notes are written without fixed sections (**Use the standard template** brings them back). Reference files (PDF, Word, Excel, CSV, text, up to 20 MB each) used as context whenever it's active. Start from a template (sales call, recruiting, team meeting, 1:1, lecture, customer support) or from scratch. Built-in modes can be edited and reset.
+- **Settings:**
+  - *General:* updates, detectable, chat outside sessions, colour theme (Omarchy, dark, light), microphone and call-audio devices with a microphone test, and Advanced (use the screen, hide everything or collapse to the bar, open at login, auto-suggest, end idle sessions).
+  - *Calendar:* **Sign in with Google** reads every calendar you have ticked in Google Calendar (not holidays or birthdays, and not meetings you declined). Google only allows sign-in through an OAuth client someone registers, so the first time you register your own: a free Google Cloud project with the Calendar API on, published "In production", and a "Desktop app" client. The Calendar page walks you through it with an Open button per step, and reads the client file Google lets you download. That takes about five minutes, once; afterwards it's one click. Omarchly asks only to read calendars and your email address. Or paste a private iCal address instead (Google: Settings > your calendar > Integrate calendar > "Secret address in iCal format"; Outlook, Proton, Fastmail and Apple have one too). You can use both. Once connected, Settings > Calendar and Profile > Connected accounts show the account, with Disconnect.
+  - *Meetings:* Home shows your next meeting as a card: when, the title, a short AI brief (written with your fast model from the invite, the people and earlier meetings with them; `[calendar] briefs = false` turns that off) and **Join meeting**. Click it, or **Details**, for the meeting page: the brief (rewrite it any time), **People in this call** (names, organizer, who's coming, email and organization domain) and, for each person, **Previous meetings**: Omarchly sessions with them and calendar meetings from the last 90 days. Omarchly has no people-search service, so it doesn't show job titles or locations it can't see in the invite. A session started during a meeting (or up to ten minutes before) is named after it, and answers in it know the meeting, who's there and the brief.
+  - A notification with a **Start Omarchly** button comes a few minutes before each meeting.
+  - *Keybinds:* change any global shortcut (type it or record it); Hyprland reloads with it at once.
+  - *Profile:* your name and a few lines about you, added to every prompt, plus context notes.
+  - *Privacy & data:* how long to keep sessions, delete them all, forget saved keys.
+  - *Language:* the language spoken in meetings and the language for answers and notes.
+  - *Models & keys:* the fast and reasoning models, Claude effort and fast mode, your keys, a custom server and the transcription provider.
+  - *Experimental:* switches for the two features below. Both are off until you turn them on.
+
+Cluely's Profile, Security and Billing pages belong to its hosted account. Omarchly has no account, so those became Profile (what the AI should know about you), Privacy & data, and Models & keys.
+
+---
+
+[← Back to the README](../README.md)

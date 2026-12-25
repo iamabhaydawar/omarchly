@@ -1,0 +1,30 @@
+# Keyboard and commands
+
+| Keys | Action |
+|---|---|
+| `SUPER + ALT + \` | show / hide |
+| `SUPER + ALT + A` | assist now (screen + recent conversation) |
+| `SUPER + ALT + Q` | type a question |
+| `SUPER + ALT + V` | dictate a question (Superwhisper); press again to send |
+| `SUPER + ALT + M` | start / stop listening |
+| `SUPER + ALT + R` | ask about a region you select |
+| `SUPER + ALT + .` | meeting notes |
+| `SUPER + ALT + N` | new session (the old one is saved) |
+| `SUPER + ALT + D` | dashboard |
+
+Detectable / undetectable, click-through, panic, the command palette and pause have no default key; give it one in the dashboard (Settings > Keybinds), where you change the others too. They're saved in `~/.config/omarchly/keybinds.conf`.
+
+Inside the overlay: Esc closes or hides it, Ctrl+Enter assists, Ctrl+R starts a new session, Ctrl+K opens the command palette, Ctrl+P pauses or resumes, Ctrl+T shows the whole transcript, Ctrl+Shift+\ toggles listening, Ctrl+arrows move it, Ctrl+Shift+Up/Down scroll the answer. Right-click **Screen** (in **⋯**) to pick a region. Drop files on the overlay to attach them. **⋯** shows the model, mode, files, Screen, notes, new session and settings.
+
+Everything is also a command, so you can bind your own keys or script it:
+
+```
+omarchly [toggle|show|hide|assist|ask [text]|screen [--region] [text]|say|followups|recap|notes|
+          listen [on|off]|pause [on|off]|resume [id]|transcript [on|off]|palette|retry|voice [start|stop]|reasoning [on|off]|model <ref>|models|attach <file>...|
+          detach [name]|mode <name>|move <dir>|scroll <dir>|clear|stop|dashboard [page]|detectable [on|off]|clickthrough [on|off]|panic|settings|reload|status|quit|
+          doctor|config-path]
+```
+
+---
+
+[← Back to the README](../README.md)
