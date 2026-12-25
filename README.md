@@ -118,7 +118,7 @@ Change any global shortcut in the dashboard under Settings > Keybinds.
 | [Experimental features](docs/experimental.md) | Mock interviews to practice with, extra privacy controls |
 | [Architecture](docs/architecture.md) | The two crates, the engine, how commands reach the overlay |
 | [Privacy](PRIVACY.md) | What stays on your computer, how undetectable mode works, its limits |
-| [Feature map](FEATURES.md) | How each feature compares with Cluely, and what's missing |
+| [Omarchly vs Cluely](FEATURES.md) | Price, privacy and features side by side, and where Cluely is ahead |
 | [Testing](TESTING.md) | Step-by-step checks on Omarchy |
 
 ---

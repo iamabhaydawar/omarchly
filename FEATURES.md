@@ -1,10 +1,37 @@
-# Features, compared with Cluely
+# Omarchly vs Cluely
 
-What Omarchly does, next to the matching feature in Cluely, for people who know that app. Omarchly is an independent project and isn't affiliated with Cluely. It contains no Cluely code, prompts or artwork.
+**Staying out of screen shares costs $959.88 a year with Cluely. With Omarchly it's free, and so is everything else.**
 
-✅ there · 🟡 partly · ↔ done differently · ➕ only in Omarchly · ➖ left out
+Omarchly is free, open-source software for Linux that does most of what Cluely does, and some things it doesn't. You bring your own AI key, or run a model on your own computer and pay nothing at all.
+
+| | Cluely | Omarchly |
+|---|---|---|
+| **Price** | Free plan with limited answers and notes. Pro: $299.88 a year. Pro + Undetectability: **$959.88 a year** | **$0**, every feature |
+| **AI usage** | Unlimited on paid plans | You pay your AI provider for what you use, or nothing with a local model |
+| **Left out of screen shares** | Only on the most expensive plan | Included, using a small Hyprland plugin for whole-screen shares ([how it works, and its limits](PRIVACY.md)) |
+| **AI models** | Chosen for you, included in the plan | Your choice: Claude, OpenAI, Gemini, Grok, DeepSeek, Mistral, OpenRouter, Groq, or any OpenAI-style server |
+| **Works fully offline** | Not advertised; it's a hosted service | Yes, with Ollama or LM Studio and local Whisper |
+| **Files** | Up to 3 on the free plan, unlimited on paid plans | No limit on how many, up to 50 MB each |
+| **Account** | Needed | None |
+| **Your meetings** | Kept by Cluely while you have an account | Saved on your computer. Only what a question needs goes to the AI and transcription services you picked |
+| **Source code** | Closed | Open, MIT license |
+| **Scripting** | Not advertised | Commands for the main actions, with JSON status |
+| **Runs on** | macOS, Windows, iPhone | Linux: Omarchy with Hyprland |
+
+<sub>Cluely's prices and plans are from its [pricing](https://cluely.com/pricing), [download](https://cluely.com/download) and [privacy](https://cluely.com/privacy-policy) pages on 25 December 2026, during a sale. Yearly prices are shown; paying monthly costs more. Check there for current ones.</sub>
+
+## Where Cluely is ahead
+
+- **It works on Mac, Windows and iPhone.** Omarchly is only for Omarchy and Hyprland.
+- **It's quicker to set up.** Sign in and go. Omarchly is built from source and needs an AI key or a local model, and Google Calendar needs a one-time setup.
+- **It's more proven.** Omarchly is early, and leaving it out of a real Google Meet or Teams share hasn't been tested yet. Whole-screen shares also need its Hyprland plugin; without it, people see a black box.
+- **It has more polish:** menus in other languages, a first-run tutorial, release notes, and updates inside the app.
+
+Omarchly is an independent project and isn't affiliated with Cluely. It contains no Cluely code, prompts or artwork. The Cluely name belongs to its owner.
 
 ## Feature by feature
+
+✅ there · 🟡 partly · ↔ done differently · ➕ only in Omarchly · ➖ left out
 
 | Cluely | Omarchly | How |
 |---|---|---|
@@ -71,8 +98,3 @@ What Omarchly does, next to the matching feature in Cluely, for people who know 
 | Hiding from the running-apps list, event logs and focus monitors | ➖ skipped | that's evading monitoring software, not screen-share privacy. Omarchly is always visible to `ps`, system monitors and audit logs |
 | Notification privacy, application log | ➕ new | experimental, off by default: choose what meeting reminders show, and keep a local log without any conversation content, for as many days as you like |
 | macOS permission flows | ➖ n/a | Linux needs none; PipeWire and grim work directly |
-
-## Still missing
-
-- **Missing:** menus in other languages, a first-run tutorial, and a release notes page.
-- **Partly there:** updates (Omarchly updates from its git checkout, not inside the app), and attendees in meeting reminders.
