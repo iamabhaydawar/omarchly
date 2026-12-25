@@ -16,7 +16,8 @@ use tokio::sync::mpsc::UnboundedSender;
 
 #[derive(Debug)]
 pub enum CaptureMsg {
-    Segment { speaker: Speaker, segment: Segment },
+    /// `epoch` is the one given to `start`: the session it was said in.
+    Segment { epoch: u64, speaker: Speaker, segment: Segment },
     /// A source stopped by itself (device gone, program missing, ...).
     Failed { speaker: Speaker, error: String },
 }
@@ -102,7 +103,7 @@ fn spawn_recorder(backend: AudioBackend, device: &str) -> std::io::Result<(Child
 
 /// Starts recording one source on its own thread. `base_ms` is the session
 /// time when recording starts, so segment times line up with the session.
-pub fn start(cfg: &AudioConfig, speaker: Speaker, base_ms: u64, tx: UnboundedSender<CaptureMsg>) -> Result<Source, String> {
+pub fn start(cfg: &AudioConfig, speaker: Speaker, base_ms: u64, epoch: u64, tx: UnboundedSender<CaptureMsg>) -> Result<Source, String> {
     let device = match speaker {
         Speaker::You => cfg.mic_device.clone(),
         Speaker::Them => cfg.system_device.clone(),
@@ -114,7 +115,7 @@ pub fn start(cfg: &AudioConfig, speaker: Speaker, base_ms: u64, tx: UnboundedSen
     let child = Arc::new(Mutex::new(Some(child)));
     let stopped = Arc::new(AtomicBool::new(false));
     let level = Arc::new(AtomicU32::new(0));
-    let vad = VadConfig::from_settings(cfg.silence_ms, cfg.max_segment_secs, cfg.min_speech_ms, cfg.sensitivity);
+    let vad = VadConfig::from_settings(cfg.detector, cfg.silence_ms, cfg.max_segment_secs, cfg.min_speech_ms, cfg.sensitivity);
 
     let (stopped2, level2) = (stopped.clone(), level.clone());
     std::thread::Builder::new()
@@ -135,7 +136,7 @@ pub fn start(cfg: &AudioConfig, speaker: Speaker, base_ms: u64, tx: UnboundedSen
                         for mut s in seg.push(&samples) {
                             s.start_ms += base_ms;
                             s.end_ms += base_ms;
-                            if tx.send(CaptureMsg::Segment { speaker, segment: s }).is_err() {
+                            if tx.send(CaptureMsg::Segment { epoch, speaker, segment: s }).is_err() {
                                 return;
                             }
                         }
@@ -147,7 +148,7 @@ pub fn start(cfg: &AudioConfig, speaker: Speaker, base_ms: u64, tx: UnboundedSen
             if let Some(mut s) = seg.flush() {
                 s.start_ms += base_ms;
                 s.end_ms += base_ms;
-                let _ = tx.send(CaptureMsg::Segment { speaker, segment: s });
+                let _ = tx.send(CaptureMsg::Segment { epoch, speaker, segment: s });
             }
             if !stopped2.load(Ordering::SeqCst) {
                 let mut detail = String::new();

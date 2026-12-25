@@ -7,7 +7,7 @@ pub const FRAME_SAMPLES: usize = (SAMPLE_RATE as usize) / 50;
 
 /// Little-endian s16 bytes to samples. A trailing odd byte is ignored.
 pub fn bytes_to_i16(bytes: &[u8]) -> Vec<i16> {
-    bytes.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
+    bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect()
 }
 
 /// Root-mean-square loudness in sample units (0..=32768).

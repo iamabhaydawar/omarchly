@@ -6,7 +6,7 @@ members = ["crates/omarchly-core", "crates/omarchly"]
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-rust-version = "1.85"
+rust-version = "1.95"
 description = "An AI meeting copilot overlay for Omarchy and Hyprland"
 
 [workspace.dependencies]

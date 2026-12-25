@@ -40,6 +40,7 @@ mkdir -p "$APPS_DIR"
 # black and white PNG stands behind it for the "original" set and other
 # desktops; the dock prefers the themed SVG whenever there is one.
 install -Dm644 packaging/omarchly-256.png "$HOME/.local/share/icons/hicolor/256x256/apps/$APP_ID.png"
+install -Dm644 "packaging/icons/$APP_ID-symbolic.svg" "$HOME/.local/share/icons/hicolor/symbolic/apps/$APP_ID-symbolic.svg"
 OMARCHY_ICONS="${OMARCHY_PATH:-/usr/share/omarchy}/icons"
 if command -v omarchy-theme-set-icons >/dev/null && [[ -d $OMARCHY_ICONS ]]; then
   # An icon file of our own here would stop Omarchy linking the themed one.

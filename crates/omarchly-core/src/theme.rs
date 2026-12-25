@@ -278,6 +278,7 @@ window.omarchly-window {{ background: transparent; box-shadow: none; }}
 .omarchly-pill button.logo:hover {{ background-color: {h_fill}; }}
 .omarchly-pill .mark {{ min-width: {heading}px; min-height: {heading}px; margin: 0; }}
 .omarchly-pill button.session {{ padding: 0 {icon_pad}px; }}
+.omarchly-pill button.pill-icon {{ padding: 0 {icon_pad}px; }}
 .omarchly-pill button.session.live {{ color: {red}; border-color: {red}; }}
 /* Undetectable: a second, glowing accent lining inside the frame, as on
    Cluely, so you can tell at a glance that nobody else sees the overlay. */
@@ -337,8 +338,19 @@ window.omarchly-window {{ background: transparent; box-shadow: none; }}
 .transcript, .answer, .settings {{ margin-top: {gap}px; padding-top: {gap}px; border-top: 1px solid {line}; }}
 .transcript label {{ color: {muted}; font-size: {small}px; }}
 .transcript label.them {{ color: {fg}; }}
+.transcript label.answer-title {{ color: {accent}; font-size: {title}px; }}
+.palette {{ margin-bottom: {gap}px; padding-bottom: {gap}px; border-bottom: 1px solid {line}; }}
+.palette list.palette-list {{ background-image: none; background-color: transparent; }}
+.palette list.palette-list > row {{ padding: {pad_y}px {pad_x}px; border-radius: {small_radius}px; color: {fg}; background-image: none; background-color: transparent; }}
+.palette list.palette-list > row:hover {{ background-image: none; background-color: {h_fill}; }}
+.palette list.palette-list > row:selected {{ background-image: none; background-color: {s_fill}; color: {accent}; }}
+.palette .palette-hint {{ color: {muted}; font-size: {small}px; }}
+.idle {{ margin-bottom: {gap}px; padding: {pad_x}px; border: 1px solid {yellow}; border-radius: {radius}px; }}
+.idle .idle-title {{ font-weight: 700; color: {yellow}; }}
 .answer-title {{ font-weight: 700; color: {accent}; font-size: {title}px; }}
 .answer-meta {{ color: {muted}; font-size: {small}px; }}
+.answer .shot picture {{ border: 1px solid {line}; }}
+.answer .shot label {{ color: {muted}; font-size: {small}px; }}
 .ask {{
   margin-top: {gap}px; padding: {pad_y}px;
   background-image: none; background-color: {n_fill};

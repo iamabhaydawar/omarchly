@@ -1,6 +1,10 @@
 //! The engine: everything that isn't drawing. It runs on a tokio runtime,
 //! takes `EngineCmd`s from the UI and sends back `UiEvent`s.
 
+mod practice;
+
+pub use practice::{PracticeCmd, PracticeDoc, PracticeView};
+
 use crate::ai::{self, AiEvent, AiRequest};
 use crate::capture::{self, CaptureMsg};
 use crate::creds::CredentialCache;
@@ -14,7 +18,7 @@ use omarchly_core::calendar::{self, Meeting};
 use omarchly_core::google;
 use omarchly_core::config::{Config, CustomMode, OverlayDuringCapture, Secrets, SttProvider};
 use omarchly_core::prompts::{self, Action, Mode};
-use omarchly_core::session::{self as sessions, Exchange, SessionLog};
+use omarchly_core::session::{self as sessions, Exchange, IdlePhase, SessionLog};
 use omarchly_core::transcript::{looks_like_question, Speaker, Transcript, Utterance};
 use omarchly_core::vad::Segment;
 use std::collections::HashSet;
@@ -62,6 +66,18 @@ pub enum EngineCmd {
     MeetingBrief { id: String, force: bool },
     /// A mode was saved or deleted in the dashboard.
     ModesChanged,
+    /// Pause listening without ending the session (On), or pick it up (Off).
+    Pause(Switch),
+    /// Continue a saved session (its id, or the newest).
+    Resume(Option<String>),
+    /// "I'm still here": dismisses the idle warning.
+    KeepAlive,
+    /// Ask the last request again.
+    Retry,
+    /// A question across every saved session (the dashboard's home).
+    AskHistory(String),
+    /// Mock interviews (the dashboard's Interview practice page).
+    Practice(PracticeCmd),
     Quit(async_channel::Sender<()>),
 }
 
@@ -110,6 +126,8 @@ pub enum UiEvent {
     Line(Utterance),
     Busy(Option<String>),
     AnswerStart { title: String, request: String },
+    /// The screenshot (JPEG) this answer looks at.
+    AnswerScreen(Vec<u8>),
     AnswerModel(String),
     AnswerText(String),
     AnswerFallback { from: String, to: String },
@@ -139,6 +157,26 @@ pub enum UiEvent {
     GoogleAccount { account: String, error: Option<String> },
     /// Show the overlay (a reminder's "Start" was clicked).
     Show,
+    /// A question was turned down before it was asked: put it back.
+    Unsent,
+    /// The session is paused (capture off, session kept) or not.
+    Paused(bool),
+    /// "Are you still there?": the session ends in this many seconds.
+    /// None: the warning is over.
+    IdleWarning(Option<u64>),
+    /// A saved session was picked back up: its lines, and how long it ran.
+    SessionLoaded { lines: Vec<Utterance>, elapsed_ms: u64, title: String },
+    /// The answer to a question across sessions; `sources` are (id, title)
+    /// of the sessions it was given in full.
+    HistoryReply { text: String, done: bool, error: Option<String>, sources: Vec<(String, String)> },
+    /// The mock interview changed.
+    Practice(Box<PracticeView>),
+    /// What's being written for it, so far.
+    PracticeText(String),
+    /// Part of a spoken answer to question number `turn`.
+    PracticeHeard { turn: usize, text: String },
+    /// A résumé or job description was read from a file.
+    PracticeDoc { doc: PracticeDoc, result: Result<String, String> },
     Cleared,
 }
 
@@ -150,7 +188,8 @@ struct Finished {
     ok: bool,
 }
 
-type SttResult = (Speaker, Segment, Result<String, String>);
+/// The session (see `Engine::epoch`), who spoke, the audio and its text.
+type SttResult = (u64, Speaker, Segment, Result<String, String>);
 
 /// Results of background work: reading files, uploads, discovery.
 enum SideMsg {
@@ -163,6 +202,10 @@ enum SideMsg {
     /// (refresh token, email) from signing in with Google.
     GoogleSignedIn(Result<(String, String), String>),
     StartFromReminder,
+    Practice(practice::PracticeDone),
+    PracticeMicFailed(String),
+    /// Everything said into the practice microphone is written down.
+    PracticeHeardAll(u64),
 }
 
 struct MicTest {
@@ -215,7 +258,24 @@ pub struct Engine {
     briefs_running: std::collections::HashSet<String>,
     reminded: HashSet<String>,
     last_activity: Instant,
+    /// The question across sessions being answered.
+    history_answer: Option<JoinHandle<()>>,
+    /// Bumped when another session takes over, so speech from the last one
+    /// that's still being transcribed isn't added to it.
+    epoch: u64,
+    /// Capture stopped, session kept.
+    paused: bool,
+    /// The "Are you still there?" warning is showing.
+    idle_warned: bool,
+    /// The last request, for Retry.
+    last_request: Option<(Action, ScreenUse)>,
+    practice: practice::PracticeState,
+    /// When old application logs were last cleared out.
+    last_log_purge: Instant,
 }
+
+/// How long "Are you still there?" waits before ending the session.
+const IDLE_GRACE_SECS: u64 = 60;
 
 fn now_strings() -> (String, String) {
     match gtk::glib::DateTime::now_local() {
@@ -238,6 +298,13 @@ fn new_log(mode_label: String) -> SessionLog {
     log
 }
 
+/// Clears out old application logs, unless the log is off.
+fn purge_logs(cfg: &Config) {
+    if cfg.app_log() {
+        omarchly_core::applog::purge(&paths::logs_dir(), omarchly_core::applog::now().date(), cfg.privacy.log_keep_days);
+    }
+}
+
 fn compute_modes(cfg: &Config) -> Vec<CustomMode> {
     let mut v = cfg.modes.clone();
     v.extend(paths::load_modes());
@@ -256,6 +323,8 @@ impl Engine {
         let reasoning = cfg.ai.reasoning;
         let custom_modes = compute_modes(&cfg);
         let purged = paths::purge_sessions(cfg.privacy.keep_days, now_unix());
+        let purged_practice = paths::purge_practice(cfg.privacy.keep_days, now_unix());
+        purge_logs(&cfg);
         let engine = Engine {
             log: new_log(prompts::find_mode(&mode, &custom_modes).label),
             custom_modes,
@@ -269,6 +338,13 @@ impl Engine {
             briefs_running: std::collections::HashSet::new(),
             reminded: HashSet::new(),
             last_activity: Instant::now(),
+            history_answer: None,
+            epoch: 0,
+            paused: false,
+            idle_warned: false,
+            last_request: None,
+            practice: Default::default(),
+            last_log_purge: Instant::now(),
             mode,
             reasoning,
             discovered: Vec::new(),
@@ -299,6 +375,9 @@ impl Engine {
         engine.send_config(warning);
         if purged > 0 {
             engine.send(UiEvent::Notice(format!("Deleted {purged} session(s) older than {} days.", engine.cfg.privacy.keep_days)));
+        }
+        if purged_practice > 0 {
+            engine.send(UiEvent::Notice(format!("Deleted {purged_practice} mock interview(s) older than {} days.", engine.cfg.privacy.keep_days)));
         }
         (engine, EngineChannels { cap_rx, stt_rx, done_rx, side_rx })
     }
@@ -344,6 +423,20 @@ impl Engine {
         !self.sources.is_empty()
     }
 
+    /// A session is going: listening, or paused.
+    fn in_session(&self) -> bool {
+        self.listening() || self.paused
+    }
+
+    /// Something happened (speech, a question): the session isn't idle.
+    fn touch(&mut self) {
+        self.last_activity = Instant::now();
+        if self.idle_warned {
+            self.idle_warned = false;
+            self.send(UiEvent::IdleWarning(None));
+        }
+    }
+
     pub async fn run(mut self, cmds: async_channel::Receiver<EngineCmd>, mut ch: EngineChannels) {
         self.check_credentials();
         self.discover();
@@ -376,10 +469,11 @@ impl Engine {
         match cmd {
             EngineCmd::Act { action, screen } => self.act(action, screen),
             EngineCmd::Listen(sw) => {
+                // Toggling a paused session ends it; `pause off` resumes it.
                 let on = match sw {
                     Switch::On => true,
                     Switch::Off => false,
-                    Switch::Toggle => !self.listening(),
+                    Switch::Toggle => !self.in_session(),
                 };
                 if on {
                     self.start_listening();
@@ -388,8 +482,7 @@ impl Engine {
                 }
             }
             EngineCmd::StopAnswer => {
-                if let Some(h) = self.answer.take() {
-                    h.abort();
+                if self.abort_answer() {
                     self.send(UiEvent::AnswerDone { stop: "stopped".into() });
                 }
             }
@@ -479,6 +572,15 @@ impl Engine {
                 self.send_config(None);
                 self.load_mode_files();
             }
+            EngineCmd::Pause(sw) => self.pause(sw),
+            EngineCmd::Resume(id) => self.resume_session(id),
+            EngineCmd::KeepAlive => self.touch(),
+            EngineCmd::Retry => match self.last_request.clone() {
+                Some((action, screen)) => self.act(action, screen),
+                None => self.send(UiEvent::Notice("Nothing to ask again yet.".into())),
+            },
+            EngineCmd::AskHistory(q) => self.ask_history(q),
+            EngineCmd::Practice(cmd) => self.practice(cmd),
             EngineCmd::Quit(_) => unreachable!("handled in run"),
         }
     }
@@ -487,6 +589,10 @@ impl Engine {
         let (cfg, warning) = paths::load_config();
         let restart = self.listening() && cfg.audio != self.cfg.audio;
         self.cfg = cfg;
+        purge_logs(&self.cfg);
+        if !self.cfg.experimental.interview_practice {
+            self.practice_make_way();
+        }
         self.secrets = paths::load_secrets();
         self.mode = self.cfg.assistant.mode.clone();
         self.reasoning = self.cfg.ai.reasoning;
@@ -698,6 +804,9 @@ impl Engine {
                     self.send(UiEvent::GoogleAccount { account: if linked { account } else { String::new() }, error: Some(e) });
                 }
             },
+            SideMsg::Practice(done) => self.on_practice_done(done),
+            SideMsg::PracticeMicFailed(e) => self.on_practice_mic_failed(e),
+            SideMsg::PracticeHeardAll(gen) => self.on_practice_heard_all(gen),
             SideMsg::StartFromReminder => {
                 self.send(UiEvent::Show);
                 self.start_listening();
@@ -715,23 +824,31 @@ impl Engine {
 
     // ----- listening -----
 
+    /// Whether speech can be turned into text, or what's missing.
+    fn transcription_ready(&self) -> Result<(), String> {
+        let t = &self.cfg.transcription;
+        if t.provider == SttProvider::Off {
+            return Err("Transcription is off ([transcription] provider = \"off\").".into());
+        }
+        if matches!(t.provider, SttProvider::Groq | SttProvider::Openai) && stt::api_key(t, &self.secrets).is_none() {
+            return Err(format!(
+                "Listening needs a transcription key: paste a {:?} key in Settings or set {}.",
+                t.provider,
+                t.effective_key_env()
+            ));
+        }
+        Ok(())
+    }
+
     fn start_listening(&mut self) {
         if self.listening() {
             return;
         }
-        let t = &self.cfg.transcription;
-        if t.provider == SttProvider::Off {
-            self.send(UiEvent::Error("Transcription is off ([transcription] provider = \"off\").".into()));
+        if let Err(e) = self.transcription_ready() {
+            self.send(UiEvent::Error(e));
             return;
         }
-        if matches!(t.provider, SttProvider::Groq | SttProvider::Openai) && stt::api_key(t, &self.secrets).is_none() {
-            self.send(UiEvent::Error(format!(
-                "Listening needs a transcription key: paste a {:?} key in Settings or set {}.",
-                t.provider,
-                t.effective_key_env()
-            )));
-            return;
-        }
+        self.practice_make_way();
         let base = self.elapsed_ms();
         let mut wanted = Vec::new();
         if self.cfg.audio.capture_mic {
@@ -745,14 +862,47 @@ impl Engine {
             return;
         }
         for speaker in wanted {
-            match capture::start(&self.cfg.audio, speaker, base, self.cap_tx.clone()) {
+            match capture::start(&self.cfg.audio, speaker, base, self.epoch, self.cap_tx.clone()) {
                 Ok(src) => self.sources.push((speaker, src)),
                 Err(e) => self.send(UiEvent::Error(e)),
             }
         }
-        self.last_activity = Instant::now();
+        self.touch();
+        if self.listening() && self.paused {
+            self.paused = false;
+            self.send(UiEvent::Paused(false));
+        }
         self.attach_meeting();
         self.send(UiEvent::Listening(self.listening()));
+    }
+
+    /// Pauses capture without ending the session, or picks it back up.
+    fn pause(&mut self, sw: Switch) {
+        if !self.in_session() {
+            self.send(UiEvent::Notice("No session to pause. Start one first.".into()));
+            return;
+        }
+        let pause = match sw {
+            Switch::On => true,
+            Switch::Off => false,
+            Switch::Toggle => !self.paused,
+        };
+        if pause == self.paused {
+            return;
+        }
+        if pause {
+            for (_, s) in self.sources.drain(..) {
+                s.stop();
+            }
+            self.paused = true;
+            self.touch();
+            self.save_session();
+            self.send(UiEvent::Listening(false));
+            self.send(UiEvent::Paused(true));
+            self.send(UiEvent::Notice("Paused. Nothing is being recorded; resume to keep going in the same session.".into()));
+        } else {
+            self.start_listening();
+        }
     }
 
     /// A session started during a calendar meeting (or just before it)
@@ -858,11 +1008,19 @@ impl Engine {
     }
 
     fn stop_listening(&mut self) {
-        if !self.listening() {
+        if !self.in_session() {
             return;
         }
         for (_, s) in self.sources.drain(..) {
             s.stop();
+        }
+        if self.paused {
+            self.paused = false;
+            self.send(UiEvent::Paused(false));
+        }
+        if self.idle_warned {
+            self.idle_warned = false;
+            self.send(UiEvent::IdleWarning(None));
         }
         self.send(UiEvent::Listening(false));
         self.save_session();
@@ -871,8 +1029,10 @@ impl Engine {
 
     fn on_capture(&mut self, msg: CaptureMsg) {
         match msg {
-            CaptureMsg::Segment { speaker, segment } => {
-                self.last_activity = Instant::now();
+            // The last words of a session that another one has replaced.
+            CaptureMsg::Segment { epoch, .. } if epoch != self.epoch => {}
+            CaptureMsg::Segment { epoch, speaker, segment } => {
+                self.touch();
                 if duration_ms(segment.samples.len(), SAMPLE_RATE) < 300 || self.cfg.transcription.provider == SttProvider::Off {
                     return;
                 }
@@ -885,20 +1045,24 @@ impl Engine {
                     let _permit = slots.acquire_owned().await;
                     let wav = wav_encode(&segment.samples, SAMPLE_RATE);
                     let res = stt::transcribe(&client, &cfg, &secrets, wav).await;
-                    let _ = tx.send((speaker, segment, res));
+                    let _ = tx.send((epoch, speaker, segment, res));
                 });
             }
             CaptureMsg::Failed { speaker, error } => {
                 self.sources.retain(|(s, _)| *s != speaker);
                 self.send(UiEvent::Error(error));
                 if !self.listening() {
+                    self.touch();
                     self.send(UiEvent::Listening(false));
                 }
             }
         }
     }
 
-    fn on_transcribed(&mut self, (speaker, segment, res): SttResult) {
+    fn on_transcribed(&mut self, (epoch, speaker, segment, res): SttResult) {
+        if epoch != self.epoch {
+            return;
+        }
         match res {
             Ok(text) => {
                 let u = Utterance { speaker, text, start_ms: segment.start_ms, end_ms: segment.end_ms };
@@ -943,24 +1107,44 @@ impl Engine {
             self.save_session();
         }
         let idle = self.cfg.assistant.end_after_idle_mins;
-        if self.listening() && idle > 0 && self.last_activity.elapsed() > Duration::from_secs(idle as u64 * 60) {
-            self.stop_listening();
-            self.send(UiEvent::Notice(format!("Session ended: no speech or questions for {idle} minutes.")));
+        if self.listening() {
+            match sessions::idle_phase(self.last_activity.elapsed().as_secs(), idle, IDLE_GRACE_SECS) {
+                IdlePhase::Active => {}
+                IdlePhase::Warn(left) => {
+                    if !self.idle_warned {
+                        self.idle_warned = true;
+                        self.send(UiEvent::IdleWarning(Some(left)));
+                    }
+                }
+                IdlePhase::End => {
+                    self.stop_listening();
+                    self.send(UiEvent::Notice(format!("Session ended: no speech or questions for {idle} minutes. It was saved.")));
+                }
+            }
         }
         self.tick_mic_test();
         self.tick_calendar();
+        if self.last_log_purge.elapsed() > Duration::from_secs(6 * 3600) {
+            self.last_log_purge = Instant::now();
+            purge_logs(&self.cfg);
+        }
     }
 
     // ----- answers -----
 
     fn act(&mut self, action: Action, screen: ScreenUse) {
+        self.last_request = Some((action.clone(), screen));
         let profile = match self.active_profile() {
             Ok(p) => p,
-            Err(e) => return self.send(UiEvent::Error(e)),
+            Err(e) => {
+                self.send(UiEvent::Error(e));
+                return self.send(UiEvent::Unsent);
+            }
         };
-        self.last_activity = Instant::now();
-        if !self.cfg.assistant.chat_outside_sessions && !self.listening() && !matches!(action, Action::Notes) {
+        self.touch();
+        if !self.cfg.assistant.chat_outside_sessions && !self.in_session() && !matches!(action, Action::Notes) {
             self.send(UiEvent::Notice("Start a session first (chatting outside sessions is off in Settings > General).".into()));
+            self.send(UiEvent::Unsent);
             return;
         }
         let needs_transcript = matches!(action, Action::Notes | Action::Recap | Action::FollowUps);
@@ -988,9 +1172,7 @@ impl Engine {
             self.send(UiEvent::Notice("Nothing to go on yet: start listening, attach a file, or turn on include_screen.".into()));
             return;
         }
-        if let Some(h) = self.answer.take() {
-            h.abort();
-        }
+        self.abort_answer();
 
         let mode = prompts::find_mode(&self.mode, &self.custom_modes);
         let about = prompts::about_user(&self.cfg.profile.name, &self.cfg.profile.about) + &self.meeting_context(self.log.meeting.as_ref());
@@ -1084,17 +1266,30 @@ impl Engine {
         }
     }
 
+    /// Drops the answer being written, if any, and whatever it said it was
+    /// doing (it can't take that back itself any more).
+    fn abort_answer(&mut self) -> bool {
+        let Some(h) = self.answer.take() else { return false };
+        h.abort();
+        self.send(UiEvent::Busy(None));
+        true
+    }
+
     fn clear(&mut self) {
-        if let Some(h) = self.answer.take() {
-            h.abort();
-        }
+        self.abort_answer();
         let was_listening = self.listening();
         for (_, s) in self.sources.drain(..) {
             s.stop();
         }
+        if self.paused {
+            self.paused = false;
+            self.send(UiEvent::Paused(false));
+        }
         self.save_session();
         self.title_session(self.log.file_stem.clone());
         let label = prompts::find_mode(&self.mode, &self.custom_modes).label;
+        self.touch();
+        self.epoch += 1;
         self.log = new_log(label);
         self.transcript.clear();
         self.history.clear();
@@ -1110,13 +1305,138 @@ impl Engine {
     }
 
     fn shutdown(&mut self) {
-        if let Some(h) = self.answer.take() {
-            h.abort();
-        }
+        self.practice_put_away();
+        self.abort_answer();
         for (_, s) in self.sources.drain(..) {
             s.stop();
         }
         self.save_session();
+    }
+
+    /// Picks a saved session back up: its transcript, answers and meeting
+    /// come back, recording starts again, and new lines carry on after the
+    /// old ones in the same file.
+    fn resume_session(&mut self, id: Option<String>) {
+        let id = match id {
+            Some(id) => id,
+            None => match paths::list_sessions().first() {
+                Some(r) => r.id.clone(),
+                None => return self.send(UiEvent::Notice("No saved sessions to resume yet.".into())),
+            },
+        };
+        if id == self.log.file_stem {
+            // It's the session going now (or just paused).
+            if !self.listening() {
+                self.start_listening();
+            }
+            return;
+        }
+        self.save_session();
+        let Some(rec) = paths::load_session(&id) else {
+            return self.send(UiEvent::Error("That session isn't saved any more.".into()));
+        };
+        self.abort_answer();
+        for (_, s) in self.sources.drain(..) {
+            s.stop();
+        }
+        if self.paused {
+            self.paused = false;
+            self.send(UiEvent::Paused(false));
+        }
+        self.touch();
+        self.title_session(self.log.file_stem.clone());
+        self.epoch += 1;
+        self.log = SessionLog::from_record(&rec);
+        self.transcript.restore(rec.transcript.clone());
+        let keep = self.cfg.assistant.history_turns * 2;
+        let mut turns = Vec::new();
+        for e in rec.exchanges.iter().filter(|e| e.title != "Notes") {
+            turns.push(ChatTurn { role: Role::User, text: e.request.clone() });
+            turns.push(ChatTurn { role: Role::Assistant, text: e.answer.clone() });
+        }
+        self.history = turns[turns.len().saturating_sub(keep)..].to_vec();
+        self.attachments.clear();
+        self.uploading.clear();
+        self.send_attachments();
+        // New lines are timed after the old ones (a little gap between).
+        let ran = Duration::from_millis(rec.duration_ms + 2_000);
+        self.session_start = Instant::now().checked_sub(ran).unwrap_or_else(Instant::now);
+        let modes = prompts::all_modes(&self.custom_modes);
+        if let Some(m) = modes.iter().find(|m| m.label == rec.mode || m.name == rec.mode) {
+            if m.name != self.mode {
+                self.mode = m.name.clone();
+                self.send(UiEvent::Mode(m.name.clone()));
+                self.load_mode_files();
+            }
+        }
+        self.dirty = false;
+        self.send(UiEvent::SessionLoaded { lines: rec.transcript.clone(), elapsed_ms: ran.as_millis() as u64, title: rec.display_title() });
+        self.start_listening();
+    }
+
+    /// Answers a question from every saved session: the best matches in
+    /// full, an index of the rest.
+    fn ask_history(&mut self, question: String) {
+        let reply = |text: String, done: bool, error: Option<String>, sources: Vec<(String, String)>| UiEvent::HistoryReply { text, done, error, sources };
+        let question = question.trim().to_string();
+        if question.is_empty() {
+            return;
+        }
+        self.save_session();
+        let sessions_list = paths::list_sessions();
+        if sessions_list.is_empty() {
+            return self.send(reply(String::new(), true, Some("No saved sessions yet. Start one and it will be searchable here.".into()), Vec::new()));
+        }
+        let profile = match self.active_profile() {
+            Ok(p) => p,
+            Err(e) => return self.send(reply(String::new(), true, Some(e), Vec::new())),
+        };
+        let budget = if profile.provider.is_local() { 24_000 } else { 160_000 };
+        let (context, used) = omarchly_core::history::context(&sessions_list, &question, budget);
+        let sources: Vec<(String, String)> =
+            used.iter().filter_map(|id| sessions_list.iter().find(|r| &r.id == id)).map(|r| (r.id.clone(), r.display_title())).collect();
+        let about = prompts::about_user(&self.cfg.profile.name, &self.cfg.profile.about);
+        let lang = self.cfg.assistant.answer_language.trim();
+        let system = format!(
+            "You are Omarchly, a meeting assistant. You answer questions about the user's past meetings from their saved sessions, briefly and exactly.{about}{}",
+            if lang.is_empty() { String::new() } else { format!("\nWrite in {lang}.") }
+        );
+        let effort = if self.reasoning { self.cfg.ai.reasoning_effort.clone() } else { self.cfg.ai.effort.clone() };
+        let req = AiRequest {
+            system,
+            history: Vec::new(),
+            user_text: omarchly_core::history::request(&question, &context),
+            image: None,
+            effort,
+            files: Vec::new(),
+            files_intro: String::new(),
+            code_execution: false,
+        };
+        if let Some(h) = self.history_answer.take() {
+            h.abort();
+        }
+        self.send(reply(String::new(), false, None, sources.clone()));
+        let (client, cfg, secrets, creds, ui) = (self.client.clone(), self.cfg.clone(), self.secrets.clone(), self.creds.clone(), self.ui.clone());
+        self.history_answer = Some(tokio::spawn(async move {
+            let mut text = String::new();
+            let mut last_sent = Instant::now();
+            let (ui2, src2) = (ui.clone(), sources.clone());
+            let mut on_event = |ev: AiEvent| {
+                if let AiEvent::Text(t) = ev {
+                    text.push_str(&t);
+                    if last_sent.elapsed() > Duration::from_millis(120) {
+                        last_sent = Instant::now();
+                        let _ = ui2.try_send(UiEvent::HistoryReply { text: text.clone(), done: false, error: None, sources: src2.clone() });
+                    }
+                }
+            };
+            let result = ai::stream(&client, &cfg, &profile, &secrets, &creds, &req, &mut on_event).await;
+            let ev = match result {
+                Ok(r) => UiEvent::HistoryReply { text: if r.text.trim().is_empty() { text } else { r.text }, done: true, error: None, sources },
+                Err(e) => UiEvent::HistoryReply { text, done: true, error: Some(e), sources },
+            };
+            let _ = ui.try_send(ev);
+        }));
     }
 }
 
@@ -1256,6 +1576,7 @@ impl Engine {
         if remind == 0 {
             return;
         }
+        let Some(private) = self.cfg.notifications().hides(self.cfg.privacy.hide_from_screen_share) else { return };
         let now = jiff::Timestamp::now().as_second();
         let due: Vec<Meeting> = self
             .meetings
@@ -1267,7 +1588,6 @@ impl Engine {
         for m in due {
             self.reminded.insert(format!("{}@{}", m.title, m.start));
             let mins = ((m.start.as_second() - now) as f64 / 60.0).round().max(0.0) as i64;
-            let private = self.cfg.privacy.hide_from_screen_share;
             let (app, summary, body) = omarchly_core::calendar::reminder_text(&m.title, mins, private);
             let mut args = vec![format!("--app-name={app}")];
             if private {
@@ -1302,7 +1622,7 @@ impl Engine {
             audio.mic_device = d;
         }
         let (tx, rx) = mpsc::unbounded_channel();
-        match capture::start(&audio, Speaker::You, 0, tx) {
+        match capture::start(&audio, Speaker::You, 0, 0, tx) {
             Ok(source) => self.mic_test = Some(MicTest { source, rx, started: Instant::now() }),
             Err(e) => {
                 self.send(UiEvent::Error(e));
@@ -1497,7 +1817,12 @@ impl AnswerJob {
             }
             send(UiEvent::Busy(None));
             match shot {
-                Ok(Some(img)) => image = Some(img),
+                Ok(Some(img)) => {
+                    if let Ok(jpeg) = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, &img.base64) {
+                        send(UiEvent::AnswerScreen(jpeg));
+                    }
+                    image = Some(img);
+                }
                 Ok(None) => {
                     send(UiEvent::AnswerDone { stop: "cancelled".into() });
                     return;
@@ -1520,27 +1845,43 @@ impl AnswerJob {
             files_intro: self.files_intro.clone(),
             code_execution: self.code_execution,
         };
-        let ui = self.ui.clone();
-        let mut running_code = false;
-        let mut on_event = move |ev: AiEvent| {
-            let msg = match ev {
-                AiEvent::Model(m) => UiEvent::AnswerModel(m),
-                AiEvent::Text(t) => {
-                    if running_code {
-                        running_code = false;
-                        let _ = ui.try_send(UiEvent::Busy(None));
+        // A dropped connection before any text arrived is tried again (twice,
+        // a few seconds apart), as the network comes back.
+        let mut attempt = 0;
+        let result = loop {
+            let got_text = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let ui = self.ui.clone();
+            let got = got_text.clone();
+            let mut running_code = false;
+            let mut on_event = move |ev: AiEvent| {
+                let msg = match ev {
+                    AiEvent::Model(m) => UiEvent::AnswerModel(m),
+                    AiEvent::Text(t) => {
+                        got.store(true, std::sync::atomic::Ordering::Relaxed);
+                        if running_code {
+                            running_code = false;
+                            let _ = ui.try_send(UiEvent::Busy(None));
+                        }
+                        UiEvent::AnswerText(t)
                     }
-                    UiEvent::AnswerText(t)
-                }
-                AiEvent::Fallback { from, to } => UiEvent::AnswerFallback { from, to },
-                AiEvent::Tool => {
-                    running_code = true;
-                    UiEvent::Busy(Some("running code on your data…".into()))
-                }
+                    AiEvent::Fallback { from, to } => UiEvent::AnswerFallback { from, to },
+                    AiEvent::Tool => {
+                        running_code = true;
+                        UiEvent::Busy(Some("running code on your data…".into()))
+                    }
+                };
+                let _ = ui.try_send(msg);
             };
-            let _ = ui.try_send(msg);
+            let result = ai::stream(&self.client, &self.cfg, &self.profile, &self.secrets, &self.creds, &req, &mut on_event).await;
+            match &result {
+                Err(e) if attempt < 2 && !got_text.load(std::sync::atomic::Ordering::Relaxed) && connection_dropped(e) => {
+                    attempt += 1;
+                    send(UiEvent::Busy(Some(format!("connection dropped, trying again ({attempt}/2)…"))));
+                    tokio::time::sleep(Duration::from_secs(if attempt == 1 { 2 } else { 6 })).await;
+                }
+                _ => break result,
+            }
         };
-        let result = ai::stream(&self.client, &self.cfg, &self.profile, &self.secrets, &self.creds, &req, &mut on_event).await;
         send(UiEvent::Busy(None));
         match result {
             Ok(r) => {
@@ -1553,6 +1894,12 @@ impl AnswerJob {
             }
         }
     }
+}
+
+/// Whether an error is the network going away (worth trying again), not
+/// the model or the key refusing.
+fn connection_dropped(e: &str) -> bool {
+    e.starts_with("Couldn't reach") || e.starts_with("The answer stream broke off")
 }
 
 // ----- calendars: an iCal link and Google sign-in -----

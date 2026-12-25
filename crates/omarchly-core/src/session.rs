@@ -74,6 +74,45 @@ impl SessionLog {
     pub fn render(&self, transcript: &[Utterance]) -> String {
         self.record(transcript).to_markdown()
     }
+
+    /// Picks a saved session back up: same id (so saving updates its file),
+    /// start, mode, answers, notes and meeting.
+    pub fn from_record(rec: &SessionRecord) -> SessionLog {
+        SessionLog {
+            started: rec.started.clone(),
+            file_stem: rec.id.clone(),
+            started_unix: rec.started_unix,
+            mode: rec.mode.clone(),
+            exchanges: rec.exchanges.clone(),
+            notes: rec.notes.clone(),
+            meeting: rec.meeting.clone(),
+        }
+    }
+}
+
+/// Where a session stands with no speech and no questions for a while.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IdlePhase {
+    Active,
+    /// "Are you still there?": it ends in this many seconds.
+    Warn(u64),
+    End,
+}
+
+/// After `limit_mins` quiet minutes the session is warned about, and it ends
+/// `grace_secs` later unless something happens. A limit of 0 never ends it.
+pub fn idle_phase(idle_secs: u64, limit_mins: u32, grace_secs: u64) -> IdlePhase {
+    if limit_mins == 0 {
+        return IdlePhase::Active;
+    }
+    let limit = limit_mins as u64 * 60;
+    if idle_secs < limit {
+        IdlePhase::Active
+    } else if idle_secs < limit + grace_secs {
+        IdlePhase::Warn(limit + grace_secs - idle_secs)
+    } else {
+        IdlePhase::End
+    }
 }
 
 /// A saved session.
@@ -174,7 +213,8 @@ impl SessionRecord {
         if q.is_empty() {
             return true;
         }
-        let hay = [self.display_title(), self.overview.clone(), self.mode.clone(), self.my_notes.clone(), self.notes.clone().unwrap_or_default()];
+        let people: String = self.meeting.iter().flat_map(|m| m.attendees.iter()).map(|a| format!("{} {} ", a.name, a.email)).collect();
+        let hay = [self.display_title(), self.overview.clone(), self.mode.clone(), self.my_notes.clone(), self.notes.clone().unwrap_or_default(), people];
         hay.iter().any(|h| h.to_lowercase().contains(&q))
             || self.transcript.iter().any(|u| u.text.to_lowercase().contains(&q))
             || self.exchanges.iter().any(|e| e.request.to_lowercase().contains(&q) || e.answer.to_lowercase().contains(&q))
@@ -253,6 +293,28 @@ pub fn parse_title_reply(reply: &str) -> (String, String) {
 mod tests {
     use super::*;
     use crate::transcript::Speaker;
+
+    #[test]
+    fn resumes_a_saved_session_and_counts_down_when_idle() {
+        let rec = SessionRecord {
+            id: "2026-12-01_10-00-00".into(),
+            started: "2026-12-01 10:00".into(),
+            started_unix: 5,
+            mode: "Sales".into(),
+            notes: Some("n".into()),
+            exchanges: vec![Exchange { at_ms: 9, title: "Ask".into(), request: "q".into(), answer: "a".into() }],
+            ..Default::default()
+        };
+        let log = SessionLog::from_record(&rec);
+        assert_eq!((log.file_stem.as_str(), log.started_unix, log.mode.as_str()), ("2026-12-01_10-00-00", 5, "Sales"));
+        let again = log.record(&[]);
+        assert_eq!((again.id, again.exchanges, again.notes), (rec.id, rec.exchanges, rec.notes));
+        assert_eq!(idle_phase(299, 5, 60), IdlePhase::Active);
+        assert_eq!(idle_phase(300, 5, 60), IdlePhase::Warn(60));
+        assert_eq!(idle_phase(345, 5, 60), IdlePhase::Warn(15));
+        assert_eq!(idle_phase(360, 5, 60), IdlePhase::End);
+        assert_eq!(idle_phase(99_999, 0, 60), IdlePhase::Active);
+    }
 
     fn line(t: &str, at: u64) -> Utterance {
         Utterance { speaker: Speaker::Them, text: t.into(), start_ms: at, end_ms: at + 1500 }

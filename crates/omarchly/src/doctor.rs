@@ -51,6 +51,13 @@ pub fn run() -> ExitCode {
     } else {
         r.warn("not running under Hyprland", "Omarchly works best on Omarchy/Hyprland; window rules and focus control are Hyprland-only.");
     }
+    // A bar with a tray owns this name on the session bus.
+    let tray = std::process::Command::new("busctl").args(["--user", "status", "org.kde.StatusNotifierWatcher"]).output();
+    match tray {
+        Ok(o) if o.status.success() => r.ok("tray for the icon", "the bar has one"),
+        Ok(_) => r.warn("no tray in the bar", "the tray icon can't show; everything in its menu is also a command (omarchly --help)"),
+        Err(_) => {}
+    }
     let hypr_dir = dirs::config_dir().unwrap_or_default().join("hypr");
     let lua = hypr_dir.join("hyprland.lua");
     if lua.exists() {
@@ -112,6 +119,16 @@ pub fn run() -> ExitCode {
         (false, false) => r.ok("calendar", "not linked (optional: dashboard > Calendar)"),
         (true, ics) => r.ok("calendar", &format!("signed in to Google as {}{}", sec.google_account, if ics { ", plus an iCal link" } else { "" })),
         (false, true) => r.ok("calendar", "linked (iCal)"),
+    }
+    if cfg.experimental.interview_practice {
+        r.ok("interview practice", &format!("on, {} saved in {}", paths::list_practice().len(), paths::practice_dir().display()));
+    }
+    if cfg.app_log() {
+        let keep = match cfg.privacy.log_keep_days {
+            0 => "kept forever".to_string(),
+            n => format!("kept {n} days"),
+        };
+        r.ok("application log", &format!("{}, {keep}", paths::logs_dir().display()));
     }
     if paths::no_autostart_file().exists() {
         r.ok("start at login", "off");

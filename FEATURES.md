@@ -46,7 +46,12 @@ Renderer screens include quick actions ("What should I say", "Follow-up", "Recap
 | Move overlay, Ctrl+arrows | ✅ | Ctrl+arrows inside, `omarchly move up/down/left/right`, or drag with SUPER+mouse |
 | Scroll answer, Ctrl+Shift+Up/Down | ✅ | the same keys inside, `omarchly scroll up/down` |
 | Mic + system-audio transcript | ✅ | PipeWire: mic as "You", default output monitor as "Them"; speech detection, Whisper (Groq, OpenAI, any compatible server, or local whisper.cpp) |
-| Live transcript in the overlay | ✅ | the last three lines, with mic/call level meters |
+| Live transcript in the overlay | ✅ | the last three lines, with mic/call level meters; the transcript button or Ctrl+T shows all of it with times |
+| Pause and resume audio | ✅ | the pause button on the pill, Ctrl+P, `omarchly pause`; the session stays open and never idles out |
+| Resume a finished session | ✅ | Resume session on its page, or `omarchly resume [id]`: transcript, answers, clock and meeting come back, and new lines are added to the same file |
+| Command palette | ✅ | the search button on the pill, Ctrl+K, `omarchly palette`: actions, modes, styles, models, settings and sessions, or ask what you typed |
+| Ask across all sessions, people search | ✅ | the search box on Home: Ask answers from every saved session and links the ones it read in full; people from calendar meetings show as results |
+| Keep the draft when a question fails | ✅ | the question goes back in the box with Try again (`omarchly retry`); dropped connections are retried twice before that |
 | Quick actions row | ✅ | Assist · What should I say? · Follow-up questions · Recap across the top of the panel, as on Cluely |
 | Question box with Ctrl ↵ for Assist | ✅ | always visible under the answer; Enter asks, Ctrl+Enter assists |
 | "What should I say" | ✅ | the What should I say? button, `omarchly say` |
@@ -58,6 +63,8 @@ Renderer screens include quick actions ("What should I say", "Follow-up", "Recap
 | Personalities | ✅ | answer styles: Default, Concise, Detailed, Friendly, Professional, Technical, Confident, plus your own (Settings > Profile); the menu next to Smart, `omarchly personality <name>` |
 | Meeting notes / summary / action items | ✅ | `SUPER+ALT+.`: summary, decisions, action items, open questions, a follow-up message draft |
 | Home dashboard and session history | ✅ | dashboard window: sessions grouped by day with AI titles and duration badges, search, and a session page with notes, transcript, answers, your own notes, copy, follow-up email, "ask about this meeting", rename and delete |
+| Viewed screen | ✅ | an answer that used a screenshot shows it as a thumbnail; click to enlarge. It's kept in memory until the next answer, not saved with the session |
+| Speech detection model | ✅ | a small neural network ([earshot](https://github.com/pykeio/earshot), pure Rust, 19 KB of weights) on this computer tells voices from typing, fans and hum; Cluely uses Silero VAD. The loudness check it replaces is still there (`[audio] detector = "loudness"`) |
 | Screen understanding | ✅ | grim screenshot of the focused monitor, or a region with slurp (`SUPER+ALT+R`) |
 | Screen use off/required | ✅ | Settings > General > Advanced > Use the screen (`[assistant] include_screen`), plus a 📷 toggle per question |
 | Ambient mode | ✅ | Settings > General > Advanced > Suggest answers by itself (`auto_assist`): suggests what to say when the other side asks a question |
@@ -68,7 +75,7 @@ Renderer screens include quick actions ("What should I say", "Follow-up", "Recap
 | Hide widget when hiding | ✅ | Settings > General > Advanced > Hide everything when hiding (off: the overlay collapses to its bar) |
 | Open when you log in | ✅ | Settings > General > Advanced; Hyprland's `launch_on_start` is skipped while `~/.config/omarchly/no-autostart` exists |
 | Restart to update | ✅ | Settings > General > Check for updates: `git fetch` on the checkout you installed from, then Update now runs `git pull && ./install.sh` in a terminal |
-| Inactivity auto-end | ✅ | sessions end after 5 minutes with no speech and no questions (Settings > General > Advanced) |
+| Inactivity auto-end | ✅ | "Are you still there?" counts down 60 seconds after 5 minutes with no speech and no questions, then the session ends (Settings > General > Advanced) |
 | Google Calendar, upcoming meetings, Join meeting | ✅ | Settings > Calendar: **Sign in with Google** (OAuth for desktop apps with PKCE and a loopback redirect, through your own "Desktop app" client, which the page walks you through once; `calendar.readonly` plus your email; every ticked calendar, without holidays, birthdays or declined meetings), or a private iCal address (Google, Outlook, Proton, Fastmail, Apple), or both; recurring events, exceptions and time zones handled; Join opens Meet/Zoom/Teams links; a reminder notification with **Start Omarchly** |
 | Keybinds tab | ✅ | Settings > Keybinds: every global shortcut, type or record it, reset; written to `keybinds.conf`, which `omarchly.lua` reads, then `hyprctl reload` |
 | Language (app, transcription, output) | ✅ | Settings > Language: transcription and answer language (the app's menus are English only) |
@@ -86,8 +93,17 @@ Renderer screens include quick actions ("What should I say", "Follow-up", "Recap
 | Fast vs reasoning models | ➕ new | two slots, each with its own model, one click apart |
 | Files in the chat | ➕ extended | Cluely accepts images and plain text (txt, md, csv, json, html, xml, css). Omarchly adds Excel, PDF, Word, SQL, Python and other code, drag and drop onto the overlay, many files per session that survive mode changes, and full-dataset analysis through Claude's code execution |
 | CLI control | ➕ new | `omarchly <command>` for scripts and keybindings, `omarchly status` as JSON |
-| Tray icon | ➖ skipped | Omarchy has no tray by default; the desktop entry has Listen/Notes/Settings/Quit actions |
+| Tray icon and menu | ✅ | an icon in the tray of Omarchy 4's bar. Click for the dashboard; the menu shows or hides the overlay, switches detectable, starts, pauses or stops a session, and opens sessions, settings or Quit. Off in Settings > General > Advanced (`[ui] tray`) |
 | Accounts and billing | ➖ skipped | local app: your own Claude sign-in or API key |
-| Email integration | ↔ local | the follow-up email opens in your own mail app (`mailto:`); no mailbox access |
-| "Looking for work" mode template | ➖ skipped | Omarchly doesn't ship a template for getting live answers in your own job interviews; the recruiting template is for the interviewer |
+| Email integration | ↔ local | the follow-up email opens as a filled-in draft in Gmail (**Send with Gmail**) or your own mail app (`mailto:`); you add the recipient and send. No mailbox access |
+| Candidate-side interview templates (Looking for work, Behavioral, Coding, System Design, Case, Recruiter Screen) | ↔ practice only | experimental, off by default: mock interviews in the dashboard. Omarchly asks the questions, then coaches and scores your answers. It doesn't give live answers during a real interview: practice has no call audio, no screen and no way to enter someone else's question, and it can't run during a live session. The recruiting template for live sessions is for the interviewer |
+| Hiding from the running-apps list, event logs and focus monitors | ➖ skipped | that's evading monitoring software, not screen-share privacy. Omarchly is always visible to `ps`, system monitors and audit logs |
+| Notification privacy, application log | ➕ new | experimental, off by default: choose what meeting reminders show, and keep a local log without any conversation content, for as many days as you like |
 | macOS permission flows | ➖ n/a | Linux needs none; PipeWire and grim work directly |
+
+## Still missing, compared with Cluely 2.0.217
+
+Checked on 25 December 2026 against the installed Windows app. Text that exists only in Cluely's translation tables, with nothing in the app that uses it, isn't counted.
+
+- **Missing:** menus in other languages (Cluely has 27), a first-run tutorial, and a release notes page.
+- **Partly there:** updates (Omarchly updates from its git checkout, not inside the app), and attendees in meeting reminders.

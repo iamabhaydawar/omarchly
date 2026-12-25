@@ -1,6 +1,8 @@
 //! The dashboard: a normal window next to the overlay, with upcoming
 //! meetings, saved sessions, the modes manager and every setting.
 
+mod practice;
+
 use crate::engine::{EngineCmd, SessionAsk};
 use crate::ui::{markdown_box, open_path};
 use crate::{hyprland, paths};
@@ -8,8 +10,9 @@ use gtk::glib;
 use gtk::prelude::*;
 use omarchly_core::calendar::{self, Meeting};
 use omarchly_core::cli::Switch;
-use omarchly_core::config::{Config, CustomMode, NoteSection, Secrets, ShareAction};
+use omarchly_core::config::{Config, CustomMode, NotificationPrivacy, NoteSection, Secrets, ShareAction};
 use omarchly_core::keybinds::{self, Mods};
+use omarchly_core::mail;
 use omarchly_core::models::{Profile, Provider, ProviderInfo, ALL_PROVIDERS};
 use omarchly_core::prompts::{self, Mode};
 use omarchly_core::session::{duration_badge, SessionRecord};
@@ -20,7 +23,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 const THEMES: [(&str, &str); 3] = [("omarchy", "Omarchy theme"), ("dark", "Dark"), ("light", "Light")];
-const KEEP: [(u32, &str); 5] = [(0, "Forever"), (7, "7 days"), (30, "30 days"), (90, "90 days"), (365, "1 year")];
+const KEEP: [(u32, &str); 6] = [(0, "Forever"), (7, "7 days"), (14, "14 days"), (30, "30 days"), (90, "90 days"), (365, "1 year")];
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const STT: [(&str, &str); 5] = [
     ("groq", "Groq (fast, free tier)"),
@@ -85,7 +88,7 @@ const LANGS: [(&str, &str); 36] = [
     ("hu", "Hungarian"),
 ];
 /// Settings pages: (id, sidebar label).
-const PAGES: [(&str, &str); 7] = [
+pub const PAGES: [(&str, &str); 8] = [
     ("general", "General"),
     ("calendar", "Calendar"),
     ("keybinds", "Keybinds"),
@@ -93,7 +96,10 @@ const PAGES: [(&str, &str); 7] = [
     ("privacy", "Privacy & data"),
     ("language", "Language"),
     ("models", "Models & keys"),
+    ("experimental", "Experimental"),
 ];
+/// Labels for `NotificationPrivacy::ALL`.
+const NOTIFY: [&str; 4] = ["Automatic", "Show the meeting", "Hide the meeting", "No reminders"];
 
 /// A notes-template row: (row, title, instructions).
 /// A notes-template card: the card, its title, its instructions.
@@ -129,6 +135,10 @@ struct DashState {
     mic_devices: Vec<(String, String)>,
     sys_devices: Vec<(String, String)>,
     reply_text: String,
+    /// The question across sessions showing on the home page.
+    history_q: Option<String>,
+    /// Only sessions with this person: (email, name).
+    person: Option<(String, String)>,
 }
 
 pub struct Dashboard {
@@ -156,6 +166,8 @@ pub struct Dashboard {
     p_accounts: gtk::Box,
     search: gtk::SearchEntry,
     sessions_box: gtk::Box,
+    /// The answer to a question across sessions.
+    history_box: gtk::Box,
 
     // session view
     sv_title: gtk::Label,
@@ -195,6 +207,8 @@ pub struct Dashboard {
     g_test: gtk::Button,
     g_screen: gtk::Switch,
     g_hide_all: gtk::Switch,
+    g_tray: gtk::Switch,
+    g_ai_speech: gtk::Switch,
     g_login: gtk::Switch,
     g_auto: gtk::Switch,
     g_idle: gtk::SpinButton,
@@ -232,6 +246,16 @@ pub struct Dashboard {
     x_keep: gtk::DropDown,
     x_click: gtk::Switch,
     x_share: gtk::DropDown,
+    /// The experimental privacy controls.
+    x_extra: gtk::Box,
+    x_notify: gtk::DropDown,
+    x_log: gtk::Switch,
+    x_log_keep: gtk::DropDown,
+
+    // experimental
+    e_privacy: gtk::Switch,
+    e_practice: gtk::Switch,
+    practice: practice::Page,
 
     // language
     l_stt: gtk::DropDown,
@@ -286,6 +310,16 @@ fn wrapped(text: &str, classes: &[&str]) -> gtk::Label {
     l.set_wrap(true);
     l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
     l
+}
+
+/// `KEEP`'s labels, plus one for a number of days set in config.toml that
+/// isn't in the list.
+fn keep_labels(days: u32) -> Vec<&'static str> {
+    let mut v: Vec<&str> = KEEP.iter().map(|k| k.1).collect();
+    if !KEEP.iter().any(|k| k.0 == days) {
+        v.push("Set in config.toml");
+    }
+    v
 }
 
 fn dd(items: &[&str]) -> gtk::DropDown {
@@ -367,7 +401,7 @@ fn join_button(link: &str, text: &str) -> gtk::Button {
     join
 }
 
-fn open_uri(uri: &str) {
+pub fn open_uri(uri: &str) {
     let _ = std::process::Command::new("xdg-open").arg(uri).spawn().map(|mut c| {
         std::thread::spawn(move || {
             let _ = c.wait();
@@ -482,8 +516,9 @@ impl Dashboard {
             meetings_box: gtk::Box::new(gtk::Orientation::Vertical, 6),
             mv_box: gtk::Box::new(gtk::Orientation::Vertical, 12),
             p_accounts: gtk::Box::new(gtk::Orientation::Vertical, 6),
-            search: gtk::SearchEntry::builder().placeholder_text("Search sessions, transcripts and notes").hexpand(true).build(),
+            search: gtk::SearchEntry::builder().placeholder_text("Search sessions and people, or ask about all of them").hexpand(true).build(),
             sessions_box: gtk::Box::new(gtk::Orientation::Vertical, 2),
+            history_box: gtk::Box::new(gtk::Orientation::Vertical, 6),
             sv_title: label("", &["page-title"]),
             sv_title_entry: entry("Session title"),
             sv_meta: label("", &["muted"]),
@@ -516,6 +551,8 @@ impl Dashboard {
             g_test: gtk::Button::with_label("Test microphone"),
             g_screen: switch(),
             g_hide_all: switch(),
+            g_tray: switch(),
+            g_ai_speech: switch(),
             g_login: switch(),
             g_auto: switch(),
             g_idle: spin(0.0, 240.0),
@@ -543,6 +580,13 @@ impl Dashboard {
             x_keep: dd(&KEEP.map(|k| k.1)),
             x_click: switch(),
             x_share: dd(&["Keep as it is", "Shrink to the bar", "Hide until it ends"]),
+            x_extra: gtk::Box::new(gtk::Orientation::Vertical, 10),
+            x_notify: dd(&NOTIFY),
+            x_log: switch(),
+            x_log_keep: dd(&KEEP.map(|k| k.1)),
+            e_privacy: switch(),
+            e_practice: switch(),
+            practice: practice::Page::new(),
             l_stt: dd(&lang_names),
             l_out: dd(&out_names),
             m_fast: crate::model_picker::ModelPicker::new(36),
@@ -581,6 +625,8 @@ impl Dashboard {
                 mic_devices: Vec::new(),
                 sys_devices: Vec::new(),
                 reply_text: String::new(),
+                history_q: None,
+                person: None,
             }),
         });
         d.build();
@@ -639,6 +685,9 @@ impl Dashboard {
         match page {
             "home" | "sessions" => self.go("home"),
             "modes" => self.go("modes"),
+            "practice" if self.state.borrow().config.experimental.interview_practice => self.go("practice"),
+            // Off: show where to turn it on.
+            "practice" => self.go("experimental"),
             "settings" => self.go("general"),
             p if PAGES.iter().any(|(id, _)| *id == p) => self.go(p),
             _ => self.go("home"),
@@ -657,6 +706,7 @@ impl Dashboard {
 
     /// Closes the window for good and drops its stylesheet.
     pub fn destroy(&self) {
+        self.stash_practice();
         if let Some(display) = gtk::gdk::Display::default() {
             gtk::style_context_remove_provider_for_display(&display, &self.css);
         }
@@ -674,6 +724,11 @@ impl Dashboard {
         }
         if id == "home" {
             self.refresh_sessions();
+        }
+        if id == "practice" {
+            self.open_practice();
+        } else {
+            self.practice_quiet();
         }
         if id == "modes" {
             self.render_modes_list();
@@ -706,8 +761,9 @@ impl Dashboard {
         };
         add_nav(&sidebar, &mut nav, "home", "\u{f015}", "Home");
         add_nav(&sidebar, &mut nav, "modes", "\u{f07c}", "Manage modes");
+        add_nav(&sidebar, &mut nav, "practice", "\u{f19d}", "Interview practice");
         sidebar.append(&label("SETTINGS", &["side-title"]));
-        let icons = ["\u{f013}", "\u{f073}", "\u{f11c}", "\u{f007}", "\u{f023}", "\u{f0ac}", "\u{f084}"];
+        let icons = ["\u{f013}", "\u{f073}", "\u{f11c}", "\u{f007}", "\u{f023}", "\u{f0ac}", "\u{f084}", "\u{f0c3}"];
         for ((id, text), icon) in PAGES.iter().zip(icons) {
             add_nav(&sidebar, &mut nav, id, icon, text);
         }
@@ -743,6 +799,7 @@ impl Dashboard {
         self.stack.add_named(&self.build_session(), Some("session"));
         self.stack.add_named(&self.build_meeting(), Some("meeting"));
         self.stack.add_named(&self.build_modes(), Some("modes"));
+        self.stack.add_named(&self.build_practice(), Some("practice"));
         self.settings_stack.add_named(&self.build_general(), Some("general"));
         self.settings_stack.add_named(&self.build_calendar(), Some("calendar"));
         self.settings_stack.add_named(&self.build_keybinds(), Some("keybinds"));
@@ -750,6 +807,7 @@ impl Dashboard {
         self.settings_stack.add_named(&self.build_privacy(), Some("privacy"));
         self.settings_stack.add_named(&self.build_language(), Some("language"));
         self.settings_stack.add_named(&self.build_models(), Some("models"));
+        self.settings_stack.add_named(&self.build_experimental(), Some("experimental"));
         self.stack.add_named(&self.settings_stack, Some("settings"));
 
         let overlay = gtk::Overlay::new();
@@ -804,7 +862,13 @@ impl Dashboard {
 
         let body = gtk::Box::new(gtk::Orientation::Vertical, 4);
         body.add_css_class("page");
-        body.append(&self.search);
+        let search_row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let ask = gtk::Button::with_label("Ask");
+        ask.set_tooltip_text(Some("Answer this from all your saved sessions"));
+        search_row.append(&self.search);
+        search_row.append(&ask);
+        body.append(&search_row);
+        body.append(&self.history_box);
         body.append(&self.sessions_box);
         let scroll = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&body).build();
         col.append(&scroll);
@@ -828,6 +892,24 @@ impl Dashboard {
         self.home_visible.connect_active_notify(move |s| d.save(vec![("privacy", "hide_from_screen_share", (!s.is_active()).to_string())]));
         let d = self.clone();
         self.search.connect_search_changed(move |_| d.render_sessions());
+        let d = self.clone();
+        ask.connect_clicked(move |_| {
+            let q = d.search.text().trim().to_string();
+            if q.is_empty() {
+                d.toast("Type a question first, such as: what did we agree on pricing?");
+                d.search.grab_focus();
+            } else {
+                d.ask_history(&q);
+            }
+        });
+        // Enter asks when it reads like a question; a word or two is a search.
+        let d = self.clone();
+        self.search.connect_activate(move |s| {
+            let q = s.text().trim().to_string();
+            if q.ends_with('?') || q.split_whitespace().count() > 2 {
+                d.ask_history(&q);
+            }
+        });
         col.upcast()
     }
 
@@ -854,6 +936,16 @@ impl Dashboard {
         content.append(&self.sv_overview);
 
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let resume = gtk::Button::with_label("\u{f04b} Resume session");
+        resume.set_tooltip_text(Some("Start listening again and add to this session"));
+        resume.add_css_class("primary");
+        actions.append(&resume);
+        let d = self.clone();
+        resume.connect_clicked(move |_| {
+            let Some(id) = d.state.borrow().current.as_ref().map(|r| r.id.clone()) else { return };
+            d.act("show-overlay");
+            d.send(EngineCmd::Resume(Some(id)));
+        });
         let copy_sum = gtk::Button::with_label("Copy notes");
         let copy_tr = gtk::Button::with_label("Copy transcript");
         let email = gtk::Button::with_label("\u{f0e0} Follow-up email");
@@ -1133,6 +1225,8 @@ impl Dashboard {
         adv.set_margin_top(8);
         adv.append(&setting_row("\u{f108}", "Use the screen", "Attach a screenshot to Assist and questions (slower, but sees what you see).", &self.g_screen));
         adv.append(&setting_row("\u{f070}", "Hide everything when hiding", "Off: hiding collapses the overlay to its bar instead.", &self.g_hide_all));
+        adv.append(&setting_row("\u{f0c9}", "Icon in the bar's tray", "Click it for this window, right-click for a menu. It stays in the bar when you're undetectable, so sharing your whole screen shows it.", &self.g_tray));
+        adv.append(&setting_row("\u{f130}", "AI speech detection", "A small model on this computer tells voices from typing, fans and hum. Off: anything louder than the room counts as speech. Applies from the next session.", &self.g_ai_speech));
         adv.append(&setting_row("\u{f011}", "Open Omarchly when you log in", "Starts hidden, so the first shortcut is instant.", &self.g_login));
         adv.append(&setting_row("\u{f0d0}", "Suggest answers by itself", "When the other side asks a question, suggest what to say.", &self.g_auto));
         adv.append(&setting_row("\u{f017}", "End idle sessions after (minutes)", "No speech and no questions for this long ends the session. 0 never ends it.", &self.g_idle));
@@ -1179,6 +1273,10 @@ impl Dashboard {
         self.g_screen.connect_active_notify(move |s| d.save(vec![("assistant", "include_screen", s.is_active().to_string())]));
         let d = self.clone();
         self.g_hide_all.connect_active_notify(move |s| d.save(vec![("ui", "hide_everything", s.is_active().to_string())]));
+        let d = self.clone();
+        self.g_tray.connect_active_notify(move |s| d.save(vec![("ui", "tray", s.is_active().to_string())]));
+        let d = self.clone();
+        self.g_ai_speech.connect_active_notify(move |s| d.save(vec![("audio", "detector", paths::toml_string(if s.is_active() { "ai" } else { "loudness" }))]));
         let d = self.clone();
         self.g_login.connect_active_notify(move |s| {
             if d.suppress.get() {
@@ -1509,12 +1607,44 @@ impl Dashboard {
         c.append(&setting_row("\u{f108}", "During a whole-screen share", "Undetectable only. With the capture plugin (omarchly doctor says) a whole-screen share already shows what's behind Omarchly; without it Hyprland covers Omarchly with black. Keep it, shrink it to the bar, or hide it until the share ends.", &self.x_share));
         c.append(&setting_row("\u{f245}", "Click-through", "The mouse goes to the window under the overlay; Omarchly's keys still work. Also omarchly clickthrough, or a key in Keybinds.", &self.x_click));
         c.append(&setting_row("\u{f0c7}", "Save sessions", "Transcripts, answers and notes go to ~/.local/share/omarchly/sessions.", &self.x_save));
-        c.append(&setting_row("\u{f133}", "Keep sessions for", "Older sessions are deleted when Omarchly starts.", &self.x_keep));
+        c.append(&setting_row("\u{f133}", "Keep sessions for", "Older sessions, and mock interviews, are deleted when Omarchly starts.", &self.x_keep));
+        self.x_extra.append(&setting_row("\u{f0f3}", "Meeting reminders", "What the notification says. Automatic names the meeting, except in undetectable mode. Hidden reminders also stay out of the notification history.", &self.x_notify));
+        self.x_extra.append(&setting_row("\u{f0f6}", "Application log", "What Omarchly did and what failed, to find out why something went wrong. Never what was said, asked or answered.", &self.x_log));
+        self.x_extra.append(&setting_row("\u{f133}", "Keep logs for", "One file a day; older ones are deleted.", &self.x_log_keep));
+        let logs = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let open_logs = gtk::Button::with_label("Open folder");
+        let clear_logs = gtk::Button::with_label("Delete logs");
+        clear_logs.add_css_class("danger");
+        logs.append(&open_logs);
+        logs.append(&clear_logs);
+        self.x_extra.append(&setting_row("\u{f07b}", "Log files", &format!("In {}. The system's own journal and audit logs aren't touched.", paths::logs_dir().display()), &logs));
+        c.append(&self.x_extra);
+        let d = self.clone();
+        self.x_notify.connect_selected_notify(move |dd| {
+            let v = NotificationPrivacy::ALL.get(dd.selected() as usize).copied().unwrap_or_default();
+            d.save(vec![("privacy", "notifications", paths::toml_string(v.id()))]);
+        });
+        let d = self.clone();
+        self.x_log.connect_active_notify(move |s| d.save(vec![("privacy", "app_log", s.is_active().to_string())]));
+        let d = self.clone();
+        self.x_log_keep.connect_selected_notify(move |dd| {
+            let days = KEEP.get(dd.selected() as usize).map(|k| k.0).unwrap_or(0);
+            d.save(vec![("privacy", "log_keep_days", days.to_string())]);
+        });
+        open_logs.connect_clicked(|_| {
+            let _ = std::fs::create_dir_all(paths::logs_dir());
+            open_path(&paths::logs_dir());
+        });
+        let d = self.clone();
+        clear_logs.connect_clicked(move |_| {
+            let n = omarchly_core::applog::clear(&paths::logs_dir());
+            d.toast(&format!("Deleted {n} log file(s)."));
+        });
         let open = gtk::Button::with_label("Open folder");
         c.append(&setting_row("\u{f07b}", "Sessions folder", "Each session is a Markdown file plus a JSON copy for the dashboard.", &open));
         let del_all = gtk::Button::with_label("Delete all…");
         del_all.add_css_class("danger");
-        c.append(&setting_row("\u{f1f8}", "Delete all sessions", "Removes every saved session from this computer.", &del_all));
+        c.append(&setting_row("\u{f1f8}", "Delete all sessions", "Removes every saved session and mock interview from this computer, with the résumé and job description kept for practice.", &del_all));
         let forget = gtk::Button::with_label("Forget…");
         forget.add_css_class("danger");
         c.append(&setting_row(
@@ -1547,8 +1677,13 @@ impl Dashboard {
         let d = self.clone();
         del_all.connect_clicked(move |_| {
             let d2 = d.clone();
-            d.confirm("Delete all saved sessions?", "Every transcript, set of notes and answer saved on this computer is deleted. This can't be undone.", "Delete all", move || {
-                let n = paths::delete_all_sessions();
+            d.confirm("Delete all saved sessions?", "Every transcript, set of notes, answer and mock interview saved on this computer is deleted. This can't be undone.", "Delete all", move || {
+                if d2.state.borrow().config.experimental.interview_practice {
+                    // The one that's open would be saved again.
+                    d2.send(EngineCmd::Practice(crate::engine::PracticeCmd::Close));
+                }
+                let n = paths::delete_all_sessions() + paths::delete_all_practice();
+                d2.forget_practice();
                 d2.refresh_sessions();
                 d2.toast(&format!("Deleted {n} session(s)."));
             });
@@ -1562,6 +1697,17 @@ impl Dashboard {
                 d2.toast("Saved keys removed.");
             });
         });
+        scroll.upcast()
+    }
+
+    fn build_experimental(self: &Rc<Self>) -> gtk::Widget {
+        let (scroll, c) = page("Experimental", "New features that are still being tried out. They're off until you turn them on, and turning one off puts everything back as it was.");
+        c.append(&setting_row("\u{f19d}", "Interview practice", "Mock interviews to prepare with: six kinds, questions from your résumé and the job description, feedback, and a report. Adds a page to the sidebar.", &self.e_practice));
+        c.append(&setting_row("\u{f023}", "Privacy controls", "Choose what meeting reminders show, and keep an application log. Adds settings to Privacy & data.", &self.e_privacy));
+        let d = self.clone();
+        self.e_practice.connect_active_notify(move |s| d.save(vec![("experimental", "interview_practice", s.is_active().to_string())]));
+        let d = self.clone();
+        self.e_privacy.connect_active_notify(move |s| d.save(vec![("experimental", "privacy_controls", s.is_active().to_string())]));
         scroll.upcast()
     }
 
@@ -1677,6 +1823,8 @@ impl Dashboard {
         self.g_theme.set_selected(THEMES.iter().position(|t| t.0 == cfg.ui.theme).unwrap_or(0) as u32);
         self.g_screen.set_active(cfg.assistant.include_screen);
         self.g_hide_all.set_active(cfg.ui.hide_everything);
+        self.g_tray.set_active(cfg.ui.tray);
+        self.g_ai_speech.set_active(cfg.audio.detector == omarchly_core::config::SpeechDetector::Ai);
         self.g_login.set_active(!paths::no_autostart_file().exists());
         self.g_auto.set_active(cfg.assistant.auto_assist);
         self.g_idle.set_value(cfg.assistant.end_after_idle_mins as f64);
@@ -1684,6 +1832,18 @@ impl Dashboard {
         self.c_days.set_value(cfg.calendar.days_ahead.max(1) as f64);
         self.x_save.set_active(cfg.privacy.save_sessions);
         self.x_keep.set_selected(KEEP.iter().position(|k| k.0 == cfg.privacy.keep_days).unwrap_or(0) as u32);
+        self.x_extra.set_visible(cfg.experimental.privacy_controls);
+        self.x_notify.set_selected(NotificationPrivacy::ALL.iter().position(|n| *n == cfg.privacy.notifications).unwrap_or(0) as u32);
+        self.x_log.set_active(cfg.privacy.app_log);
+        self.x_log_keep.set_model(Some(&gtk::StringList::new(&keep_labels(cfg.privacy.log_keep_days))));
+        self.x_log_keep.set_selected(KEEP.iter().position(|k| k.0 == cfg.privacy.log_keep_days).unwrap_or(KEEP.len()) as u32);
+        self.e_privacy.set_active(cfg.experimental.privacy_controls);
+        self.e_practice.set_active(cfg.experimental.interview_practice);
+        for (name, b) in self.nav.borrow().iter() {
+            if name == "practice" {
+                b.set_visible(cfg.experimental.interview_practice);
+            }
+        }
         self.l_stt.set_selected(LANGS.iter().position(|l| l.0 == cfg.transcription.language.trim()).unwrap_or(0) as u32);
         let out = cfg.assistant.answer_language.trim().to_lowercase();
         let out_idx = if out.is_empty() { 0 } else { LANGS.iter().skip(1).position(|l| l.1.to_lowercase() == out).map(|i| i + 1).unwrap_or(0) };
@@ -1766,6 +1926,10 @@ impl Dashboard {
             st.modes = modes.to_vec();
         }
         self.fill_toggles();
+        let practice = config.experimental.interview_practice;
+        if !practice && self.stack.visible_child_name().as_deref() == Some("practice") {
+            self.go("home");
+        }
         if self.stack.visible_child_name().as_deref() == Some("modes") {
             self.render_modes_list();
             let editing = self.state.borrow().editing.clone();
@@ -2305,12 +2469,44 @@ impl Dashboard {
         clear(&self.sessions_box);
         let query = self.search.text().to_string();
         let st = self.state.borrow();
-        let shown: Vec<&SessionRecord> = st.sessions.iter().filter(|s| s.matches(&query)).collect();
+        if let Some((_, name)) = &st.person {
+            let all = gtk::Button::with_label(&format!("Sessions with {name}  \u{f00d}"));
+            all.set_tooltip_text(Some("Show every session again"));
+            all.add_css_class("pill");
+            all.set_halign(gtk::Align::Start);
+            let d = self.clone();
+            all.connect_clicked(move |_| d.filter_person(None));
+            self.sessions_box.append(&all);
+        } else {
+            let people = omarchly_core::history::people(&st.sessions, &query);
+            if !people.is_empty() {
+                self.sessions_box.append(&label("People", &["day"]));
+            }
+            for p in people.into_iter().take(5) {
+                let name = if p.name.is_empty() { p.email.clone() } else { p.name.clone() };
+                let b = gtk::Button::new();
+                b.add_css_class("session-row");
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+                let title = label(&format!("\u{f007}  {name}"), &["row-title"]);
+                title.set_hexpand(true);
+                row.append(&title);
+                if !p.name.is_empty() {
+                    row.append(&label(&p.email, &["muted", "small"]));
+                }
+                row.append(&label(&if p.sessions == 1 { "1 session".to_string() } else { format!("{} sessions", p.sessions) }, &["muted", "small"]));
+                b.set_child(Some(&row));
+                let d = self.clone();
+                b.connect_clicked(move |_| d.filter_person(Some((p.email.clone(), name.clone()))));
+                self.sessions_box.append(&b);
+            }
+        }
+        let shown: Vec<&SessionRecord> =
+            st.sessions.iter().filter(|s| s.matches(&query) && st.person.as_ref().is_none_or(|(email, _)| s.with_person(email))).collect();
         if shown.is_empty() {
             let text = if st.sessions.is_empty() {
                 "No sessions yet. Press Start session (or SUPER+ALT+M) and they'll appear here, titled and searchable."
             } else {
-                "No sessions match."
+                "No sessions match. Ask looks for an answer across all of them."
             };
             self.sessions_box.append(&wrapped(text, &["muted"]));
             return;
@@ -2346,7 +2542,79 @@ impl Dashboard {
         }
     }
 
-    fn open_session(self: &Rc<Self>, id: &str) {
+    fn filter_person(self: &Rc<Self>, person: Option<(String, String)>) {
+        self.state.borrow_mut().person = person;
+        self.search.set_text("");
+        self.render_sessions();
+    }
+
+    /// Asks a question of every saved session, on the home page.
+    pub fn ask_history(self: &Rc<Self>, question: &str) {
+        {
+            let mut st = self.state.borrow_mut();
+            st.history_q = Some(question.to_string());
+            st.person = None;
+        }
+        self.search.set_text("");
+        self.go("home");
+        self.on_history("", false, None, &[]);
+        self.send(EngineCmd::AskHistory(question.to_string()));
+    }
+
+    /// The answer so far, with the sessions it was drawn from.
+    pub fn on_history(self: &Rc<Self>, text: &str, done: bool, error: Option<&str>, sources: &[(String, String)]) {
+        // Closed while it was being written.
+        let Some(question) = self.state.borrow().history_q.clone() else { return };
+        clear(&self.history_box);
+        let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        card.add_css_class("card");
+        let head = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        let title = wrapped(&question, &["section-title"]);
+        title.set_hexpand(true);
+        head.append(&title);
+        if done && !text.trim().is_empty() {
+            let copy = gtk::Button::with_label("Copy");
+            let t = text.to_string();
+            copy.connect_clicked(move |b| b.clipboard().set_text(&t));
+            head.append(&copy);
+        }
+        let close = gtk::Button::with_label("\u{f00d}");
+        close.set_tooltip_text(Some("Close the answer"));
+        let d = self.clone();
+        close.connect_clicked(move |_| {
+            d.state.borrow_mut().history_q = None;
+            clear(&d.history_box);
+        });
+        head.append(&close);
+        card.append(&head);
+        if done {
+            card.append(&markdown_box(text));
+        } else {
+            card.append(&wrapped(if text.is_empty() { "Reading your sessions…" } else { text }, if text.is_empty() { &["muted"] } else { &[] }));
+        }
+        if let Some(e) = error {
+            card.append(&wrapped(&format!("\u{f071} {e}"), &["error"]));
+            let again = gtk::Button::with_label("Try again");
+            again.set_halign(gtk::Align::Start);
+            let d = self.clone();
+            again.connect_clicked(move |_| d.ask_history(&question));
+            card.append(&again);
+        } else if !sources.is_empty() {
+            card.append(&label("Read in full", &["muted", "small"]));
+            let row = gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).max_children_per_line(4).column_spacing(6).row_spacing(6).build();
+            for (id, title) in sources {
+                let l = gtk::Label::builder().label(title).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(28).build();
+                let b = gtk::Button::builder().child(&l).tooltip_text(format!("Open {title}")).build();
+                let (d, id) = (self.clone(), id.clone());
+                b.connect_clicked(move |_| d.open_session(&id));
+                row.insert(&b, -1);
+            }
+            card.append(&row);
+        }
+        self.history_box.append(&card);
+    }
+
+    pub fn open_session(self: &Rc<Self>, id: &str) {
         let Some(rec) = paths::load_session(id) else {
             self.toast("That session is gone.");
             self.refresh_sessions();
@@ -2514,17 +2782,23 @@ impl Dashboard {
                     copy.connect_clicked(move |b| b.clipboard().set_text(&t));
                     row.append(&copy);
                     if kind == "email" {
-                        let mail = gtk::Button::with_label("Open in mail app");
-                        let (subject, body) = split_email(text);
-                        mail.connect_clicked(move |_| {
-                            let uri = format!(
-                                "mailto:?subject={}&body={}",
-                                glib::Uri::escape_string(&subject, None, false),
-                                glib::Uri::escape_string(&body, None, false)
-                            );
-                            open_uri(&uri);
+                        let open_mail = gtk::Button::with_label("Open in mail app");
+                        let (subject, body) = mail::split_email(text);
+                        let uri = mail::mailto(&subject, &body);
+                        open_mail.connect_clicked(move |_| open_uri(&uri));
+                        let gmail = gtk::Button::with_label("Send with Gmail");
+                        gmail.set_tooltip_text(Some("Opens the draft in Gmail in your browser. You add who it's for and send it."));
+                        let d = self.clone();
+                        gmail.connect_clicked(move |b| {
+                            let draft = mail::gmail(&subject, &body);
+                            if draft.paste_body {
+                                b.clipboard().set_text(&body);
+                                d.toast("The email is too long to fill in for you. It's copied: paste it into Gmail.");
+                            }
+                            open_uri(&draft.url);
                         });
-                        row.append(&mail);
+                        row.append(&gmail);
+                        row.append(&open_mail);
                     }
                     card.append(&row);
                 }
@@ -2858,7 +3132,13 @@ impl Dashboard {
 
     fn on_key(&self, key: gtk::gdk::Key, mods: gtk::gdk::ModifierType) -> glib::Propagation {
         use gtk::gdk::{Key, ModifierType};
-        let Some(id) = self.capturing.borrow().clone() else { return glib::Propagation::Proceed };
+        let Some(id) = self.capturing.borrow().clone() else {
+            if matches!(key, Key::k | Key::K) && mods.contains(ModifierType::CONTROL_MASK) {
+                self.act("palette");
+                return glib::Propagation::Stop;
+            }
+            return glib::Propagation::Proceed;
+        };
         match key {
             Key::Escape => {
                 *self.capturing.borrow_mut() = None;
@@ -2936,15 +3216,5 @@ impl Dashboard {
                 Err(e) => d.g_update.set_text(&format!("Couldn't check: {e}")),
             }
         });
-    }
-}
-
-/// "Subject: ..." on the first line, the rest is the body.
-fn split_email(text: &str) -> (String, String) {
-    let mut lines = text.trim().lines();
-    match lines.next() {
-        Some(first) if first.to_lowercase().starts_with("subject:") => (first[8..].trim().to_string(), lines.collect::<Vec<_>>().join("\n").trim().to_string()),
-        Some(first) => (String::new(), std::iter::once(first).chain(lines).collect::<Vec<_>>().join("\n")),
-        None => (String::new(), String::new()),
     }
 }

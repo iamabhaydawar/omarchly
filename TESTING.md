@@ -38,6 +38,9 @@ omarchly quit; RUST_BACKTRACE=1 omarchly show
 | switch theme from the Omarchy menu | colors change within about 2 s; the accent frame, buttons and switches follow |
 | `omarchy display text size` | the overlay's text grows or shrinks with the bar's (with `[ui] font_size = 0`) |
 | a theme with rounded windows | the overlay's corners round to match |
+| click search on the pill (or Ctrl+K), type "conc", Enter | the palette finds the Concise answer style and switches to it; focus returns to your app; Esc closes the palette without doing anything |
+| in the palette, type a question and pick **Ask: …** | it's answered like any question |
+| the same with undetectable mode on | the palette takes typing there too, and gives the keyboard back when it closes |
 | `SUPER+ALT+\` again, or Esc while focused | it hides |
 | `omarchly status` | JSON with `"running":true` |
 
@@ -48,7 +51,8 @@ omarchly quit; RUST_BACKTRACE=1 omarchly show
 | open some code or an article, press `SUPER+ALT+A` | the bar collapses for a moment (screenshot), then an answer streams in with formatting |
 | click **Copy** on a code block | the code is on the clipboard |
 | `SUPER+ALT+Q`, type a question, Enter | the box closes, focus returns to your app, the answer streams |
-| 📷 off in the question box | a text-only answer (faster) |
+| look above that answer, then click **Viewed screen** | a small picture of your screen, without Omarchly in it; the click makes it larger, another folds it away |
+| 📷 off in the question box | a text-only answer (faster), with no picture |
 | `SUPER+ALT+R`, drag a region | the answer is about that region; Esc during selection cancels |
 | click **Reasoning**, then ask | the button highlights and answers take longer and go deeper |
 | switch mode to **Coding** and ask about code | the answer style changes |
@@ -73,6 +77,11 @@ Paste a Groq key in Settings (⚙ → Keys → Groq → Save), or `export GROQ_A
 | `SUPER+ALT+.` | meeting notes: summary, decisions, action items, follow-up message |
 | `SUPER+ALT+M` again | listening stops and the session is saved; check `~/.local/share/omarchly/sessions/` |
 | `SUPER+ALT+N` | new session; the old one is saved |
+| during a session, click pause on the pill (or Ctrl+P in the overlay), talk, then click it again | the status says paused and nothing is transcribed; afterwards new lines carry on in the same session and the clock doesn't start over |
+| click the transcript button (or Ctrl+T) after ten or more lines | every line with its time, scrolled to the end; new lines keep it at the end unless you scroll up; ✕ goes back to the last three and to the answer that was open |
+| set Settings > General > Advanced > end idle sessions to 1 minute, start a session in silence | after a minute "Are you still there?" counts down from 1:00; **Keep going** cancels it; left alone, the session ends and is saved |
+| disconnect from the network, ask a question | the status says it's trying again (2 s, then 6 s), then an error with **Try again** and the question back in the box; reconnect and Try again answers it |
+| press **Stop** while it says it's trying again | the status clears |
 
 If "Them" stays silent, find the right monitor source with `pactl list short sources | grep monitor` and set `[audio] system_device` to it, or try `backend = "pw-record"`.
 
@@ -162,8 +171,13 @@ Make a test folder with a CSV of a few thousand rows, an .xlsx with two sheets, 
 | Start session on the home page | the overlay appears and starts listening; the button turns into ● Stop session |
 | talk for a minute, Stop session | within a few seconds the session appears under Today with a title and a duration badge |
 | open it → Notes → Write notes | notes stream in with the mode's template sections (by default Action Items, Summary, Background, Questions, Overview) |
+| Follow-up email → **Send with Gmail** | Gmail opens in the browser with the subject and body filled in and no recipient; nothing is sent |
 | Follow-up email → Open in mail app | your mail app opens with the subject and body filled in |
 | Ask about this meeting: "what did they say about pricing?" | an answer from that session's transcript |
+| open an older session → **Resume session** | the overlay shows its last lines and starts listening, the clock carries on, and new lines land in the same session |
+| on Home, type "what did we agree on pricing?" and click **Ask** | an answer that names the sessions it came from, with buttons that open the ones it read in full |
+| on Home, type part of the name of someone from a calendar meeting | they show under People; clicking them lists only the sessions with them, and the chip above goes back |
+| Ctrl+K in the dashboard | the palette opens on the overlay |
 | Rename, then search for the new title on the home page | it's found; searching a word from the transcript finds it too |
 | Manage modes → Templates → Sales call → Add files (a PDF) → Set active | the overlay's mode menu shows it selected; Assist uses the PDF |
 | Manage modes → Meeting | the notes template shows five cards: Action Items, Summary, Background, Questions, Overview, each with its instructions under the title |
@@ -187,6 +201,60 @@ Make a test folder with a CSV of a few thousand rows, an .xlsx with two sheets, 
 | Sign out | the account goes away, and Omarchly no longer appears at myaccount.google.com/permissions |
 | create a test event 3 minutes from now with a Meet link, wait | a "Meeting soon" notification with **Start Omarchly**; clicking it opens the overlay and starts listening |
 | Settings > General → Check for updates | "You're up to date" (or the number of new commits) |
+
+## 11. Experimental: privacy controls
+
+| Try | Expect |
+|---|---|
+| Settings > Privacy & data before turning anything on | no Meeting reminders or Application log rows; reminders work as before |
+| Settings > Experimental → Privacy controls on | those rows appear in Privacy & data |
+| Meeting reminders → Hide the meeting, with the eye open and a meeting 3 minutes away | the reminder doesn't name the meeting or Omarchly |
+| Show the meeting, with the eye crossed out | the reminder names the meeting |
+| No reminders | none comes |
+| start and stop a session, then Log files → Open folder | today's file lists the events with times and no words from the conversation; `ls -l` shows `-rw-------` |
+| save a wrong key for the current model and ask something | an `error` line, without the key |
+| Keep logs for → 7 days, with `touch ~/.local/state/omarchly/logs/2026-01-01.log` first | that file is deleted; today's stays |
+| `omarchly doctor` | an "application log" line with the folder and how long it's kept |
+| turn Privacy controls off | the rows go away and nothing more is logged |
+
+## 12. Experimental: interview practice
+
+| Try | Expect |
+|---|---|
+| `omarchly dashboard practice` before turning it on | the Experimental page |
+| Settings > Experimental → Interview practice on | **Interview practice** appears in the sidebar, and in the palette (Ctrl+K) |
+| pick each of the six interviews and open Interviewer instructions | the text changes with each one; an edit stays with its interview; "Use the template's" puts it back |
+| Load a file… for the résumé (a PDF) and paste a job description | the text appears in the boxes |
+| go to Settings and back, then toggle the eye | what you filled in is still there |
+| Coach, 3 questions, Start practicing | a question about your résumé or the job |
+| type an answer, Ctrl+Enter | a score and feedback with What worked and What to improve; then **Next question** |
+| Show a suggested answer (Behavioral, then Coding) | Situation, Task, Action, Result; then approach, code and complexity, each followed by Why this works |
+| **Speak**, talk, **Stop recording** | your words appear in the answer box, ready to edit; Submit waits until they're all there |
+| **Speak**, then go to another page or close the window | recording stops (check with `pactl list source-outputs`) |
+| play a video while speaking | with headphones on, none of its sound is in the answer |
+| finish the questions, **See your report** | a score per criterion, strengths, what to work on, exercises |
+| Mock interview | only questions, with no feedback or suggested answers until the report |
+| turn the network off, answer | the answer is kept, with **Try again** |
+| ← Practice in the middle, then open it from Earlier interviews | it carries on at the same question |
+| start a live session while practicing | practice closes with a notice (it's saved); starting practice during a session says to end the session first |
+| practice again with the same interview type | "How you're doing" shows the change and what to work on |
+| Settings > Privacy & data → Delete all… | the interviews are gone, and the résumé box is empty |
+
+## 13. Tray icon and speech detection
+
+| Try | Expect |
+|---|---|
+| `omarchly doctor` | "tray for the icon: the bar has one" |
+| hover the bar's tray | Omarchly's icon, tinted like the others. If it's blank, restart the shell or log in again so it finds the new icon |
+| click the icon | the dashboard opens |
+| right-click it → Hide Omarchly, then open the menu again | the overlay hides, and the entry now says Show Omarchly |
+| Start session, then open the menu again | Pause session and Stop session are there, and both work |
+| Make detectable / Make undetectable | the eye on the overlay changes too, and the entry flips |
+| Settings > General > Advanced → Icon in the bar's tray off, then on | the icon goes and comes back without a restart |
+| restart the bar while Omarchly runs | the icon comes back |
+| start a session and type, with a fan on, without talking | no lines appear |
+| talk normally, then quietly | both are transcribed, first words included. If quiet speech is missed, raise `[audio] sensitivity` |
+| turn **AI speech detection** off, start a new session | it still transcribes, using loudness |
 
 ## What to send back if something breaks
 

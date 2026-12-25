@@ -41,12 +41,25 @@ The installer:
 
 A small pill sits above the panel, as on Cluely: the **logo** opens the dashboard, **Hide** folds the panel away and leaves just the pill (it turns into **Show**), and the **session button** starts a session (mic) or, during one, stops it (■). `SUPER+ALT+\` still hides or shows the whole overlay. The pill also shows the session clock or what Omarchly is doing.
 
+More on the pill:
+
+- **Search** (or Ctrl+K) opens the **command palette**: type a few letters to find any action, mode, answer style, model, settings page or saved session, then press Enter. Whatever you type can also be asked as a question, about now or about your past sessions.
+- **Pause** (or Ctrl+P), during a session, stops recording and keeps the session open. Press it again to carry on. A paused session never ends by itself.
+- **Transcript** (or Ctrl+T) shows the whole conversation so far with times, in place of the last three lines. It follows along unless you scroll up. **Copy** takes all of it.
+
+When nobody has spoken or asked anything for a while (5 minutes unless you change it), **Are you still there?** counts down 60 seconds before the session ends. **Keep going**, a question or any speech cancels it.
+
+If a question can't be answered, it goes back in the question box and **Try again** asks it once more. A connection that drops before the answer starts is retried twice by itself.
+
 The panel is laid out like Cluely's:
 
 - A row of quick actions: **Assist · What should I say? · Follow-up questions · Recap**.
 - The question box, always there: "Ask about your screen or conversation, or Ctrl ↵ for Assist". Enter sends; Ctrl+Enter runs Assist instead.
+- **Viewed screen:** an answer that used a screenshot shows it above the text. Click it to see it larger. It isn't saved.
 - Under it: **Smart**, the **answer style** menu, **⋯**, then the detectable eye, the screenshot toggle, dictation and the round send button.
 - **⋯** opens a tools row with the model, the mode, attach files, Screen (right-click for a region), meeting notes, a new session and settings.
+
+**In the bar:** Omarchly's icon sits in the tray. Click it for the dashboard; right-click to show or hide the overlay, switch detectable, or start, pause and stop a session.
 
 ## Models and your own keys
 
@@ -79,8 +92,8 @@ You can also name models yourself with `[[models]]` in config.toml (for example 
 
 `SUPER + ALT + D`, ⚙ on the overlay, the app launcher, or `omarchly dashboard [page]` opens it. It's a normal window; closing it doesn't quit Omarchly.
 
-- **Home:** Start/Stop session, the Detectable switch, your next meetings with a **Join** button for Meet, Zoom and Teams links, and every saved session grouped by day with its duration. Search covers titles, transcripts, answers and notes.
-- **A session:** an AI-written title and one-line overview, then tabs for Notes (written on demand with the mode's notes template), Transcript, Answers and My notes. Copy the notes or transcript, draft a **follow-up email** (opens your mail app), **ask about the meeting**, rename, open the Markdown, delete.
+- **Home:** Start/Stop session, the Detectable switch, your next meetings with a **Join** button for Meet, Zoom and Teams links, and every saved session grouped by day with its duration. Search covers titles, transcripts, answers, notes and the people in each meeting; click a person to see only the sessions with them. **Ask** (or Enter on a longer question) answers from all your saved sessions and lists the ones it read in full. The transcripts it uses go to the model you've picked, as with any question.
+- **A session:** **Resume session** picks it up where it stopped and adds to it. An AI-written title and one-line overview, then tabs for Notes (written on demand with the mode's notes template), Transcript, Answers and My notes. Copy the notes or transcript, draft a **follow-up email** (**Send with Gmail** opens it as a draft in your browser, **Open in mail app** in your mail program; you send it), **ask about the meeting**, rename, open the Markdown, delete.
 - **Manage modes:** each mode has a real-time prompt, a notes template and reference files. The template is a list of section cards, each a title with what to put in it, edited in place; every mode starts with Action Items, Summary, Background, Questions and Overview, as on Cluely. **＋ Add section** adds one, ✕ removes one, and **Remove template** clears them all so that mode's notes are written without fixed sections (**Use the standard template** brings them back). Reference files (PDF, Word, Excel, CSV, text, up to 20 MB each) used as context whenever it's active. Start from a template (sales call, recruiting, team meeting, 1:1, lecture, customer support) or from scratch. Built-in modes can be edited and reset.
 - **Settings:**
   - *General:* updates, detectable, chat outside sessions, colour theme (Omarchy, dark, light), microphone and call-audio devices with a microphone test, and Advanced (use the screen, hide everything or collapse to the bar, open at login, auto-suggest, end idle sessions).
@@ -92,8 +105,32 @@ You can also name models yourself with `[[models]]` in config.toml (for example 
   - *Privacy & data:* how long to keep sessions, delete them all, forget saved keys.
   - *Language:* the language spoken in meetings and the language for answers and notes.
   - *Models & keys:* the fast and reasoning models, Claude effort and fast mode, your keys, a custom server and the transcription provider.
+  - *Experimental:* switches for the two features below. Both are off until you turn them on.
 
 Cluely's Profile, Security and Billing pages belong to its hosted account. Omarchly has no account, so those became Profile (what the AI should know about you), Privacy & data, and Models & keys.
+
+## Experimental features
+
+Turn these on in Settings > Experimental, or in config.toml under `[experimental]`. Turning one off puts everything back as it was.
+
+### Interview practice (`interview_practice`)
+
+Mock interviews to prepare with. It adds **Interview practice** to the dashboard's sidebar (`omarchly dashboard practice`).
+
+1. Pick one of six interviews: Looking for Work, Behavioral, Coding, System Design, Case, or Recruiter Screen. Each has its own interviewer instructions, scoring criteria and answer structure. You can rewrite the interviewer's instructions per template, and put the original back.
+2. Add the role, the company, the job description and your résumé. Paste them, or load a PDF, Word or text file.
+3. Choose the number of questions (1 to 20), the length and tone of answers and feedback, and a style. **Coach** gives feedback after each answer and shows a suggested answer when you ask. **Mock interview** only asks questions, and keeps the feedback, scores and suggested answers for the end.
+4. Answer by typing (Ctrl+Enter submits) or with **Speak**, then get a report with a score per criterion, strengths, what to work on and exercises.
+
+Suggested answers use the shape the interview calls for: Situation, Task, Action, Result for behavioral questions; approach, code, time and space complexity and edge cases for coding; requirements, estimates, components and trade-offs for system design. They leave a gap like `[your result]` where your résumé doesn't say, instead of making something up.
+
+Interviews are saved in `~/.local/share/omarchly/practice/` and listed with their scores and your progress per interview type. You can continue one you didn't finish.
+
+It's for rehearsing, not for live interviews: Omarchly writes every question itself, only your microphone is recorded, and it can't run during a live session.
+
+### Privacy controls (`privacy_controls`)
+
+Adds to Settings > Privacy & data: what meeting reminders show (automatic, always the meeting, never the meeting, or no reminders), and an application log with its own retention. See [PRIVACY.md](PRIVACY.md).
 
 ## Files
 
@@ -120,15 +157,15 @@ Drop files anywhere on the overlay, click 📎, or run `omarchly attach report.p
 | `SUPER + ALT + N` | new session (the old one is saved) |
 | `SUPER + ALT + D` | dashboard |
 
-Detectable / undetectable, click-through and panic have no default key; give it one in the dashboard (Settings > Keybinds), where you change the others too. They're saved in `~/.config/omarchly/keybinds.conf`.
+Detectable / undetectable, click-through, panic, the command palette and pause have no default key; give it one in the dashboard (Settings > Keybinds), where you change the others too. They're saved in `~/.config/omarchly/keybinds.conf`.
 
-Inside the overlay: Esc closes or hides it, Ctrl+Enter assists, Ctrl+R starts a new session, Ctrl+Shift+\ toggles listening, Ctrl+arrows move it, Ctrl+Shift+Up/Down scroll the answer. Right-click **Screen** (in **⋯**) to pick a region. Drop files on the overlay to attach them. **⋯** shows the model, mode, files, Screen, notes, new session and settings.
+Inside the overlay: Esc closes or hides it, Ctrl+Enter assists, Ctrl+R starts a new session, Ctrl+K opens the command palette, Ctrl+P pauses or resumes, Ctrl+T shows the whole transcript, Ctrl+Shift+\ toggles listening, Ctrl+arrows move it, Ctrl+Shift+Up/Down scroll the answer. Right-click **Screen** (in **⋯**) to pick a region. Drop files on the overlay to attach them. **⋯** shows the model, mode, files, Screen, notes, new session and settings.
 
 Everything is also a command, so you can bind your own keys or script it:
 
 ```
 omarchly [toggle|show|hide|assist|ask [text]|screen [--region] [text]|say|followups|recap|notes|
-          listen [on|off]|voice [start|stop]|reasoning [on|off]|model <ref>|models|attach <file>...|
+          listen [on|off]|pause [on|off]|resume [id]|transcript [on|off]|palette|retry|voice [start|stop]|reasoning [on|off]|model <ref>|models|attach <file>...|
           detach [name]|mode <name>|move <dir>|scroll <dir>|clear|stop|dashboard [page]|detectable [on|off]|clickthrough [on|off]|panic|settings|reload|status|quit|
           doctor|config-path]
 ```
@@ -147,14 +184,15 @@ Superwhisper isn't used for meeting listening. It's built for dictating into the
 - `[providers]`: whether to list each provider's models, and the Ollama, LM Studio and custom server URLs.
 - `[files]`: how much attached text goes with each request, and Claude code execution for data files.
 - `[transcription]`: provider, model, language and a vocabulary hint.
-- `[audio]`: devices (`@DEFAULT_SOURCE@` and `@DEFAULT_MONITOR@`), speech-detection timing and sensitivity.
+- `[audio]`: devices (`@DEFAULT_SOURCE@` and `@DEFAULT_MONITOR@`), what counts as speech (`detector`: `ai`, a small model on this computer, or `loudness`), timing and sensitivity (raise it if quiet voices are missed).
 - `[assistant]`: mode, auto-assist, whether to include the screen, how much transcript to send, answer language, chat outside sessions, end idle sessions.
 - `[profile]`: your name and a note about you for every prompt.
 - `[calendar]`: reminder minutes, days ahead, refresh interval (the iCal address and the Google client and sign-in are secrets, kept in secrets.toml).
 - `[screen]`: monitor or all monitors, size and quality, and what the overlay does during a screenshot.
-- `[privacy]`: hide from screen share, click-through, what to do during a whole-screen share (`keep`, `bar`, `hide`), save sessions, how many days to keep them.
+- `[privacy]`: hide from screen share, click-through, what to do during a whole-screen share (`keep`, `bar`, `hide`), save sessions, how many days to keep them. With the experimental privacy controls: `notifications` (`auto`, `full`, `private`, `off`), `app_log` and `log_keep_days` (14; 0 keeps everything).
+- `[experimental]`: `interview_practice` and `privacy_controls`, both `false` to start.
 - `[voice]`: the dictation start and stop commands.
-- `[ui]`: theme, hide everything or collapse to the bar, width, maximum answer height, opacity, font size (0 follows Omarchy's text size). The overlay also follows the theme's `shell.toml` and Hyprland's window rounding, so it looks like the rest of the shell.
+- `[ui]`: theme, the tray icon (`tray`), hide everything or collapse to the bar, width, maximum answer height, opacity, font size (0 follows Omarchy's text size). The overlay also follows the theme's `shell.toml` and Hyprland's window rounding, so it looks like the rest of the shell.
 - `[[modes]]`: your own modes, each with its own prompt. Modes made in the dashboard live in `~/.config/omarchly/modes/<name>/` (`mode.toml` plus a `files/` folder).
 - `[[models]]`: your own named models.
 
@@ -167,10 +205,12 @@ crates/omarchly-core   pure Rust, unit-tested anywhere: config, theme→CSS, spe
                        transcript (echo + phantom filtering), prompts and mode templates, Claude/OpenAI
                        request bodies and stream decoding, SSE, Markdown→Pango, session records,
                        iCalendar parsing with recurrence, Google sign-in (PKCE) and Calendar API
-                       events, keybinds, CLI, hyprctl
+                       events, keybinds, CLI, hyprctl, mock interviews (practice.rs), application
+                       log (applog.rs), tray menu (tray.rs), email drafts (mail.rs)
 crates/omarchly        the app: GTK4 overlay (ui.rs), dashboard (dashboard.rs), tokio engine (engine.rs), PipeWire capture,
+                       interview practice (engine/practice.rs, dashboard/practice.rs),
                        Whisper client, Claude streaming over HTTPS, grim screenshots, Hyprland
-                       control, Superwhisper voice, `doctor`
+                       control, tray icon, Superwhisper voice, `doctor`
 omarchy/omarchly.lua   Hyprland window rules and keybindings
 ```
 

@@ -132,6 +132,12 @@ impl Transcript {
         self.items.clear();
     }
 
+    /// Puts back a saved transcript as it was (already filtered when saved).
+    pub fn restore(&mut self, mut items: Vec<Utterance>) {
+        items.sort_by_key(|u| u.start_ms);
+        self.items = items;
+    }
+
     /// Adds a transcribed line in time order. Returns the stored line, or
     /// `None` when it was dropped as a phantom or as echo.
     pub fn push(&mut self, utterance: Utterance) -> Option<Utterance> {

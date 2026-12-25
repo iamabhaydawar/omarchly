@@ -51,6 +51,16 @@ pub enum Command {
     Panic,
     /// Answer style: default, concise, friendly, ... or one of your own.
     Personality(String),
+    /// Pause listening without ending the session (on), or pick it up (off).
+    Pause(Switch),
+    /// Continue a saved session: its id, or the newest one.
+    Resume(Option<String>),
+    /// The overlay's full live transcript (on) or the last few lines (off).
+    Transcript(Switch),
+    /// The command palette: search for anything Omarchly can do.
+    Palette,
+    /// Ask the last request again (after a failed answer).
+    Retry,
     Settings,
     Reload,
     Status,
@@ -100,6 +110,11 @@ Commands:
   screen [--region] [question]
                        Ask about the focused screen, or a region you select
   listen [on|off]      Start or stop live transcription of mic and call audio
+  pause [on|off]       Pause listening without ending the session; toggles
+  resume [id]          Continue a saved session (the newest without an id)
+  transcript [on|off]  Show the whole live transcript in the overlay; toggles
+  palette              Search for a command, a mode, a setting or a session
+  retry                Ask the last request again
   voice [start|stop]   Dictate a question (Omarchy dictation, e.g. Superwhisper)
   notes                Write meeting notes for this session
   say                  What to say next, ready to read aloud
@@ -118,9 +133,9 @@ Commands:
   clear                Save this session and start a new one
   stop                 Stop the answer being written
   mode <name>          Switch mode: general, meeting, sales, lecture, coding, ...
-  dashboard [page]     Open the dashboard: home, modes, or a settings page
+  dashboard [page]     Open the dashboard: home, modes, practice, or a settings page
                        (general, calendar, keybinds, profile, privacy,
-                       language, models)
+                       language, models, experimental)
   settings             Open the dashboard's settings
   detectable [on|off]  Show the overlay in screenshots, recordings and screen
                        shares (on), or black it out there (off); toggles
@@ -202,6 +217,12 @@ pub fn parse(args: &[String]) -> Result<Result<Invocation, Local>, String> {
         "listen" => Command::Listen(switch(rest.first(), "start", "stop")?),
         "voice" => Command::Voice(switch(rest.first(), "start", "stop")?),
         "notes" => Command::Notes,
+        "pause" => Command::Pause(switch(rest.first(), "on", "off")?),
+        "unpause" => Command::Pause(Switch::Off),
+        "resume" => Command::Resume(rest.first().cloned().filter(|a| a != "last")),
+        "transcript" => Command::Transcript(switch(rest.first(), "on", "off")?),
+        "palette" | "commands" => Command::Palette,
+        "retry" => Command::Retry,
         "say" => Command::Say,
         "followups" | "follow-ups" => Command::FollowUps,
         "recap" => Command::Recap,
@@ -289,6 +310,14 @@ mod tests {
         assert_eq!(p(&["detach", "all"]).unwrap().unwrap().command, Command::Detach(None));
         assert_eq!(p(&["detach", "q.sql"]).unwrap().unwrap().command, Command::Detach(Some("q.sql".into())));
         assert_eq!(p(&["recap"]).unwrap().unwrap().command, Command::Recap);
+        assert_eq!(p(&["pause"]).unwrap().unwrap().command, Command::Pause(Switch::Toggle));
+        assert_eq!(p(&["pause", "off"]).unwrap().unwrap().command, Command::Pause(Switch::Off));
+        assert_eq!(p(&["resume"]).unwrap().unwrap().command, Command::Resume(None));
+        assert_eq!(p(&["resume", "last"]).unwrap().unwrap().command, Command::Resume(None));
+        assert_eq!(p(&["resume", "2026-12-01_10-00-00"]).unwrap().unwrap().command, Command::Resume(Some("2026-12-01_10-00-00".into())));
+        assert_eq!(p(&["transcript", "on"]).unwrap().unwrap().command, Command::Transcript(Switch::On));
+        assert_eq!(p(&["palette"]).unwrap().unwrap().command, Command::Palette);
+        assert_eq!(p(&["retry"]).unwrap().unwrap().command, Command::Retry);
         assert!(p(&["fly"]).is_err());
     }
 }

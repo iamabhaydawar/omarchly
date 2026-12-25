@@ -14,9 +14,11 @@ mod files;
 mod hyprland;
 mod layer_shell;
 mod model_picker;
+mod palette;
 mod paths;
 mod screenshot;
 mod stt;
+mod tray;
 mod ui;
 
 use gtk::glib::{self, ExitCode};
@@ -51,12 +53,21 @@ fn start_overlay(app: &gtk::Application) -> Overlay {
         .expect("tokio runtime");
     let (cmd_tx, cmd_rx) = async_channel::unbounded();
     let (ui_tx, ui_rx) = async_channel::unbounded();
-    let ui = ui::Ui::new(app, cmd_tx);
+    let (tray_tx, tray_rx) = tokio::sync::watch::channel(None);
+    let ui = ui::Ui::new(app, cmd_tx, tray_tx);
     let (engine, channels) = {
         let _inside = runtime.enter();
         engine::Engine::new(ui_tx)
     };
     runtime.spawn(engine.run(cmd_rx, channels));
+    let (pick_tx, pick_rx) = async_channel::unbounded();
+    runtime.spawn(tray::run(tray_rx, pick_tx));
+    let picked = ui.clone();
+    glib::spawn_future_local(async move {
+        while let Ok(command) = pick_rx.recv().await {
+            picked.dispatch(command, false);
+        }
+    });
     let receiver = ui.clone();
     glib::spawn_future_local(async move {
         while let Ok(ev) = ui_rx.recv().await {

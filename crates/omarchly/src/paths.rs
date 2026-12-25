@@ -4,6 +4,8 @@
 //! - `~/.config/omarchly/secrets.toml`  API keys saved from the settings panel (0600)
 //! - `~/.config/omarchly/context/*.md`  the user's notes, added to every prompt
 //! - `~/.local/share/omarchly/sessions/` saved session transcripts and notes
+//! - `~/.local/share/omarchly/practice/` mock interviews, and the last setup
+//! - `~/.local/state/omarchly/logs/`     the application log, a file a day
 
 use omarchly_core::config::{Config, Secrets, DEFAULT_CONFIG_TOML};
 use omarchly_core::prompts::ContextDoc;
@@ -78,6 +80,14 @@ pub fn save_personalities(list: &[omarchly_core::config::Personality]) -> Result
 
 pub fn sessions_dir() -> PathBuf {
     dirs::data_dir().unwrap_or_else(|| home().join(".local/share")).join("omarchly").join("sessions")
+}
+
+pub fn practice_dir() -> PathBuf {
+    dirs::data_dir().unwrap_or_else(|| home().join(".local/share")).join("omarchly").join("practice")
+}
+
+pub fn logs_dir() -> PathBuf {
+    dirs::state_dir().unwrap_or_else(|| home().join(".local/state")).join("omarchly").join("logs")
 }
 
 /// Omarchy's current theme colors: Omarchy 4 keeps the current theme in
@@ -340,4 +350,81 @@ pub fn delete_all_sessions() -> usize {
         delete_session(&s.id);
     }
     all.len()
+}
+
+// ----- interview practice -----
+
+use omarchly_core::practice::{Interview, Saved};
+
+fn practice_json(id: &str) -> PathBuf {
+    practice_dir().join("interviews").join(format!("{id}.json"))
+}
+
+fn practice_setup_file() -> PathBuf {
+    practice_dir().join("setup.json")
+}
+
+pub fn write_practice(i: &Interview) -> std::io::Result<()> {
+    let path = practice_json(&i.id);
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    write_private(&path, i.to_json().as_bytes())
+}
+
+pub fn load_practice(id: &str) -> Option<Interview> {
+    Interview::from_json(&fs::read_to_string(practice_json(id)).ok()?).ok()
+}
+
+/// Every saved mock interview, newest first.
+pub fn list_practice() -> Vec<Interview> {
+    let Ok(entries) = fs::read_dir(practice_dir().join("interviews")) else { return Vec::new() };
+    let mut out: Vec<Interview> = entries
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().and_then(|e| e.to_str()) == Some("json"))
+        .filter_map(|p| Interview::from_json(&fs::read_to_string(p).ok()?).ok())
+        .collect();
+    out.sort_by(|a, b| b.started_unix.cmp(&a.started_unix).then(b.id.cmp(&a.id)));
+    out
+}
+
+pub fn delete_practice(id: &str) {
+    let _ = fs::remove_file(practice_json(id));
+}
+
+/// Deletes mock interviews older than `days` days, like `purge_sessions`.
+pub fn purge_practice(days: u32, now_unix: i64) -> usize {
+    if days == 0 {
+        return 0;
+    }
+    let cutoff = now_unix - days as i64 * 86400;
+    let old: Vec<Interview> = list_practice().into_iter().filter(|i| i.started_unix > 0 && i.started_unix < cutoff).collect();
+    for i in &old {
+        delete_practice(&i.id);
+    }
+    old.len()
+}
+
+/// Deletes every mock interview, and the résumé and job description kept
+/// for the next one. Your interviewer instructions stay.
+pub fn delete_all_practice() -> usize {
+    let all = list_practice();
+    for i in &all {
+        delete_practice(&i.id);
+    }
+    if practice_setup_file().exists() {
+        let mut saved = load_practice_setup();
+        saved.setup = Default::default();
+        let _ = save_practice_setup(&saved);
+    }
+    all.len()
+}
+
+pub fn load_practice_setup() -> Saved {
+    fs::read_to_string(practice_setup_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+pub fn save_practice_setup(saved: &Saved) -> std::io::Result<()> {
+    fs::create_dir_all(practice_dir())?;
+    write_private(&practice_setup_file(), serde_json::to_string_pretty(saved).unwrap_or_default().as_bytes())
 }

@@ -21,6 +21,8 @@ pub const BINDINGS: &[Binding] = &[
     Binding { id: "notes", label: "Meeting notes", default: "SUPER + ALT + period" },
     Binding { id: "clear", label: "New session", default: "SUPER + ALT + N" },
     Binding { id: "dashboard", label: "Open the dashboard", default: "SUPER + ALT + D" },
+    Binding { id: "palette", label: "Command palette", default: "none" },
+    Binding { id: "pause", label: "Pause or resume the session", default: "none" },
     Binding { id: "detectable", label: "Detectable / undetectable (screenshots and screen share)", default: "none" },
     Binding { id: "clickthrough", label: "Click-through: the mouse goes through the overlay", default: "none" },
     Binding { id: "panic", label: "Panic: hide the overlay and the dashboard at once", default: "none" },
@@ -29,6 +31,9 @@ pub const BINDINGS: &[Binding] = &[
 /// Shortcuts inside the overlay (not editable; GTK handles them).
 pub const OVERLAY_KEYS: &[(&str, &str)] = &[
     ("Ctrl + Enter", "Assist"),
+    ("Ctrl + K", "Command palette"),
+    ("Ctrl + P", "Pause or resume the session"),
+    ("Ctrl + T", "Whole transcript or the last lines"),
     ("Ctrl + R", "New session"),
     ("Ctrl + Shift + \\", "Start or stop the session"),
     ("Ctrl + \\ or Esc", "Hide"),

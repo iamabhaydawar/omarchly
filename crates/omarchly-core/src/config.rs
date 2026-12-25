@@ -20,6 +20,7 @@ pub struct Config {
     pub files: FilesConfig,
     pub profile: ProfileConfig,
     pub calendar: CalendarConfig,
+    pub experimental: ExperimentalConfig,
     pub modes: Vec<CustomMode>,
     pub models: Vec<ModelEntry>,
 }
@@ -30,6 +31,31 @@ impl Config {
     pub fn from_toml(text: &str) -> Result<Config, String> {
         toml::from_str(text).map_err(|e| e.to_string())
     }
+
+    /// What meeting reminders show. Without the experimental privacy
+    /// controls it's always the automatic choice.
+    pub fn notifications(&self) -> NotificationPrivacy {
+        if self.experimental.privacy_controls {
+            self.privacy.notifications
+        } else {
+            NotificationPrivacy::Auto
+        }
+    }
+
+    /// Whether to keep an application log.
+    pub fn app_log(&self) -> bool {
+        self.experimental.privacy_controls && self.privacy.app_log
+    }
+}
+
+/// Features still being tried out, off until you turn them on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct ExperimentalConfig {
+    /// Choose what notifications show, and keep an application log.
+    pub privacy_controls: bool,
+    /// Mock interviews in the dashboard.
+    pub interview_practice: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -229,6 +255,17 @@ pub enum AudioBackend {
     PwRecord,
 }
 
+/// How speech is told apart from other sound.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum SpeechDetector {
+    /// A small neural network, run on this computer.
+    #[default]
+    Ai,
+    /// Anything clearly louder than the room.
+    Loudness,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AudioConfig {
@@ -237,6 +274,7 @@ pub struct AudioConfig {
     pub mic_device: String,
     pub system_device: String,
     pub backend: AudioBackend,
+    pub detector: SpeechDetector,
     pub silence_ms: u32,
     pub max_segment_secs: u32,
     pub min_speech_ms: u32,
@@ -251,6 +289,7 @@ impl Default for AudioConfig {
             mic_device: "@DEFAULT_SOURCE@".into(),
             system_device: "@DEFAULT_MONITOR@".into(),
             backend: AudioBackend::Parec,
+            detector: SpeechDetector::Ai,
             silence_ms: 700,
             max_segment_secs: 15,
             min_speech_ms: 350,
@@ -346,11 +385,65 @@ pub struct PrivacyConfig {
     pub save_sessions: bool,
     /// Delete saved sessions older than this many days (0: keep them).
     pub keep_days: u32,
+    /// What meeting reminders show (with `experimental.privacy_controls`).
+    pub notifications: NotificationPrivacy,
+    /// Keep an application log (with `experimental.privacy_controls`), and
+    /// for how many days (0: keep it all).
+    pub app_log: bool,
+    pub log_keep_days: u32,
+}
+
+/// See [`PrivacyConfig::notifications`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum NotificationPrivacy {
+    /// The meeting's name when Omarchly is detectable, hidden when it isn't.
+    #[default]
+    Auto,
+    /// Always the meeting's name.
+    Full,
+    /// Never the meeting's name.
+    Private,
+    /// No notifications.
+    Off,
+}
+
+impl NotificationPrivacy {
+    pub const ALL: [NotificationPrivacy; 4] =
+        [NotificationPrivacy::Auto, NotificationPrivacy::Full, NotificationPrivacy::Private, NotificationPrivacy::Off];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            NotificationPrivacy::Auto => "auto",
+            NotificationPrivacy::Full => "full",
+            NotificationPrivacy::Private => "private",
+            NotificationPrivacy::Off => "off",
+        }
+    }
+
+    /// Whether a notification hides what it's about; None: don't send it.
+    pub fn hides(self, undetectable: bool) -> Option<bool> {
+        match self {
+            NotificationPrivacy::Auto => Some(undetectable),
+            NotificationPrivacy::Full => Some(false),
+            NotificationPrivacy::Private => Some(true),
+            NotificationPrivacy::Off => None,
+        }
+    }
 }
 
 impl Default for PrivacyConfig {
     fn default() -> Self {
-        PrivacyConfig { hide_from_screen_share: true, click_through: false, whole_screen_share: ShareAction::Keep, save_sessions: true, keep_days: 0 }
+        PrivacyConfig {
+            hide_from_screen_share: true,
+            click_through: false,
+            whole_screen_share: ShareAction::Keep,
+            save_sessions: true,
+            keep_days: 0,
+            notifications: NotificationPrivacy::Auto,
+            app_log: true,
+            log_keep_days: 14,
+        }
     }
 }
 
@@ -412,6 +505,8 @@ pub struct UiConfig {
     pub theme: String,
     /// Hiding hides the whole overlay; off, it collapses to the bar.
     pub hide_everything: bool,
+    /// An icon with a menu in the bar's tray.
+    pub tray: bool,
 }
 
 impl Default for UiConfig {
@@ -424,6 +519,7 @@ impl Default for UiConfig {
             follow_omarchy_theme: true,
             theme: "omarchy".into(),
             hide_everything: true,
+            tray: true,
         }
     }
 }
@@ -594,6 +690,32 @@ mod tests {
         assert_eq!(parsed.transcription.effective_base_url(), "http://127.0.0.1:8080");
         assert_eq!(parsed.screen.overlay_during_capture, OverlayDuringCapture::Hide);
         assert_eq!(parsed.modes[0].name, "standup");
+    }
+
+    #[test]
+    fn experimental_features_are_off_until_turned_on() {
+        // A config from before the flags, with the settings behind them set.
+        let mut cfg = Config::from_toml("[privacy]\nnotifications = \"off\"\n").unwrap();
+        assert!(!cfg.experimental.interview_practice && !cfg.experimental.privacy_controls);
+        assert_eq!(cfg.notifications(), NotificationPrivacy::Auto);
+        assert!(!cfg.app_log());
+        // The dashboard's switch adds the section.
+        let text = edit_toml_keys("[privacy]\nnotifications = \"off\"\n", &[("experimental", "privacy_controls", "true".into())]);
+        cfg = Config::from_toml(&text).unwrap();
+        assert_eq!(cfg.notifications(), NotificationPrivacy::Off);
+        assert!(cfg.app_log());
+        assert!(!cfg.experimental.interview_practice);
+    }
+
+    #[test]
+    fn notification_privacy_decides_what_shows() {
+        use NotificationPrivacy::*;
+        assert_eq!([Auto, Full, Private, Off].map(|n| n.hides(true)), [Some(true), Some(false), Some(true), None]);
+        assert_eq!([Auto, Full, Private, Off].map(|n| n.hides(false)), [Some(false), Some(false), Some(true), None]);
+        for n in NotificationPrivacy::ALL {
+            let cfg = Config::from_toml(&format!("[privacy]\nnotifications = {}\n", toml_string(n.id()))).unwrap();
+            assert_eq!(cfg.privacy.notifications, n);
+        }
     }
 
     #[test]

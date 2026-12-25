@@ -74,6 +74,8 @@ local keys = {
   { "clear", "SUPER + ALT + N", "Omarchly: new session", "clear" },
   { "dashboard", "SUPER + ALT + D", "Omarchly: dashboard", "dashboard" },
   -- No default key: pick one in Settings > Keybinds.
+  { "palette", "none", "Omarchly: command palette", "palette" },
+  { "pause", "none", "Omarchly: pause or resume the session", "pause toggle" },
   { "detectable", "none", "Omarchly: detectable / undetectable", "detectable toggle" },
   { "clickthrough", "none", "Omarchly: click-through on or off", "clickthrough toggle" },
   { "panic", "none", "Omarchly: hide everything now", "panic" },

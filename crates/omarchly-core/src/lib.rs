@@ -5,6 +5,7 @@
 //! binary crate wires these pieces to GTK4, PipeWire, Hyprland and the
 //! network.
 
+pub mod applog;
 pub mod attach;
 pub mod audio;
 pub mod calendar;
@@ -12,17 +13,21 @@ pub mod claude;
 pub mod cli;
 pub mod config;
 pub mod google;
+pub mod history;
 pub mod hypr;
 pub mod keybinds;
+pub mod mail;
 pub mod markdown;
 pub mod meetings;
 pub mod models;
 pub mod openai;
+pub mod practice;
 pub mod prompts;
 pub mod session;
 pub mod sse;
 pub mod theme;
 pub mod transcript;
+pub mod tray;
 pub mod vad;
 
 /// The GApplication id, Wayland app id and desktop-file name.

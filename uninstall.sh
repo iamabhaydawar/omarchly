@@ -12,6 +12,7 @@ fi
 rm -f "$HOME/.local/bin/omarchly" \
   "$HOME/.local/share/applications/$APP_ID.desktop" \
   "$HOME/.local/share/icons/hicolor/256x256/apps/$APP_ID.png" \
+  "$HOME/.local/share/icons/hicolor/symbolic/apps/$APP_ID-symbolic.svg" \
   "$HYPR_DIR/omarchly.lua" \
   "$HOME/.local/lib/omarchly/omarchly-capture.so" \
   "$HOME/.local/share/omarchly/source"

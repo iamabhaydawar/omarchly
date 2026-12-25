@@ -65,6 +65,9 @@ mic_device = "@DEFAULT_SOURCE@"
 system_device = "@DEFAULT_MONITOR@"
 # "parec" (from libpulse) or "pw-record" (from pipewire)
 backend = "parec"
+# What counts as speech: "ai" (a small model on this computer that ignores
+# typing, fans and hum) or "loudness" (anything louder than the room).
+detector = "ai"
 # Pause length that ends a sentence, and the longest single chunk.
 silence_ms = 700
 max_segment_secs = 15
@@ -89,6 +92,7 @@ history_turns = 8
 # Allow questions when no session is running (off: Start a session first).
 chat_outside_sessions = true
 # End a session after this many minutes with no speech or questions (0: never).
+# "Are you still there?" counts down 60 seconds first. A paused session stays.
 end_after_idle_mins = 5
 # How answers sound: default | concise | detailed | friendly | professional |
 # technical | confident, or your own from personalities.toml (Settings >
@@ -117,8 +121,18 @@ click_through = false
 whole_screen_share = "keep"
 # Save transcripts, answers and notes to ~/.local/share/omarchly/sessions.
 save_sessions = true
-# Delete saved sessions older than this many days (0: keep them).
+# Delete saved sessions (and mock interviews) older than this many days (0: keep them).
 keep_days = 0
+# The next three need [experimental] privacy_controls = true.
+# What meeting reminders show: "auto" (the meeting's name, hidden in
+# undetectable mode), "full" (always the name), "private" (never the name) or
+# "off" (no reminders).
+notifications = "auto"
+# Keep a log of what Omarchly did and what failed in
+# ~/.local/state/omarchly/logs, one file a day. Never what was said or asked.
+app_log = true
+# Delete log files after this many days (0: keep them).
+log_keep_days = 14
 
 [voice]
 # Voice questions go through Omarchy's dictation, which uses Superwhisper
@@ -145,6 +159,9 @@ follow_omarchy_theme = true
 theme = "omarchy"
 # Hiding hides everything; false collapses the overlay to its bar instead.
 hide_everything = true
+# An icon with a menu in the bar's tray. It stays there in undetectable
+# mode, so a whole-screen share that includes the bar shows it.
+tray = true
 
 [profile]
 # Who you are. Added to every prompt so answers fit you.
@@ -160,6 +177,13 @@ days_ahead = 7
 refresh_minutes = 10
 # Write a short AI brief for the next meeting by itself (with your fast model).
 briefs = true
+
+[experimental]
+# Features still being tried out. Also in the dashboard: Settings > Experimental.
+# Choose what notifications show, and keep an application log.
+privacy_controls = false
+# Mock interviews: the dashboard gets an Interview practice page.
+interview_practice = false
 
 # Add your own modes. Their prompt is added to Omarchly's base instructions.
 # Modes made in the dashboard (Manage modes) live in ~/.config/omarchly/modes/.

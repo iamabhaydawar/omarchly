@@ -31,6 +31,31 @@ Always, in either mode:
   tools see Omarchly as usual. Nothing touches the kernel, other processes or
   the compositor's code.
 
+## Focus and windows
+
+- The overlay opens without taking keyboard focus (`no_initial_focus`), so you can keep typing in the app you're in, and a screen reader stays where it was. It takes focus only when you type to it, and hands it back afterwards.
+- Every shortcut can be changed in Settings > Keybinds, including show/hide, panic, click-through and detectable.
+
+## Experimental privacy controls
+
+Off by default. Turn them on in Settings > Experimental or with `[experimental] privacy_controls = true`; then they're in Settings > Privacy & data.
+
+| Setting | Choices |
+| --- | --- |
+| `[privacy] notifications` | `auto`: the meeting's name, hidden in undetectable mode (how it works without the flag). `full`: always the name. `private`: never the name, and not kept in the notification history. `off`: no reminders |
+| `[privacy] app_log` | keep an application log in `~/.local/state/omarchly/logs/`, one file a day, readable only by you |
+| `[privacy] log_keep_days` | delete log files after this many days (14; 0 keeps them all). Checked at start, when settings change, and every six hours |
+
+The log says what Omarchly did (settings loaded, listening started, session saved, answer finished) and what failed. It never holds what was said, asked or answered. Error messages have keys, email addresses, web address paths and quoted text taken out before they're written. Nothing sends it anywhere.
+
+## What stays on this computer, and what doesn't
+
+Sessions, notes, mock interviews, settings, keys and logs are files in your home folder, and Omarchly has no server or telemetry. What you ask, and the context it needs, goes to the AI model you picked; speech goes to the transcription service you picked. Choose a local model (Ollama, LM Studio) and local whisper to keep those here too.
+
+Interview practice (experimental) sends your résumé, the job description and your answers to that same model. Speaking an answer records the microphone only, between pressing **Speak** and stopping, leaving the page or closing the window. The résumé and job description are kept in `~/.local/share/omarchly/practice/setup.json` for next time, unless Save sessions is off. **Delete all sessions** removes them and every mock interview.
+
+Omarchly doesn't hide its process, change or suppress the systemd journal or audit logs, or interfere with monitoring, accessibility or security software.
+
 ## The capture plugin
 
 Hyprland builds a whole-screen capture by copying the finished frame and then
@@ -104,9 +129,21 @@ reverse engineering (REA wasn't used).
   KDE; `no_screen_share` and the `screencastv2` events are Hyprland's. On
   GNOME and X11, Omarchly runs as a normal window and can't hide from capture.
 - **Things drawn by other programs** (the system file picker, notifications
-  shown by the shell) follow their own rules.
+  shown by the shell) follow their own rules. A meeting reminder that pops up
+  during a whole-screen share is visible in it, so use `private` or `off` if
+  that matters.
+- **Notification history** depends on the notification program. Hidden
+  reminders ask not to be kept (`transient`), and mako honours that; others
+  may not.
 - **A private dashboard can't be dragged.** It opens in the middle of the
   screen, and Escape closes it.
+- **The tray icon stays in the bar in undetectable mode**, so sharing a whole
+  screen that shows the bar shows the icon (and its menu, if you open it). The
+  bar draws it, so Omarchly can't leave it out. Turn it off in Settings >
+  General > Advanced, or with `[ui] tray = false`.
+- **Send with Gmail puts the draft in the page's address**, which is how Gmail
+  takes one. It goes to Google and stays in your browser's history. Use
+  **Copy** to avoid that.
 
 ## Google sign-in
 

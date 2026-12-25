@@ -17,3 +17,5 @@ quick-xml = "0.39"
 zip = { version = "7", default-features = false, features = ["deflate"] }
 base64.workspace = true
 jiff = "1"
+# Speech detection: a 19 KB neural network in pure Rust, run on this computer.
+earshot = "2"
