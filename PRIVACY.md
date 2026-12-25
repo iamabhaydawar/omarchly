@@ -105,8 +105,8 @@ on four native calls in `MainFlutterWindow.swift`:
 | Services that roll their state back if a native call fails | Omarchly falls back to a normal window when layer surfaces aren't offered, and saves the setting only after applying it |
 
 Reference only: no GhostLayer code is used, and its macOS-only calls have no
-Linux equivalent to copy. GhostLayer's source is public, so reading it needed no
-reverse engineering (REA wasn't used).
+Linux equivalent to copy. GhostLayer's source is public, so its behavior could
+be read there directly.
 
 ## Limitations on Linux
 

@@ -1,37 +1,8 @@
-# Cluely feature map → Omarchly
+# Features, compared with Cluely
 
-This map comes from analyzing the Cluely desktop app installed on the Windows side (version 2.0.214) with [REA](https://github.com/morluto/rea) (`rea analyze-javascript-application`), plus reading which Electron and OS facilities its main process uses. Only behavior was taken from it: what the app does, its settings and its default shortcuts. Omarchly's code, prompts and design are written from scratch. No Cluely code, prompts, assets, endpoints or credentials are used.
+What Omarchly does, next to the matching feature in Cluely, for people who know that app. Omarchly is an independent project and isn't affiliated with Cluely. It contains no Cluely code, prompts or artwork.
 
-## What the analysis found
-
-- **Structure:** an Electron app. The main process is `dist-electron/main.js` (2.3 MB, bundled), with a tiny preload and a Vite/React renderer of about 2,000 chunks. Most chunks are syntax-highlighter grammars, diagram renderers, KaTeX fonts, and account and billing UI.
-- **IPC:** REA saw 2 main-process handlers whose channel names are dynamic. That fits a single typed RPC bridge, not many literal channels, so the feature list below comes from the settings schema and the APIs used.
-- **Windows:** 7 BrowserWindow constructions (overlay, control bar, onboarding, settings and so on). Content protection (`setContentProtection`) is used, along with skip-taskbar and non-focusable windows.
-- **Audio:** microphone recording through `node-record-lpcm16`/`sox`, plus system-audio capture (an `audiotee` helper on macOS, loopback on Windows).
-- **Screen:** `desktopCapturer` for screenshots.
-- **Other:** tray icon, auto-updater, a custom URL scheme for sign-in, and a hosted account.
-- **Dashboard (2.0.216):** the home window and its settings were mapped from the user interface itself (screenshots) and the labels in the renderer: Home with upcoming meetings and sessions by day; Settings with General, Calendar, Keybinds, Profile, Security, Language, Billing and help pages; Manage Modes with a real-time prompt, notes template and reference files. Profile, Security and Billing are the hosted account (name, email, password, passkeys, devices, subscription).
-
-### Settings schema (from the main process)
-
-| Cluely setting | Meaning |
-|---|---|
-| `shortcuts.toggleVisibility` = Ctrl+\ | show/hide the overlay |
-| `shortcuts.ask` = Ctrl+Enter | "help me now" with screen and conversation |
-| `shortcuts.clear` = Ctrl+R | clear the conversation |
-| `shortcuts.toggleSession` = Ctrl+Shift+\ | start/stop the listening session |
-| `shortcuts.move*` = Ctrl+arrows | move the overlay |
-| `shortcuts.scroll*` = Ctrl+Shift+Up/Down | scroll the answer |
-| `isInvisible`, `noFocusWhenInvisible` | hide the overlay from screen capture; don't take focus |
-| `isAmbientEnabled` | suggest answers by itself while listening |
-| `screenUse`: off / required | attach screenshots or not |
-| `smartMode` | a slower, more thorough model |
-| `theme`, `uiLanguage` | appearance and language |
-| `permissions.*` | macOS mic/screen/accessibility state |
-
-Cluely has no model picker and no way to use your own keys: the app sends each request to Cluely's server with a few switches (screen on/off, smart mode, meeting mode, transcript) and the server chooses the model. Its chat accepts attachments of images and plain text (`image/*`, txt, html, md, csv, xml, json, css), sent with the message.
-
-Renderer screens include quick actions ("What should I say", "Follow-up", "Recap"), the live transcript with pause, meeting notes (summary, action items), a session history, file uploads for context, and calendar/email integrations.
+✅ there · 🟡 partly · ↔ done differently · ➕ only in Omarchly · ➖ left out
 
 ## Feature by feature
 
@@ -57,19 +28,19 @@ Renderer screens include quick actions ("What should I say", "Follow-up", "Recap
 | "What should I say" | ✅ | the What should I say? button, `omarchly say` |
 | Follow-up questions, recap | ✅ | the quick actions row, `omarchly followups`, `omarchly recap` |
 | Next meeting with a brief on Home | ✅ | the next meeting as a card: when, title, an AI brief written with your fast model from the invite, the people and earlier meetings with them (cached per version of the meeting; `[calendar] briefs`), Join meeting, Details |
-| Meeting page, People in this call | ✅ | names (from the calendar, or made from the address), organizer, replies, email and organization domain, and Previous meetings per person: Omarchly sessions with them and calendar meetings from the last 90 days. Cluely also shows job titles and locations from a people-data service; Omarchly shows only what the invite and your history hold |
+| Meeting page, People in this call | ✅ | names (from the calendar, or made from the address), organizer, replies, email and organization domain, and Previous meetings per person: Omarchly sessions with them and calendar meetings from the last 90 days. Job titles and locations aren't looked up: Omarchly shows only what the invite and your history hold |
 | Sessions named after the calendar meeting | ✅ | a session started during a meeting (or up to 10 minutes before) takes its name and its people; answers get the meeting, the attendees, the invite and the brief as context |
 | Connected accounts | ✅ | Settings > Calendar: "Account connected: you@…" with Disconnect; Profile > Connected accounts |
 | Personalities | ✅ | answer styles: Default, Concise, Detailed, Friendly, Professional, Technical, Confident, plus your own (Settings > Profile); the menu next to Smart, `omarchly personality <name>` |
 | Meeting notes / summary / action items | ✅ | `SUPER+ALT+.`: summary, decisions, action items, open questions, a follow-up message draft |
 | Home dashboard and session history | ✅ | dashboard window: sessions grouped by day with AI titles and duration badges, search, and a session page with notes, transcript, answers, your own notes, copy, follow-up email, "ask about this meeting", rename and delete |
 | Viewed screen | ✅ | an answer that used a screenshot shows it as a thumbnail; click to enlarge. It's kept in memory until the next answer, not saved with the session |
-| Speech detection model | ✅ | a small neural network ([earshot](https://github.com/pykeio/earshot), pure Rust, 19 KB of weights) on this computer tells voices from typing, fans and hum; Cluely uses Silero VAD. The loudness check it replaces is still there (`[audio] detector = "loudness"`) |
+| Speech detection model | ✅ | a small neural network ([earshot](https://github.com/pykeio/earshot), pure Rust, 19 KB of weights) on this computer tells voices from typing, fans and hum. The loudness check it replaces is still there (`[audio] detector = "loudness"`) |
 | Screen understanding | ✅ | grim screenshot of the focused monitor, or a region with slurp (`SUPER+ALT+R`) |
 | Screen use off/required | ✅ | Settings > General > Advanced > Use the screen (`[assistant] include_screen`), plus a 📷 toggle per question |
 | Ambient mode | ✅ | Settings > General > Advanced > Suggest answers by itself (`auto_assist`): suggests what to say when the other side asks a question |
 | Ambient AI chat (outside meetings) | ✅ | Settings > General > Chat outside sessions |
-| Detectable toggle | ✅ | the eye button on the overlay bar (crossed out: undetectable), the Detectable switch on the home page and in General and Privacy, `omarchly detectable [on|off]`, and an optional shortcut. Undetectable moves the overlay and the dashboard onto private layer surfaces (gtk4-layer-shell, namespace `omarchly-private`): no dock entry, no workspace indicator, not in the window switcher or a share picker's window list, and left out of every capture: window, tab and workspace shares by Hyprland, and whole-screen shares, recordings and screenshots by the `omarchly-capture` Hyprland plugin, which draws what's behind instead of a black box. During a whole-screen share it can keep, shrink to the bar, or hide until the share ends (Hyprland `screencastv2` events). While undetectable, an **Undetectable** badge sits on the pill and the pill and panel get a glowing inner accent lining; the badge, the eye and the notice say "Omarchly is undetectable for …" with what this machine covers (with or without the capture plugin). Detectable moves the same widgets back into normal windows, so nothing in progress is lost. Cluely is one app with this toggle, not two builds |
+| Detectable toggle | ✅ | the eye button on the overlay bar (crossed out: undetectable), the Detectable switch on the home page and in General and Privacy, `omarchly detectable [on|off]`, and an optional shortcut. Undetectable moves the overlay and the dashboard onto private layer surfaces (gtk4-layer-shell, namespace `omarchly-private`): no dock entry, no workspace indicator, not in the window switcher or a share picker's window list, and left out of every capture: window, tab and workspace shares by Hyprland, and whole-screen shares, recordings and screenshots by the `omarchly-capture` Hyprland plugin, which draws what's behind instead of a black box. During a whole-screen share it can keep, shrink to the bar, or hide until the share ends (Hyprland `screencastv2` events). While undetectable, an **Undetectable** badge sits on the pill and the pill and panel get a glowing inner accent lining; the badge, the eye and the notice say "Omarchly is undetectable for …" with what this machine covers (with or without the capture plugin). Detectable moves the same widgets back into normal windows, so nothing in progress is lost. |
 | Click-through, panic hide | ➕ new | `omarchly clickthrough` empties the overlay's input region so the mouse reaches the window under it; `omarchly panic` hides the overlay and the dashboard at once and keeps privacy on. Both can have keys. Ideas from GhostLayer, see [PRIVACY.md](PRIVACY.md) |
 | Microphone source, Test microphone | ✅ | Settings > General > Audio: PipeWire devices from `pactl`, a live level meter for up to 30 s |
 | Hide widget when hiding | ✅ | Settings > General > Advanced > Hide everything when hiding (off: the overlay collapses to its bar) |
@@ -82,7 +53,7 @@ Renderer screens include quick actions ("What should I say", "Follow-up", "Recap
 | Profile, Security, Billing | ↔ local | no hosted account: Profile (name and "about you" for prompts), Privacy & data (retention, delete all, forget keys), Models & keys (your own keys instead of billing) |
 | Manage Modes: real-time prompt, notes template, reference files, Set active, templates | ✅ | dashboard > Manage modes: all of these; templates for sales, recruiting (interviewer side), team meetings, 1:1s, lectures and support. The notes template matches Cluely's: section cards (title over instructions), the default Action Items, Summary, Background, Questions and Overview, and Remove template (notes without fixed sections) |
 | Smart mode | ✅ | the Smart chip under the question box, `omarchly reasoning`: a second, deeper model (and higher Claude effort) |
-| Invisible to screen capture | 🟡 | window, tab and workspace shares leave Omarchly out entirely, like Cluely. Whole-screen shares, screenshots and recordings copy the screen as displayed, and Hyprland's `no_screen_share` layer rule covers Omarchly there with a black box: the compositor has no way to show what's underneath (it's hard-coded in Hyprland 0.57). Meeting reminders say only "Your next meeting starts in N min." and don't stay in the notification history |
+| Invisible to screen capture | ✅ with the plugin | window, tab and workspace shares leave Omarchly out entirely. Whole-screen shares, screenshots and recordings show what's behind it when the `omarchly-capture` Hyprland plugin is loaded; without it, Hyprland draws a black box there. Not yet tested in a real Google Meet or Teams share; recorders that read the display directly bypass it. Meeting reminders say only "Your next meeting starts in N min." and don't stay in the notification history. See [PRIVACY.md](PRIVACY.md) |
 | No focus when shown | ✅ | `no_initial_focus`; focus is taken only for typing and handed back afterwards |
 | Context notes | ✅ | Markdown or text files in `~/.config/omarchly/context/` are added to every prompt |
 | Theme | ✅ | follows the current Omarchy theme live: colors (`colors.toml`), text size and control styling (`shell.toml`), Hyprland's window rounding, monospace type and Nerd Font icons like the bar; or always dark or light (Settings > General). The app icon in the dock and launcher is redrawn in the theme's colors on every theme switch, through Omarchy's icon sets (black and white elsewhere) |
@@ -91,7 +62,7 @@ Renderer screens include quick actions ("What should I say", "Follow-up", "Recap
 | Choice of model | ➕ new | searchable model menu: Claude, OpenAI, Gemini, xAI (Grok), DeepSeek, Mistral, OpenRouter, Groq, Ollama, LM Studio, any OpenAI-style server; models listed live from each provider. A provider row showing every provider with its status (connected, not set up, not reachable) and Tab to step through it; a search that forgives case, punctuation and word order across names, ids, providers and their other names (grok, google, local); a provider not set up is a row that opens its key field; switching keeps the conversation |
 | Bring your own keys | ➕ new | keys per provider in Settings > Models & keys (saved privately) or environment variables; Claude also via `ant auth login` |
 | Fast vs reasoning models | ➕ new | two slots, each with its own model, one click apart |
-| Files in the chat | ➕ extended | Cluely accepts images and plain text (txt, md, csv, json, html, xml, css). Omarchly adds Excel, PDF, Word, SQL, Python and other code, drag and drop onto the overlay, many files per session that survive mode changes, and full-dataset analysis through Claude's code execution |
+| Files in the chat | ➕ extended | Images, text, CSV and JSON, plus Excel, PDF, Word, SQL, Python and other code, drag and drop onto the overlay, many files per session that survive mode changes, and full-dataset analysis through Claude's code execution |
 | CLI control | ➕ new | `omarchly <command>` for scripts and keybindings, `omarchly status` as JSON |
 | Tray icon and menu | ✅ | an icon in the tray of Omarchy 4's bar. Click for the dashboard; the menu shows or hides the overlay, switches detectable, starts, pauses or stops a session, and opens sessions, settings or Quit. Off in Settings > General > Advanced (`[ui] tray`) |
 | Accounts and billing | ➖ skipped | local app: your own Claude sign-in or API key |
@@ -101,9 +72,7 @@ Renderer screens include quick actions ("What should I say", "Follow-up", "Recap
 | Notification privacy, application log | ➕ new | experimental, off by default: choose what meeting reminders show, and keep a local log without any conversation content, for as many days as you like |
 | macOS permission flows | ➖ n/a | Linux needs none; PipeWire and grim work directly |
 
-## Still missing, compared with Cluely 2.0.217
+## Still missing
 
-Checked on 25 December 2026 against the installed Windows app. Text that exists only in Cluely's translation tables, with nothing in the app that uses it, isn't counted.
-
-- **Missing:** menus in other languages (Cluely has 27), a first-run tutorial, and a release notes page.
+- **Missing:** menus in other languages, a first-run tutorial, and a release notes page.
 - **Partly there:** updates (Omarchly updates from its git checkout, not inside the app), and attendees in meeting reminders.

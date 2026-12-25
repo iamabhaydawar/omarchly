@@ -1,3 +1,24 @@
+# Build output
 /target
+*.so
+
+# Private: never commit
+/omarchly-conversation*
+secrets.toml
+client_secret*.json
+.env
+.env.*
+*.pem
+*.key
+/sessions/
+/practice/
+/briefs.json
+/personalities.toml
+*.ics
+*.bundle
+*.log
+
+# Leftovers
 *.bak
-/omarchly-conversation.html
+*.orig
+.claude/
