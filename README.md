@@ -32,7 +32,7 @@ Use any model you want: Claude, OpenAI, Gemini, Grok, DeepSeek, Mistral, OpenRou
 <tr><td><b>Scriptable</b></td><td>Everything is a command, so you can bind any key or call it from a script. <code>omarchly status</code> prints JSON.</td></tr>
 </table>
 
-> **Status:** early. The core logic is covered by automated tests and the app is type-checked for Linux, but it hasn't been fully tested on a real Omarchy desktop yet. [TESTING.md](TESTING.md) is the walk-through.
+> **Status:** early. It runs on a real Omarchy desktop and the core logic is covered by automated tests. Some parts still need real-world testing, including Google sign-in and undetectable mode in an actual Google Meet or Teams share. [TESTING.md](TESTING.md) is the walk-through.
 
 > **Recording consent:** Omarchly transcribes other people's voices. Many places require everyone's consent before a conversation is recorded or transcribed. Tell the people you're talking to, and follow your workplace's and school's rules.
 
@@ -136,6 +136,6 @@ The logic lives in `crates/omarchly-core`, with no GTK, so it can be tested anyw
 
 ## License
 
-MIT, as declared in [Cargo.toml](Cargo.toml).
+[MIT](LICENSE).
 
 Omarchly is an independent project, not affiliated with Omarchy or Cluely. Its features were mapped from how Cluely behaves; its code, prompts and design are its own.

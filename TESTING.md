@@ -1,11 +1,11 @@
 # Testing Omarchly on Omarchy
 
-The code was written and checked on Windows: the core logic is unit-tested, and the GTK app was type-checked for Linux. It hasn't run on a real Hyprland desktop yet. This walk-through tests every feature. Note anything that misbehaves, along with the output of `omarchly doctor` and the terminal log.
+It runs on a real Omarchy desktop and the core logic is covered by automated tests. Some parts still need real-world testing, including Google sign-in and undetectable mode in an actual Google Meet or Teams share. This walk-through tests every feature. Note anything that misbehaves, along with the output of `omarchly doctor` and the terminal log.
 
 ## 0. Get the project onto Omarchy
 
 Pick one:
-- **GitHub:** push this folder to a private repository from Windows, then `git clone` it on Omarchy.
+- **GitHub:** `git clone https://github.com/iamabhaydawar/omarchly.git ~/omarchly`
 - **Shared disk:** copy the folder to a USB stick or to the Windows partition, and copy it from there into your home folder on Omarchy (for example `~/omarchly`). Windows partitions show up in Omarchy's file manager.
 
 The scripts must keep Unix line endings. `.gitattributes` takes care of that through git; if you copy files another way and `./install.sh` fails with `$'\r'` errors, run `sed -i 's/\r$//' install.sh uninstall.sh`.
