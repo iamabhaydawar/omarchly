@@ -104,10 +104,11 @@ impl Offline {
 impl Offline {
     /// Runs this shell script as the helper.
     pub fn script(name: &str, script: &str) -> Offline {
-        use std::os::unix::fs::PermissionsExt;
         let file = std::env::temp_dir().join(format!("omarchly-offline-test-{name}-{}", std::process::id()));
-        std::fs::write(&file, format!("#!/bin/sh\n{script}\n")).unwrap();
-        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Written by another program: a file this one has open for writing can
+        // be passed on to what other tests start, and then it can't be run.
+        let write = r#"printf '#!/bin/sh\n%s\n' "$1" > "$0" && chmod 755 "$0""#;
+        assert!(std::process::Command::new("sh").args(["-c", write]).arg(&file).arg(script).status().unwrap().success());
         Offline { program: Some(file), ..Default::default() }
     }
 }

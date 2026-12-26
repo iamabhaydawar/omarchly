@@ -233,7 +233,15 @@ def heard_offline(session):
 def helper_ended(w):
     """The app started one helper, and it's gone again."""
     (pid,) = (w.dir / "helpers").read_text().split()
-    wait_for("the helper to end", lambda: not Path(f"/proc/{pid}").exists(), 3)
+
+    def ended():
+        try:
+            # Z: it has ended, but nothing cleared it away, as in GitHub's container.
+            return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] == "Z"
+        except FileNotFoundError:
+            return True
+
+    wait_for("the helper to end", ended, 3)
 
 
 def service_down_is_heard_offline(world):
@@ -333,11 +341,15 @@ def switching_back_and_forth_loses_nothing(world):
 
 def deleted_session_stays_deleted(world):
     with world(delay=2.5) as w:
+        w.do("dashboard", "privacy")
         w.listen()
+        w.until(LAST_WORD - 1)
+        w.ui("click", "Delete all…")
         w.until(LAST_WORD + 0.2)
+        assert any(0 in said(s) for s in w.sessions()), "nothing to delete"
         w.do("clear")
-        for f in (w.data / "sessions").iterdir():
-            f.unlink()
+        w.ui("click", "Delete all")  # the question's button
+        wait_for("the deletion", lambda: not any(0 in said(s) for s in w.sessions()), 3)
         time.sleep(3.5)
         assert not any(0 in said(s) for s in w.sessions()), "a deleted session came back"
 

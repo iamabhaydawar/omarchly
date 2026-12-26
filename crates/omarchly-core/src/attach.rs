@@ -317,25 +317,25 @@ fn read_docx(bytes: &[u8]) -> Result<String, String> {
     let mut in_text = false;
     loop {
         match reader.read_event_into(&mut buf) {
-            Ok(Event::Start(e)) => in_text = e.name().as_ref() == b"w:t",
+            Ok(Event::Start(e)) => in_text = e.name().as_ref() == "w:t",
             Ok(Event::Empty(e)) => match e.name().as_ref() {
-                b"w:tab" => out.push('\t'),
-                b"w:br" | b"w:cr" => out.push('\n'),
+                "w:tab" => out.push('\t'),
+                "w:br" | "w:cr" => out.push('\n'),
                 _ => {}
             },
             Ok(Event::End(e)) => match e.name().as_ref() {
-                b"w:t" => in_text = false,
-                b"w:p" => out.push('\n'),
-                b"w:tc" => out.push_str(" | "),
-                b"w:tr" => out.push('\n'),
+                "w:t" => in_text = false,
+                "w:p" => out.push('\n'),
+                "w:tc" => out.push_str(" | "),
+                "w:tr" => out.push('\n'),
                 _ => {}
             },
-            Ok(Event::Text(t)) if in_text => out.push_str(&t.decode().unwrap_or_default()),
+            Ok(Event::Text(t)) if in_text => out.push_str(&t),
             Ok(Event::GeneralRef(r)) if in_text => {
                 if let Ok(Some(c)) = r.resolve_char_ref() {
                     out.push(c);
                 } else {
-                    out.push_str(match r.decode().unwrap_or_default().as_ref() {
+                    out.push_str(match &*r {
                         "amp" => "&",
                         "lt" => "<",
                         "gt" => ">",
@@ -653,6 +653,39 @@ mod tests {
         let a = parse(1, "d", "plan.docx", buf.get_ref()).unwrap();
         assert_eq!(&*a.text, "Q4 plan & budget\nOwner: Dana\t€5k\nItem | Cost |");
         assert_eq!(a.summary, "Word · 11 words");
+    }
+
+    #[test]
+    fn reads_every_excel_sheet() {
+        let mut buf = Cursor::new(Vec::new());
+        let mut z = zip::ZipWriter::new(&mut buf);
+        let sheet = |rows: &str| format!(r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>{rows}</sheetData></worksheet>"#);
+        for (name, xml) in [
+            (
+                "_rels/.rels",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>"#.to_string(),
+            ),
+            (
+                "xl/workbook.xml",
+                r#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Sales" sheetId="1" r:id="rId1"/><sheet name="Notes" sheetId="2" r:id="rId2"/></sheets></workbook>"#.to_string(),
+            ),
+            (
+                "xl/_rels/workbook.xml.rels",
+                r#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet2.xml"/></Relationships>"#.to_string(),
+            ),
+            (
+                "xl/worksheets/sheet1.xml",
+                sheet(r#"<row r="1"><c r="A1" t="inlineStr"><is><t>Q&amp;A</t></is></c><c r="B1"><v>12</v></c></row><row r="2"><c r="B2"><v>2.5</v></c></row>"#),
+            ),
+            ("xl/worksheets/sheet2.xml", sheet(r#"<row r="1"><c r="A1" t="b"><v>1</v></c></row>"#)),
+        ] {
+            z.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+            z.write_all(xml.as_bytes()).unwrap();
+        }
+        z.finish().unwrap();
+        let sheets = read_workbook(buf.get_ref()).unwrap();
+        let row = |cells: &[&str]| cells.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        assert_eq!(sheets, vec![("Sales".into(), vec![row(&["Q&A", "12"]), row(&["", "2.5"])]), ("Notes".into(), vec![row(&["true"])])]);
     }
 
     #[test]

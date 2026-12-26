@@ -347,6 +347,13 @@ pub fn session_markdown(id: &str) -> PathBuf {
     sessions_dir().join(format!("{id}.md"))
 }
 
+/// Held while a saved session is read and written back, so one deleted from
+/// the dashboard at that moment isn't put back.
+pub fn sessions_lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn load_session(id: &str) -> Option<SessionRecord> {
     SessionRecord::from_json(&fs::read_to_string(session_json(id)).ok()?).ok()
 }
@@ -374,6 +381,7 @@ pub fn list_sessions() -> Vec<SessionRecord> {
 }
 
 pub fn delete_session(id: &str) {
+    let _lock = sessions_lock();
     let _ = fs::remove_file(session_json(id));
     let _ = fs::remove_file(session_markdown(id));
 }
@@ -538,12 +546,13 @@ mod tests {
     #[test]
     fn a_failed_write_keeps_the_old_file() {
         let d = folder("full");
-        let f = d.join("a.json");
+        // The new version's longer name doesn't fit next to this one. (A
+        // read-only folder wouldn't stop root, which runs the tests on GitHub.)
+        let f = d.join("a".repeat(250));
         fs::write(&f, "old").unwrap();
-        fs::set_permissions(&d, fs::Permissions::from_mode(0o500)).unwrap();
         assert!(write_private(&f, b"new").is_err());
-        fs::set_permissions(&d, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(fs::read_to_string(&f).unwrap(), "old");
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 1, "nothing left behind");
         fs::remove_dir_all(&d).unwrap();
     }
 }
