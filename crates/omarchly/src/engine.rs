@@ -1174,12 +1174,18 @@ impl Engine {
     /// Another session takes over: saves this one, and keeps it around for
     /// the words still being written down.
     fn let_end(&mut self) {
-        self.save_session();
+        // Looked up before saving: it can be deleted right after.
+        let on_disk = paths::load_session(&self.log.file_stem).is_some();
+        let path = self.write_session();
+        let saved = on_disk || path.is_some();
+        if let Some(path) = path {
+            self.send(UiEvent::SessionSaved(path));
+        }
         self.ending.push(Ending {
             epoch: self.epoch,
             log: self.log.clone(),
             transcript: self.transcript.clone(),
-            saved: paths::load_session(&self.log.file_stem).is_some(),
+            saved,
             since: Instant::now(),
         });
         self.epoch += 1;
@@ -1188,6 +1194,7 @@ impl Engine {
     /// Saves a replaced session again, with the words that came in late.
     fn save_ending(&mut self, epoch: u64) {
         let Some(e) = self.ending.iter_mut().find(|e| e.epoch == epoch) else { return };
+        let _lock = paths::sessions_lock();
         let on_disk = paths::load_session(&e.log.file_stem);
         if !self.cfg.privacy.save_sessions || (e.saved && on_disk.is_none()) {
             return;
@@ -1410,6 +1417,7 @@ impl Engine {
             return None;
         }
         let mut rec = self.log.record(self.transcript.items());
+        let _lock = paths::sessions_lock();
         if let Some(saved) = paths::load_session(&rec.id) {
             rec.merge_saved(&saved);
         }
@@ -1889,6 +1897,7 @@ impl Engine {
             match result {
                 Ok(r) => {
                     let reply = if r.text.trim().is_empty() { text.clone() } else { r.text };
+                    let lock = paths::sessions_lock();
                     if let Some(mut rec) = paths::load_session(&id) {
                         let changed = match &kind {
                             SessionAsk::Notes => {
@@ -1911,6 +1920,7 @@ impl Engine {
                             let _ = ui.try_send(UiEvent::SessionsChanged);
                         }
                     }
+                    drop(lock);
                     let _ = ui.try_send(UiEvent::SessionReply { id, kind: label, text: reply, done: true, error: None });
                 }
                 Err(e) => {

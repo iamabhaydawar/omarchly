@@ -341,11 +341,15 @@ def switching_back_and_forth_loses_nothing(world):
 
 def deleted_session_stays_deleted(world):
     with world(delay=2.5) as w:
+        w.do("dashboard", "privacy")
         w.listen()
+        w.until(LAST_WORD - 1)
+        w.ui("click", "Delete all…")
         w.until(LAST_WORD + 0.2)
+        assert any(0 in said(s) for s in w.sessions()), "nothing to delete"
         w.do("clear")
-        for f in (w.data / "sessions").iterdir():
-            f.unlink()
+        w.ui("click", "Delete all")  # the question's button
+        wait_for("the deletion", lambda: not any(0 in said(s) for s in w.sessions()), 3)
         time.sleep(3.5)
         assert not any(0 in said(s) for s in w.sessions()), "a deleted session came back"
 
