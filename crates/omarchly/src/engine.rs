@@ -70,6 +70,8 @@ pub enum EngineCmd {
     Pause(Switch),
     /// Continue a saved session (its id, or the newest).
     Resume(Option<String>),
+    /// These saved sessions were deleted in the dashboard.
+    SessionsDeleted(Vec<String>),
     /// "I'm still here": dismisses the idle warning.
     KeepAlive,
     /// Ask the last request again.
@@ -177,7 +179,7 @@ pub enum UiEvent {
     PracticeHeard { turn: usize, text: String },
     /// A résumé or job description was read from a file.
     PracticeDoc { doc: PracticeDoc, result: Result<String, String> },
-    Cleared,
+    Cleared { deleted: bool },
 }
 
 struct Finished {
@@ -621,6 +623,7 @@ impl Engine {
             }
             EngineCmd::Pause(sw) => self.pause(sw),
             EngineCmd::Resume(id) => self.resume_session(id),
+            EngineCmd::SessionsDeleted(ids) => self.forget_sessions(&ids),
             EngineCmd::KeepAlive => self.touch(),
             EngineCmd::Retry => match self.last_request.clone() {
                 Some((action, screen)) => self.act(action, screen),
@@ -1443,6 +1446,24 @@ impl Engine {
     }
 
     fn clear(&mut self) {
+        self.start_over(false);
+    }
+
+    /// Lets go of deleted sessions, so nothing saves them again. The one
+    /// going now is thrown away and a new one takes over.
+    fn forget_sessions(&mut self, ids: &[String]) {
+        self.ending.retain(|e| !ids.contains(&e.log.file_stem));
+        if ids.contains(&self.log.file_stem) {
+            self.start_over(true);
+        }
+        // Again: one may have been saved before this arrived.
+        for id in ids {
+            paths::delete_session(id);
+        }
+        self.send(UiEvent::SessionsChanged);
+    }
+
+    fn start_over(&mut self, deleted: bool) {
         self.abort_answer();
         let was_listening = self.listening();
         for (_, s) in self.sources.drain(..) {
@@ -1452,7 +1473,12 @@ impl Engine {
             self.paused = false;
             self.send(UiEvent::Paused(false));
         }
-        self.let_end();
+        if deleted {
+            // Not kept in `ending`: words still being written down are dropped.
+            self.epoch += 1;
+        } else {
+            self.let_end();
+        }
         let label = prompts::find_mode(&self.mode, &self.custom_modes).label;
         self.touch();
         self.log = new_log(label);
@@ -1463,7 +1489,7 @@ impl Engine {
         self.send_attachments();
         self.session_start = Instant::now();
         self.dirty = false;
-        self.send(UiEvent::Cleared);
+        self.send(UiEvent::Cleared { deleted });
         if was_listening {
             self.start_listening();
         }

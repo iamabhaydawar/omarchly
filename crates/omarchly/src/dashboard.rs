@@ -1032,6 +1032,7 @@ impl Dashboard {
             let d2 = d.clone();
             d.confirm("Delete this session?", "Its transcript, notes and answers are deleted from this computer. This can't be undone.", "Delete", move || {
                 paths::delete_session(&id);
+                d2.send(EngineCmd::SessionsDeleted(vec![id.clone()]));
                 d2.state.borrow_mut().current = None;
                 d2.go("home");
                 d2.toast("Session deleted.");
@@ -1690,7 +1691,9 @@ impl Dashboard {
                     // The one that's open would be saved again.
                     d2.send(EngineCmd::Practice(crate::engine::PracticeCmd::Close));
                 }
-                let n = paths::delete_all_sessions() + paths::delete_all_practice();
+                let sessions = paths::delete_all_sessions();
+                let n = sessions.len() + paths::delete_all_practice();
+                d2.send(EngineCmd::SessionsDeleted(sessions));
                 d2.forget_practice();
                 d2.refresh_sessions();
                 d2.toast(&format!("Deleted {n} session(s)."));

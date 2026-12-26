@@ -354,6 +354,23 @@ def deleted_session_stays_deleted(world):
         assert not any(0 in said(s) for s in w.sessions()), "a deleted session came back"
 
 
+def deleting_the_session_going_on_starts_a_new_one(world):
+    with world() as w:
+        w.do("dashboard", "privacy")
+        w.listen()
+        w.until(5)
+        wait_for("the first save", lambda: any(0 in said(s) for s in w.sessions()))
+        w.ui("click", "Delete all…")
+        w.ui("click", "Delete all")
+        wait_for("the deletion", lambda: not any(0 in said(s) for s in w.sessions()), 3)
+        w.until(LAST_WORD + 1)
+        w.do("quit")
+        w.ended()
+        (s,) = w.sessions()
+        # The recorder started again, and its words are numbered on from there.
+        assert min(said(s)) >= BURSTS, f"what was deleted came back: {said(s)}"
+
+
 def full_disk_damages_nothing(world):
     with world(small_disk=True) as w:
         w.listen()

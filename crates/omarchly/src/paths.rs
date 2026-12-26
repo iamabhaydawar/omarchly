@@ -399,12 +399,13 @@ pub fn purge_sessions(days: u32, now_unix: i64) -> usize {
     old.len()
 }
 
-pub fn delete_all_sessions() -> usize {
-    let all = list_sessions();
-    for s in &all {
-        delete_session(&s.id);
+/// Returns the ids of the deleted sessions.
+pub fn delete_all_sessions() -> Vec<String> {
+    let all: Vec<String> = list_sessions().into_iter().map(|s| s.id).collect();
+    for id in &all {
+        delete_session(id);
     }
-    all.len()
+    all
 }
 
 // ----- interview practice -----

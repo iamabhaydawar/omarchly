@@ -2389,10 +2389,10 @@ impl Ui {
                     d.refresh_sessions();
                 }
             }
-            UiEvent::Cleared => {
+            UiEvent::Cleared { deleted } => {
                 self.reset_session(Vec::new());
                 self.state.borrow_mut().keep_clock = false;
-                self.notify("New session started. The last one was saved.", false);
+                self.notify(if deleted { "Session deleted. A new one has started." } else { "New session started. The last one was saved." }, false);
             }
         }
     }
