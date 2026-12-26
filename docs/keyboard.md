@@ -20,7 +20,7 @@ Everything is also a command, so you can bind your own keys or script it:
 
 ```
 omarchly [toggle|show|hide|assist|ask [text]|screen [--region] [text]|say|followups|recap|notes|
-          listen [on|off]|pause [on|off]|resume [id]|transcript [on|off]|palette|retry|voice [start|stop]|reasoning [on|off]|model <ref>|models|attach <file>...|
+          listen [on|off]|pause [on|off]|resume [id]|transcript [on|off]|palette|retry|voice [start|stop]|reasoning [on|off]|humanize [on|off]|personality <name>|model <ref>|models|attach <file>...|
           detach [name]|mode <name>|move <dir>|scroll <dir>|clear|stop|dashboard [page]|detectable [on|off]|clickthrough [on|off]|panic|settings|reload|status|quit|
           doctor|config-path]
 ```

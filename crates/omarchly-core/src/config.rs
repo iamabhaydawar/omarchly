@@ -316,6 +316,8 @@ pub struct AssistantConfig {
     /// How answers sound (a personality): "default", "concise", "friendly",
     /// ... or one of your own from personalities.toml.
     pub personality: String,
+    /// Make answers from every model sound like a person (`humanize`).
+    pub humanize: bool,
 }
 
 impl Default for AssistantConfig {
@@ -331,6 +333,7 @@ impl Default for AssistantConfig {
             chat_outside_sessions: true,
             end_after_idle_mins: 5,
             personality: "default".into(),
+            humanize: true,
         }
     }
 }

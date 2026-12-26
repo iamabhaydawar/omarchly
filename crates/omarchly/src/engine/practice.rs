@@ -239,6 +239,8 @@ impl Engine {
             files: Vec::new(),
             files_intro: String::new(),
             code_execution: false,
+            // Replies have a set format (scores, sections) that is read back.
+            humanize: false,
         };
         self.practice_abort();
         self.practice.working = Some(step);

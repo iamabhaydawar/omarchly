@@ -8,6 +8,7 @@ use futures_util::StreamExt;
 use omarchly_core::attach::Part;
 use omarchly_core::claude::{self, ChatTurn, ImageData, StreamEvent};
 use omarchly_core::config::{Config, Secrets};
+use omarchly_core::humanize::{self, Humanizer};
 use omarchly_core::models::{self, Profile, Provider, ProviderInfo, Status, ALL_PROVIDERS};
 use omarchly_core::openai;
 use omarchly_core::sse::SseParser;
@@ -27,6 +28,8 @@ pub struct AiRequest {
     pub files: Vec<Part>,
     pub files_intro: String,
     pub code_execution: bool,
+    /// Make the answer sound like a person (`omarchly_core::humanize`).
+    pub humanize: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +57,8 @@ pub fn http_client() -> reqwest::Client {
         .expect("HTTP client")
 }
 
+/// Asks the model and streams its answer. Every request goes through here,
+/// so this is also where Humanize wraps the answer, whoever wrote it.
 pub async fn stream(
     client: &reqwest::Client,
     cfg: &Config,
@@ -63,10 +68,54 @@ pub async fn stream(
     req: &AiRequest,
     on_event: &mut (dyn FnMut(AiEvent) + Send),
 ) -> Result<AiResult, String> {
+    if !req.humanize {
+        return ask(client, cfg, profile, secrets, creds, &req.system, req, on_event).await;
+    }
+    let system = format!("{}\n\n{}", req.system, humanize::PROMPT);
+    let mut tidy = Humanizer::default();
+    // What was shown is what gets saved.
+    let mut shown = String::new();
+    let result = {
+        let mut wrapped = |ev: AiEvent| {
+            let (text, other) = match ev {
+                AiEvent::Text(t) => (tidy.push(&t), None),
+                // Running code can take a while: show all there is so far.
+                AiEvent::Tool => (tidy.flush(), Some(AiEvent::Tool)),
+                other => (String::new(), Some(other)),
+            };
+            if !text.is_empty() {
+                shown.push_str(&text);
+                on_event(AiEvent::Text(text));
+            }
+            if let Some(ev) = other {
+                on_event(ev);
+            }
+        };
+        ask(client, cfg, profile, secrets, creds, &system, req, &mut wrapped).await
+    };
+    let rest = tidy.flush();
+    if !rest.is_empty() {
+        shown.push_str(&rest);
+        on_event(AiEvent::Text(rest));
+    }
+    result.map(|r| AiResult { text: shown, stop: r.stop })
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn ask(
+    client: &reqwest::Client,
+    cfg: &Config,
+    profile: &Profile,
+    secrets: &Secrets,
+    creds: &Mutex<CredentialCache>,
+    system: &str,
+    req: &AiRequest,
+    on_event: &mut (dyn FnMut(AiEvent) + Send),
+) -> Result<AiResult, String> {
     if profile.is_claude() {
-        stream_claude(client, cfg, profile, secrets, creds, req, on_event).await
+        stream_claude(client, cfg, profile, secrets, creds, system, req, on_event).await
     } else {
-        stream_openai(client, cfg, profile, secrets, req, on_event).await
+        stream_openai(client, cfg, profile, secrets, system, req, on_event).await
     }
 }
 
@@ -101,12 +150,14 @@ async fn send_claude(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn stream_claude(
     client: &reqwest::Client,
     cfg: &Config,
     profile: &Profile,
     secrets: &Secrets,
     creds: &Mutex<CredentialCache>,
+    system: &str,
     req: &AiRequest,
     on_event: &mut (dyn FnMut(AiEvent) + Send),
 ) -> Result<AiResult, String> {
@@ -124,7 +175,7 @@ async fn stream_claude(
             max_tokens: cfg.ai.max_tokens,
             fallbacks,
             fast,
-            system: &req.system,
+            system,
             history: &req.history,
             user_text: &req.user_text,
             image: req.image.as_ref(),
@@ -218,6 +269,7 @@ async fn stream_openai(
     cfg: &Config,
     profile: &Profile,
     secrets: &Secrets,
+    system: &str,
     req: &AiRequest,
     on_event: &mut (dyn FnMut(AiEvent) + Send),
 ) -> Result<AiResult, String> {
@@ -237,7 +289,7 @@ async fn stream_openai(
         model: &profile.model,
         max_tokens: cfg.ai.max_tokens,
         completion_tokens_field: profile.provider == Provider::Openai,
-        system: &req.system,
+        system,
         history: &req.history,
         user_text: &req.user_text,
         image: req.image.as_ref(),
@@ -384,4 +436,148 @@ pub async fn discover(client: &reqwest::Client, cfg: &Config, secrets: &Secrets,
         statuses.push(ProviderInfo { provider, status });
     }
     (found, notes, statuses)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// A model server on this computer that answers once with these pieces.
+    /// `drop` ends the connection before the answer is finished. Returns its
+    /// address and the request it got.
+    fn serve(pieces: &[&str], drop: bool) -> (String, std::thread::JoinHandle<String>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let mut body: String = pieces.iter().map(|p| format!("data: {}\n\n", serde_json::json!({"choices": [{"delta": {"content": p}}]}))).collect();
+        if !drop {
+            body.push_str("data: [DONE]\n\n");
+        }
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let (mut got, mut buf) = (Vec::new(), [0u8; 65536]);
+            loop {
+                let n = s.read(&mut buf).unwrap();
+                got.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&got).to_string();
+                if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+                    let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length: ").and_then(|v| v.parse::<usize>().ok())).unwrap_or(0);
+                    if rest.len() >= len || n == 0 {
+                        break;
+                    }
+                }
+            }
+            let promised = body.len() + if drop { 100 } else { 0 };
+            write!(s, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {promised}\r\nconnection: close\r\n\r\n{body}").unwrap();
+            String::from_utf8_lossy(&got).to_string()
+        });
+        (url, server)
+    }
+
+    fn request(system: &str, user: &str, humanize: bool) -> AiRequest {
+        AiRequest { system: system.into(), history: Vec::new(), user_text: user.into(), image: None, effort: "low".into(), files: Vec::new(), files_intro: String::new(), code_execution: false, humanize }
+    }
+
+    async fn ask_once(pieces: &[&str], drop: bool, humanize: bool) -> (Result<AiResult, String>, String, String) {
+        let (url, server) = serve(pieces, drop);
+        let mut cfg = Config::default();
+        cfg.providers.custom_url = url;
+        let profile = models::resolve(&cfg, "custom:test").unwrap();
+        let mut shown = String::new();
+        let mut on_event = |ev| {
+            if let AiEvent::Text(t) = ev {
+                shown.push_str(&t);
+            }
+        };
+        let creds = Mutex::new(CredentialCache::default());
+        let r = stream(&http_client(), &cfg, &profile, &Secrets::default(), &creds, &request("Be brief.", "Hi", humanize), &mut on_event).await;
+        (r, shown, server.join().unwrap())
+    }
+
+    const PIECES: &[&str] = &["Great ques", "tion! The cache ", "\u{2014} which we util", "ize \u{2014} is small in order", " to"];
+
+    #[tokio::test]
+    async fn humanize_wraps_what_is_shown_and_saved() {
+        let (r, shown, sent) = ask_once(PIECES, false, true).await;
+        assert_eq!(shown, "The cache, which we use, is small to");
+        assert_eq!(r.unwrap().text, shown);
+        assert!(sent.contains("Be brief.") && sent.contains("Sound like a person, not like an AI"));
+    }
+
+    #[tokio::test]
+    async fn humanize_off_leaves_the_answer_alone() {
+        let (r, shown, sent) = ask_once(PIECES, false, false).await;
+        assert_eq!(shown, PIECES.concat());
+        assert_eq!(r.unwrap().text, shown);
+        assert!(!sent.contains("Sound like a person"));
+    }
+
+    #[tokio::test]
+    async fn a_dropped_connection_still_shows_everything_that_arrived() {
+        let (r, shown, _) = ask_once(PIECES, true, true).await;
+        assert!(r.is_err());
+        assert_eq!(shown, "The cache, which we use, is small to");
+        // Nothing arrived: nothing is shown, so the engine may try again.
+        let (r, shown, _) = ask_once(&[], true, true).await;
+        assert!(r.is_err() && shown.is_empty());
+    }
+
+    /// Asks a real model the same questions with Humanize off and on, using
+    /// your saved key, and writes the answers as JSON lines. Not part of the
+    /// normal tests:
+    /// `OMARCHLY_EVAL_MODEL=groq:<id> OMARCHLY_EVAL_OUT=out.jsonl cargo test -p omarchly humanize_eval -- --ignored`
+    #[tokio::test]
+    #[ignore = "asks a real model with your key"]
+    async fn humanize_eval() {
+        use omarchly_core::prompts::{self, Action};
+        const QUESTIONS: &[&str] = &[
+            "What should I say if they ask why our Q3 revenue fell 12% to $4.2M while churn stayed at 3.1%?",
+            "Explain what a database index is and when not to use one.",
+            "Compare Kafka and RabbitMQ for a team of 5 that sends 2,000 messages a second.",
+            "They asked how I handle disagreement with a colleague. What should I say?",
+            "Write a Python function that returns the second largest number in a list, and say how it works.",
+            "Why is remote work good for a small company?",
+            "How do I explain to a client that the launch moves from 14 March to 2 April?",
+            "What are the pros and cons of microservices?",
+            "Summarize what CAP theorem means for a payments system.",
+            "Give me a closing line for a sales call about a $49 a month plan.",
+        ];
+        let model = std::env::var("OMARCHLY_EVAL_MODEL").expect("set OMARCHLY_EVAL_MODEL");
+        let mut out = std::fs::File::create(std::env::var("OMARCHLY_EVAL_OUT").expect("set OMARCHLY_EVAL_OUT")).unwrap();
+        let (mut cfg, secrets) = (Config::default(), crate::paths::load_secrets());
+        // Free plans count this towards the limit per minute.
+        cfg.ai.max_tokens = 900;
+        let profile = models::resolve(&cfg, &model).unwrap();
+        let system = prompts::system_prompt(&prompts::find_mode("meeting", &[]), &prompts::find_personality("default", &[]), &[], "", "");
+        let (client, creds) = (http_client(), Mutex::new(CredentialCache::default()));
+        let mut waits = 40;
+        for q in QUESTIONS {
+            for humanize in [false, true] {
+                let req = request(&system, &prompts::user_message(&Action::Ask(q.to_string()), "", false, &[]), humanize);
+                // Wait out a limit per minute.
+                let (text, error, first, total) = loop {
+                    let start = std::time::Instant::now();
+                    let mut first = None;
+                    let mut on_event = |ev| {
+                        if matches!(ev, AiEvent::Text(_)) {
+                            first.get_or_insert(start.elapsed().as_millis() as u64);
+                        }
+                    };
+                    let r = stream(&client, &cfg, &profile, &secrets, &creds, &req, &mut on_event).await;
+                    let total = start.elapsed().as_millis() as u64;
+                    match r {
+                        Ok(r) => break (r.text, None, first, total),
+                        Err(e) if e.contains("429") && waits > 0 => {
+                            waits -= 1;
+                            tokio::time::sleep(Duration::from_secs(12)).await;
+                        }
+                        Err(e) => break (String::new(), Some(e), first, total),
+                    }
+                };
+                let line = serde_json::json!({"q": q, "humanize": humanize, "first_ms": first, "total_ms": total, "text": text, "error": error});
+                writeln!(out, "{line}").unwrap();
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+            }
+        }
+    }
 }

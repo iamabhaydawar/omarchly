@@ -14,6 +14,7 @@ pub mod cli;
 pub mod config;
 pub mod google;
 pub mod history;
+pub mod humanize;
 pub mod hypr;
 pub mod keybinds;
 pub mod mail;

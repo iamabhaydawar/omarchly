@@ -975,7 +975,7 @@ impl Engine {
             if self.cfg.assistant.answer_language.trim().is_empty() { String::new() } else { format!("\nWrite in {}.", self.cfg.assistant.answer_language.trim()) }
         );
         let user_text = omarchly_core::meetings::brief_request(&m, &when, &me, &history.join("\n"));
-        let req = AiRequest { system, history: Vec::new(), user_text, image: None, effort: "low".into(), files: Vec::new(), files_intro: String::new(), code_execution: false };
+        let req = AiRequest { system, history: Vec::new(), user_text, image: None, effort: "low".into(), files: Vec::new(), files_intro: String::new(), code_execution: false, humanize: self.cfg.assistant.humanize };
         let (client, cfg, secrets, creds, ui, tx) = (self.client.clone(), self.cfg.clone(), self.secrets.clone(), self.creds.clone(), self.ui.clone(), self.side_tx.clone());
         tokio::spawn(async move {
             let mut text = String::new();
@@ -1411,6 +1411,7 @@ impl Engine {
             files: Vec::new(),
             files_intro: String::new(),
             code_execution: false,
+            humanize: self.cfg.assistant.humanize,
         };
         if let Some(h) = self.history_answer.take() {
             h.abort();
@@ -1709,7 +1710,9 @@ impl Engine {
             _ if self.reasoning => self.cfg.ai.reasoning_effort.clone(),
             _ => self.cfg.ai.effort.clone(),
         };
-        let req = AiRequest { system, history: Vec::new(), user_text, image: None, effort, files: Vec::new(), files_intro: String::new(), code_execution: false };
+        // A title is a label with a set format, not something to say.
+        let humanize = self.cfg.assistant.humanize && kind != SessionAsk::Title;
+        let req = AiRequest { system, history: Vec::new(), user_text, image: None, effort, files: Vec::new(), files_intro: String::new(), code_execution: false, humanize };
         let (client, cfg, secrets, creds, ui) = (self.client.clone(), self.cfg.clone(), self.secrets.clone(), self.creds.clone(), self.ui.clone());
         tokio::spawn(async move {
             let label = kind.label().to_string();
@@ -1844,6 +1847,7 @@ impl AnswerJob {
             files: self.files.clone(),
             files_intro: self.files_intro.clone(),
             code_execution: self.code_execution,
+            humanize: self.cfg.assistant.humanize,
         };
         // A dropped connection before any text arrived is tried again (twice,
         // a few seconds apart), as the network comes back.

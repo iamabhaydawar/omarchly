@@ -98,6 +98,9 @@ end_after_idle_mins = 5
 # technical | confident, or your own from personalities.toml (Settings >
 # Profile, or the style menu on the overlay).
 personality = "default"
+# Make every model's answers sound like a person: plain, spoken wording, and
+# no em dashes or stock AI phrases. Code, links and quotes stay exact.
+humanize = true
 
 [screen]
 # "monitor" (the focused one) or "all"
