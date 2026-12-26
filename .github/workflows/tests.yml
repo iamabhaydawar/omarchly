@@ -28,8 +28,11 @@ jobs:
         run: >
           pacman -Syu --noconfirm --needed base-devel git rust gtk4 gtk4-layer-shell
           sway dbus python python-gobject at-spi2-core grim adwaita-icon-theme ttf-jetbrains-mono-nerd
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      # Exact versions: a tag could be moved to other code. Dependabot updates them.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.cargo/registry
@@ -47,9 +50,22 @@ jobs:
         run: tests/e2e/run.py --keep e2e-files --jobs 3
       - name: Keep the logs and pictures when something fails
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: e2e-files
           path: |
             e2e-files/**/*.log
             e2e-files/**/*.png
+
+  libraries:
+    name: known security holes in libraries
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    container: archlinux:latest
+    steps:
+      - run: pacman -Syu --noconfirm --needed git cargo-audit
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - run: cargo audit
+      - run: cargo audit --file offline-helper/Cargo.lock

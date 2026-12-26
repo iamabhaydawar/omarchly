@@ -538,12 +538,13 @@ mod tests {
     #[test]
     fn a_failed_write_keeps_the_old_file() {
         let d = folder("full");
-        let f = d.join("a.json");
+        // The new version's longer name doesn't fit next to this one. (A
+        // read-only folder wouldn't stop root, which runs the tests on GitHub.)
+        let f = d.join("a".repeat(250));
         fs::write(&f, "old").unwrap();
-        fs::set_permissions(&d, fs::Permissions::from_mode(0o500)).unwrap();
         assert!(write_private(&f, b"new").is_err());
-        fs::set_permissions(&d, fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(fs::read_to_string(&f).unwrap(), "old");
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 1, "nothing left behind");
         fs::remove_dir_all(&d).unwrap();
     }
 }

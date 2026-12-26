@@ -1,0 +1,11 @@
+# Weekly pull requests for newer libraries and pipeline actions.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly }
+    groups: { actions: { patterns: ["*"] } }
+  - package-ecosystem: cargo
+    directories: [/, /offline-helper]
+    schedule: { interval: weekly }
+    groups: { libraries: { patterns: ["*"], update-types: [minor, patch] } }
