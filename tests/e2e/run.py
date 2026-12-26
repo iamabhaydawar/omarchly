@@ -233,7 +233,15 @@ def heard_offline(session):
 def helper_ended(w):
     """The app started one helper, and it's gone again."""
     (pid,) = (w.dir / "helpers").read_text().split()
-    wait_for("the helper to end", lambda: not Path(f"/proc/{pid}").exists(), 3)
+
+    def ended():
+        try:
+            # Z: it has ended, but nothing cleared it away, as in GitHub's container.
+            return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] == "Z"
+        except FileNotFoundError:
+            return True
+
+    wait_for("the helper to end", ended, 3)
 
 
 def service_down_is_heard_offline(world):
