@@ -46,7 +46,8 @@ local_max_inline_chars = 24000
 code_execution = true
 
 [transcription]
-# "groq" (fast, free tier), "openai", "openai-compatible", "whisper-cpp" (local) or "off"
+# "groq" (fast, free tier), "openai", "openai-compatible", "whisper-cpp" (local),
+# "tinyasr" (the offline helper, installed with offline-helper/install.sh) or "off"
 provider = "groq"
 model = "whisper-large-v3-turbo"
 # Override the provider's URL (for example http://127.0.0.1:8080 for whisper-cpp).
@@ -56,6 +57,8 @@ language = ""
 # Names and jargon Whisper should spell correctly, comma-separated.
 vocabulary = ""
 api_key_env = ""
+# When the service above fails, carry on with the offline helper.
+offline_fallback = false
 
 [audio]
 # Your microphone ("You") and everything your speakers play ("Them").

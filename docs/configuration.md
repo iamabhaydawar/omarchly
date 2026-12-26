@@ -5,7 +5,7 @@
 - `[ai]`: `fast_model` and `reasoning_model` (both `anthropic:claude-opus-5-5` to start) and Claude's effort: `effort` (`low`) for quick answers, `reasoning_effort` (`high`) when Reasoning is on, `notes_effort` (`medium`) for notes. `fast_mode` switches on Claude Opus 5.5's fast output (it costs more). `fallbacks` lets the API retry a declined request on another Claude model.
 - `[providers]`: whether to list each provider's models, and the Ollama, LM Studio and custom server URLs.
 - `[files]`: how much attached text goes with each request, and Claude code execution for data files.
-- `[transcription]`: provider, model, language and a vocabulary hint.
+- `[transcription]`: provider, model, language and a vocabulary hint. `offline_fallback` writes speech down on this computer when the provider fails ([offline transcription](offline.md)).
 - `[audio]`: devices (`@DEFAULT_SOURCE@` and `@DEFAULT_MONITOR@`), what counts as speech (`detector`: `ai`, a small model on this computer, or `loudness`), timing and sensitivity (raise it if quiet voices are missed).
 - `[assistant]`: mode, auto-assist, whether to include the screen, how much transcript to send, answer language, chat outside sessions, end idle sessions.
 - `[profile]`: your name and a note about you for every prompt.

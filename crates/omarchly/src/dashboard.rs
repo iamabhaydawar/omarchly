@@ -25,11 +25,12 @@ use std::rc::Rc;
 const THEMES: [(&str, &str); 3] = [("omarchy", "Omarchy theme"), ("dark", "Dark"), ("light", "Light")];
 const KEEP: [(u32, &str); 6] = [(0, "Forever"), (7, "7 days"), (14, "14 days"), (30, "30 days"), (90, "90 days"), (365, "1 year")];
 const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
-const STT: [(&str, &str); 5] = [
+const STT: [(&str, &str); 6] = [
     ("groq", "Groq (fast, free tier)"),
     ("openai", "OpenAI"),
     ("openai-compatible", "OpenAI-style server"),
     ("whisper-cpp", "whisper.cpp (local, offline)"),
+    ("tinyasr", "tinyasr (this computer, offline)"),
     ("off", "Off"),
 ];
 /// The providers Settings has a key field for: every one that takes a key,
@@ -276,6 +277,7 @@ pub struct Dashboard {
     m_local_status: Vec<(Provider, gtk::Label)>,
     m_custom_url: gtk::Entry,
     m_stt: gtk::DropDown,
+    m_offline: gtk::Switch,
 
     suppress: Cell<bool>,
     /// "show-overlay" and "quit", handled by the overlay.
@@ -602,6 +604,7 @@ impl Dashboard {
             m_local_status: ALL_PROVIDERS.into_iter().filter(|p| p.is_local()).map(|p| (p, label("", &["muted", "small"]))).collect(),
             m_custom_url: entry("http://host:8000/v1 (vLLM, llama.cpp, a company proxy)"),
             m_stt: dd(&STT.map(|s| s.1)),
+            m_offline: switch(),
             suppress: Cell::new(false),
             action: RefCell::new(None),
             state: RefCell::new(DashState {
@@ -1742,6 +1745,8 @@ impl Dashboard {
         c.append(&setting_row("\u{f1de}", "Claude effort: reasoning", "When Reasoning is on.", &self.m_reason_effort));
         c.append(&setting_row("\u{f1de}", "Claude effort: notes", "For meeting notes.", &self.m_notes_effort));
         c.append(&setting_row("\u{f135}", "Claude fast mode", "Faster output from Claude Opus 5.5 at twice the price.", &self.m_fast_mode));
+        c.append(&setting_row("\u{f0ac}", "Transcribe offline when the service fails", "No internet or a used-up limit: speech is written down on this computer until the service is back. Less accurate. Needs the offline helper (offline-helper/install.sh).", &self.m_offline));
+        self.m_offline.update_property(&[gtk::accessible::Property::Label("Transcribe offline when the service fails")]);
         c.append(&self.m_creds);
         c.append(&label("Your keys", &["section-title"]));
         c.append(&wrapped("Claude also works with your `ant auth login` sign-in. The other cloud providers need an API key; each one's models are listed from its own API once the key is saved. Ollama and LM Studio need none: start them and their models appear. Leave a field blank to keep the saved key. Keys stay in ~/.config/omarchly/secrets.toml (readable only by you) and go only to their provider.", &["muted", "small"]));
@@ -1749,6 +1754,8 @@ impl Dashboard {
         let mut row = 0;
         for (p, entry, status) in &self.m_keys {
             grid.attach(&label(&key_label(*p), &[]), 0, row, 1, 1);
+            // The name screen readers say.
+            entry.update_property(&[gtk::accessible::Property::Label(&format!("{} key", key_label(*p)))]);
             grid.attach(entry, 1, row, 1, 1);
             status.set_xalign(0.0);
             grid.attach(status, 2, row, 1, 1);
@@ -1787,6 +1794,13 @@ impl Dashboard {
         }
         let d = self.clone();
         self.m_fast_mode.connect_active_notify(move |s| d.save(vec![("ai", "fast_mode", s.is_active().to_string())]));
+        let d = self.clone();
+        self.m_offline.connect_active_notify(move |s| {
+            d.save(vec![("transcription", "offline_fallback", s.is_active().to_string())]);
+            if s.is_active() && !d.suppress.get() && paths::offline_helper().is_none() {
+                d.toast(crate::offline::NOT_INSTALLED);
+            }
+        });
         let d = self.clone();
         save.connect_clicked(move |_| {
             let mut secrets: Secrets = paths::load_secrets();
@@ -1859,6 +1873,7 @@ impl Dashboard {
         self.m_reason_effort.set_selected(effort(&cfg.ai.reasoning_effort));
         self.m_notes_effort.set_selected(effort(&cfg.ai.notes_effort));
         self.m_fast_mode.set_active(cfg.ai.fast_mode);
+        self.m_offline.set_active(cfg.transcription.offline_fallback);
         let stt = serde_json::to_value(cfg.transcription.provider).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
         self.m_stt.set_selected(STT.iter().position(|s| s.0 == stt).unwrap_or(0) as u32);
         self.suppress.set(false);

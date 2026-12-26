@@ -1,0 +1,21 @@
+# A separate program with its own licence: it contains tinyasr, which is
+# GPL-3.0. Omarchly itself (MIT) only talks to it over localhost, and neither
+# builds nor installs it. Don't add this to the main workspace.
+[package]
+name = "omarchly-offline"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+description = "Offline speech to text for Omarchly, with tinyasr"
+publish = false
+
+[workspace]
+
+[dependencies]
+serde_json = "1"
+tinyasr = "=0.1.0"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

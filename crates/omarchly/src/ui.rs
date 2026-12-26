@@ -138,6 +138,8 @@ pub struct Ui {
     notice: gtk::Label,
     notice_rev: gtk::Revealer,
     notice_gen: Rc<Cell<u64>>,
+    /// An error that came while the overlay was hidden, for when it's shown.
+    unseen_error: RefCell<Option<String>>,
 
     transcript_rev: gtk::Revealer,
     transcript_box: gtk::Box,
@@ -631,6 +633,7 @@ impl Ui {
             notice,
             notice_rev,
             notice_gen: Rc::new(Cell::new(0)),
+            unseen_error: RefCell::new(None),
             transcript_rev,
             transcript_box,
             transcript_scroll,
@@ -1257,6 +1260,10 @@ impl Ui {
         }
         if !self.win().is_visible() {
             self.win().present();
+        }
+        let unseen = self.unseen_error.take();
+        if let Some(e) = unseen {
+            self.notify(&e, true);
         }
         self.sync_tray();
     }
@@ -1889,6 +1896,9 @@ impl Ui {
     }
 
     fn notify(&self, text: &str, error: bool) {
+        if error && !self.win().is_visible() {
+            self.unseen_error.replace(Some(text.to_string()));
+        }
         self.notice.set_text(text);
         if error {
             self.notice.add_css_class("error");

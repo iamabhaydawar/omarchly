@@ -181,6 +181,8 @@ pub enum SttProvider {
     Openai,
     OpenaiCompatible,
     WhisperCpp,
+    /// The optional offline helper, which Omarchly starts itself.
+    Tinyasr,
     Off,
 }
 
@@ -190,7 +192,7 @@ impl SttProvider {
             SttProvider::Groq => "https://api.groq.com/openai/v1",
             SttProvider::Openai => "https://api.openai.com/v1",
             SttProvider::WhisperCpp => "http://127.0.0.1:8080",
-            SttProvider::OpenaiCompatible | SttProvider::Off => "",
+            SttProvider::OpenaiCompatible | SttProvider::Tinyasr | SttProvider::Off => "",
         }
     }
 
@@ -213,6 +215,8 @@ pub struct SttConfig {
     pub language: String,
     pub vocabulary: String,
     pub api_key_env: String,
+    /// Use the offline helper when the chosen service fails.
+    pub offline_fallback: bool,
 }
 
 impl Default for SttConfig {
@@ -224,6 +228,7 @@ impl Default for SttConfig {
             language: String::new(),
             vocabulary: String::new(),
             api_key_env: String::new(),
+            offline_fallback: false,
         }
     }
 }
@@ -592,8 +597,13 @@ pub struct Secrets {
 }
 
 impl Secrets {
+    /// The error says where the mistake is, never what's there: TOML's own
+    /// message quotes the line, which may hold a key.
     pub fn from_toml(text: &str) -> Result<Secrets, String> {
-        toml::from_str(text).map_err(|e| e.to_string())
+        toml::from_str(text).map_err(|e: toml::de::Error| {
+            let before = e.span().and_then(|s| text.get(..s.start)).unwrap_or("");
+            format!("there's a mistake on line {}", before.matches('\n').count() + 1)
+        })
     }
 
     pub fn to_toml(&self) -> String {
@@ -607,7 +617,7 @@ impl Secrets {
             SttProvider::Groq => &self.groq_api_key,
             SttProvider::Openai => &self.openai_api_key,
             SttProvider::OpenaiCompatible => &self.custom_api_key,
-            SttProvider::WhisperCpp | SttProvider::Off => "",
+            SttProvider::WhisperCpp | SttProvider::Tinyasr | SttProvider::Off => "",
         }
     }
 }
@@ -754,6 +764,11 @@ mod tests {
         let out = edit_toml_keys(DEFAULT_CONFIG_TOML, &[("transcription", "provider", toml_string("whisper-cpp"))]);
         let cfg = Config::from_toml(&out).unwrap();
         assert_eq!(cfg.transcription.provider, SttProvider::WhisperCpp);
+        assert!(!cfg.transcription.offline_fallback);
+        let out = edit_toml_keys(&out, &[("transcription", "provider", toml_string("tinyasr")), ("transcription", "offline_fallback", "true".into())]);
+        let cfg = Config::from_toml(&out).unwrap();
+        assert_eq!(cfg.transcription.provider, SttProvider::Tinyasr);
+        assert!(cfg.transcription.offline_fallback);
         assert_eq!(cfg.ai, Config::default().ai);
     }
 }

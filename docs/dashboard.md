@@ -14,7 +14,7 @@
   - *Profile:* your name and a few lines about you, added to every prompt, plus context notes.
   - *Privacy & data:* how long to keep sessions, delete them all, forget saved keys.
   - *Language:* the language spoken in meetings and the language for answers and notes.
-  - *Models & keys:* the fast and reasoning models, Claude effort and fast mode, your keys, a custom server and the transcription provider.
+  - *Models & keys:* the fast and reasoning models, Claude effort and fast mode, your keys, a custom server, the transcription provider and whether to [carry on offline](offline.md) when it fails.
   - *Experimental:* switches for the two features below. Both are off until you turn them on.
 
 Cluely's Profile, Security and Billing pages belong to its hosted account. Omarchly has no account, so those became Profile (what the AI should know about you), Privacy & data, and Models & keys.

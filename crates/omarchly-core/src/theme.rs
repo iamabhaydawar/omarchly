@@ -402,7 +402,7 @@ switch > slider {{
   background-image: none; background-color: {fg}; border: none; border-radius: 999px; box-shadow: none;
 }}
 switch:checked > slider {{ background-image: none; background-color: {bg_solid}; }}
-switch > image {{ color: transparent; -gtk-icon-size: 0; }}
+switch > image {{ color: transparent; -gtk-icon-size: 1px; }}
 
 .settings .section {{ font-weight: 700; color: {accent}; margin-top: {gap}px; }}
 .settings .hint {{ color: {muted}; font-size: {small}px; }}

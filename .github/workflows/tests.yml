@@ -1,0 +1,55 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # Arch, like Omarchy, for the same GTK and Rust.
+    container:
+      image: archlinux:latest
+      options: --privileged # the full-disk test mounts a tiny disk
+    env:
+      LANG: C.UTF-8
+    steps:
+      - name: Install what the app and its tests need
+        run: >
+          pacman -Syu --noconfirm --needed base-devel git rust gtk4 gtk4-layer-shell
+          sway dbus python python-gobject at-spi2-core grim adwaita-icon-theme ttf-jetbrains-mono-nerd
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            target
+          key: cargo-${{ hashFiles('Cargo.lock') }}
+      - name: Unit tests
+        run: cargo test --locked --workspace
+      - name: Offline helper's unit tests
+        run: cargo test --locked --manifest-path offline-helper/Cargo.toml
+      - name: Lint
+        run: cargo clippy --locked --workspace --all-targets
+      - name: Build
+        run: cargo build --release --locked -p omarchly
+      - name: End-to-end tests
+        run: tests/e2e/run.py --keep e2e-files --jobs 3
+      - name: Keep the logs and pictures when something fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-files
+          path: |
+            e2e-files/**/*.log
+            e2e-files/**/*.png

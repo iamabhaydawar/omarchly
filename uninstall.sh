@@ -15,7 +15,11 @@ rm -f "$HOME/.local/bin/omarchly" \
   "$HOME/.local/share/icons/hicolor/symbolic/apps/$APP_ID-symbolic.svg" \
   "$HYPR_DIR/omarchly.lua" \
   "$HOME/.local/lib/omarchly/omarchly-capture.so" \
+  "$HOME/.local/lib/omarchly/omarchly-offline" \
   "$HOME/.local/share/omarchly/source"
+
+# The offline helper's speech models (offline-helper/install.sh fetches them).
+rm -rf "$HOME/.local/share/omarchly/offline"
 
 # The themed icon: its templates, then let Omarchy drop the drawn icon and
 # its link. Without Omarchy's icon sets it's a plain file.

@@ -75,7 +75,7 @@ pub fn save_personalities(list: &[omarchly_core::config::Personality]) -> Result
     let file = omarchly_core::config::PersonalitiesFile { personality: list.to_vec() };
     let text = toml::to_string(&file).map_err(|e| e.to_string())?;
     fs::create_dir_all(config_dir()).map_err(|e| e.to_string())?;
-    fs::write(personalities_file(), format!("# Omarchly answer styles, edited in the dashboard (Settings > Profile).\n{text}")).map_err(|e| e.to_string())
+    write_whole(&personalities_file(), format!("# Omarchly answer styles, edited in the dashboard (Settings > Profile).\n{text}").as_bytes(), false).map_err(|e| e.to_string())
 }
 
 pub fn sessions_dir() -> PathBuf {
@@ -84,6 +84,14 @@ pub fn sessions_dir() -> PathBuf {
 
 pub fn practice_dir() -> PathBuf {
     dirs::data_dir().unwrap_or_else(|| home().join(".local/share")).join("omarchly").join("practice")
+}
+
+/// The optional offline transcriber, if it's installed.
+pub fn offline_helper() -> Option<PathBuf> {
+    let name = "omarchly-offline";
+    let installed = home().join(".local/lib/omarchly").join(name);
+    let on_path = std::env::var_os("PATH").into_iter().flat_map(|p| std::env::split_paths(&p).map(|d| d.join(name)).collect::<Vec<_>>());
+    std::iter::once(installed).chain(on_path).find(|p| p.is_file())
 }
 
 pub fn logs_dir() -> PathBuf {
@@ -120,7 +128,7 @@ pub fn load_config() -> (Config, Option<String>) {
     if !path.exists() {
         let _ = fs::create_dir_all(config_dir());
         let _ = fs::create_dir_all(context_dir());
-        let _ = fs::write(&path, DEFAULT_CONFIG_TOML);
+        let _ = write_whole(&path, DEFAULT_CONFIG_TOML.as_bytes(), false);
         return (Config::default(), None);
     }
     match fs::read_to_string(&path) {
@@ -138,25 +146,59 @@ pub fn load_secrets() -> Secrets {
 
 pub fn save_secrets(secrets: &Secrets) -> std::io::Result<()> {
     fs::create_dir_all(config_dir())?;
-    write_private(&secrets_file(), secrets.to_toml().as_bytes())
+    save_secrets_at(&secrets_file(), secrets)
+}
+
+fn save_secrets_at(path: &Path, secrets: &Secrets) -> std::io::Result<()> {
+    if secrets_problem_at(path).is_some() {
+        // Keep keys that couldn't be read, so they can be rescued by hand.
+        fs::rename(path, path.with_file_name("secrets.toml.bak"))?;
+    }
+    write_private(path, secrets.to_toml().as_bytes())
+}
+
+/// What's wrong with the saved keys, if the file is there but unusable.
+pub fn secrets_problem() -> Option<String> {
+    secrets_problem_at(&secrets_file())
+}
+
+fn secrets_problem_at(path: &Path) -> Option<String> {
+    let why = match fs::read_to_string(path) {
+        Ok(text) => Secrets::from_toml(&text).err()?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => e.to_string(),
+    };
+    Some(format!("Your saved keys can't be read ({}): {why}", path.display()))
 }
 
 /// Writes a file only the user can read.
 pub fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    write_whole(path, bytes, true)
+}
+
+/// Writes a file in one step: the new version is written next to it, then
+/// takes its place. A crash or a full disk leaves the old version, never half
+/// a file. A link (dotfiles) keeps pointing where it did.
+fn write_whole(path: &Path, bytes: &[u8], private: bool) -> std::io::Result<()> {
     use std::io::Write;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-        let mut f = fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(path)?;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+
+    let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mode = if private { 0o600 } else { fs::metadata(&path).map(|m| m.permissions().mode() & 0o777).unwrap_or(0o644) };
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let new = path.with_file_name(format!(".{name}.new-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed)));
+    let write = || {
+        let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
         f.write_all(bytes)?;
-        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
-        Ok(())
-    }
-    #[cfg(not(unix))]
-    {
-        let mut f = fs::File::create(path)?;
-        f.write_all(bytes)
-    }
+        f.set_permissions(fs::Permissions::from_mode(mode))?;
+        f.sync_all()?;
+        fs::rename(&new, &path)
+    };
+    write().inspect_err(|_| {
+        let _ = fs::remove_file(&new);
+    })
 }
 
 /// Updates single keys in config.toml, keeping the user's comments and
@@ -165,11 +207,16 @@ pub use omarchly_core::config::toml_string;
 
 pub fn update_config_keys(edits: &[(&str, &str, String)]) -> Result<(), String> {
     let path = config_file();
-    let text = fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_CONFIG_TOML.to_string());
+    let text = match fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => DEFAULT_CONFIG_TOML.to_string(),
+        // Never replace settings that are there but can't be read.
+        Err(e) => return Err(format!("Not saved: can't read {}: {e}", path.display())),
+    };
     let updated = omarchly_core::config::edit_toml_keys(&text, edits);
     Config::from_toml(&updated).map_err(|e| format!("refusing to save an invalid config: {e}"))?;
     fs::create_dir_all(config_dir()).map_err(|e| e.to_string())?;
-    fs::write(&path, updated).map_err(|e| e.to_string())
+    write_whole(&path, updated.as_bytes(), false).map_err(|e| e.to_string())
 }
 
 /// The user's reference notes: `*.md` and `*.txt` in the context folder.
@@ -241,7 +288,7 @@ pub fn save_mode(mode: &omarchly_core::config::CustomMode) -> Result<(), String>
     let dir = modes_dir().join(omarchly_core::prompts::slug(&mode.name));
     fs::create_dir_all(dir.join("files")).map_err(|e| e.to_string())?;
     let text = toml::to_string(mode).map_err(|e| e.to_string())?;
-    fs::write(dir.join("mode.toml"), format!("# Omarchly mode, edited in the dashboard (Manage modes).\n{text}")).map_err(|e| e.to_string())
+    write_whole(&dir.join("mode.toml"), format!("# Omarchly mode, edited in the dashboard (Manage modes).\n{text}").as_bytes(), false).map_err(|e| e.to_string())
 }
 
 /// Removes a dashboard mode and its reference files.
@@ -285,7 +332,7 @@ pub fn load_keybinds() -> std::collections::BTreeMap<String, String> {
 
 pub fn save_keybinds(map: &std::collections::BTreeMap<String, String>) -> Result<(), String> {
     fs::create_dir_all(config_dir()).map_err(|e| e.to_string())?;
-    fs::write(keybinds_file(), omarchly_core::keybinds::render(map)).map_err(|e| e.to_string())
+    write_whole(&keybinds_file(), omarchly_core::keybinds::render(map).as_bytes(), false).map_err(|e| e.to_string())
 }
 
 // ----- saved sessions -----
@@ -427,4 +474,76 @@ pub fn load_practice_setup() -> Saved {
 pub fn save_practice_setup(saved: &Saved) -> std::io::Result<()> {
     fs::create_dir_all(practice_dir())?;
     write_private(&practice_setup_file(), serde_json::to_string_pretty(saved).unwrap_or_default().as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn folder(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("omarchly-test-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn mode(p: &Path) -> u32 {
+        fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn files_are_replaced_whole() {
+        let d = folder("whole");
+        let f = d.join("a.json");
+        write_private(&f, b"one").unwrap();
+        write_private(&f, b"two").unwrap();
+        assert_eq!((fs::read_to_string(&f).unwrap(), mode(&f)), ("two".into(), 0o600));
+        // Settings keep the permissions they had.
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o640)).unwrap();
+        write_whole(&f, b"three", false).unwrap();
+        assert_eq!(mode(&f), 0o640);
+        assert_eq!(fs::read_dir(&d).unwrap().count(), 1, "nothing left behind");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_linked_file_stays_a_link() {
+        let d = folder("link");
+        fs::create_dir(d.join("dotfiles")).unwrap();
+        fs::write(d.join("dotfiles/config.toml"), "old").unwrap();
+        std::os::unix::fs::symlink(d.join("dotfiles/config.toml"), d.join("config.toml")).unwrap();
+        write_whole(&d.join("config.toml"), b"new", false).unwrap();
+        assert!(fs::symlink_metadata(d.join("config.toml")).unwrap().is_symlink());
+        assert_eq!(fs::read_to_string(d.join("dotfiles/config.toml")).unwrap(), "new");
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn damaged_keys_are_kept_aside() {
+        let d = folder("keys");
+        let f = d.join("secrets.toml");
+        assert_eq!(secrets_problem_at(&f), None, "no file yet is fine");
+        save_secrets_at(&f, &Secrets::default()).unwrap();
+        assert_eq!((secrets_problem_at(&f), d.join("secrets.toml.bak").exists()), (None, false));
+        fs::write(&f, "# keys\ngroq = \"made-up-key").unwrap();
+        let problem = secrets_problem_at(&f).unwrap();
+        assert!(problem.contains("line 2") && !problem.contains("made-up"), "{problem}");
+        save_secrets_at(&f, &Secrets::default()).unwrap();
+        assert_eq!(fs::read_to_string(d.join("secrets.toml.bak")).unwrap(), "# keys\ngroq = \"made-up-key");
+        assert_eq!(secrets_problem_at(&f), None);
+        fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_old_file() {
+        let d = folder("full");
+        let f = d.join("a.json");
+        fs::write(&f, "old").unwrap();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o500)).unwrap();
+        assert!(write_private(&f, b"new").is_err());
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(fs::read_to_string(&f).unwrap(), "old");
+        fs::remove_dir_all(&d).unwrap();
+    }
 }

@@ -8,7 +8,7 @@ pub use practice::{PracticeCmd, PracticeDoc, PracticeView};
 use crate::ai::{self, AiEvent, AiRequest};
 use crate::capture::{self, CaptureMsg};
 use crate::creds::CredentialCache;
-use crate::{files, paths, screenshot, stt};
+use crate::{files, offline, paths, screenshot, stt};
 use omarchly_core::attach::{self, Attachment, RenderOptions};
 use omarchly_core::models::{self, Profile, ProviderInfo, ALL_PROVIDERS};
 use omarchly_core::audio::{duration_ms, wav_encode, SAMPLE_RATE};
@@ -21,7 +21,7 @@ use omarchly_core::prompts::{self, Action, Mode};
 use omarchly_core::session::{self as sessions, Exchange, IdlePhase, SessionLog};
 use omarchly_core::transcript::{looks_like_question, Speaker, Transcript, Utterance};
 use omarchly_core::vad::Segment;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -189,7 +189,17 @@ struct Finished {
 }
 
 /// The session (see `Engine::epoch`), who spoke, the audio and its text.
-type SttResult = (u64, Speaker, Segment, Result<String, String>);
+type SttResult = (u64, Speaker, Segment, Result<stt::Heard, String>);
+
+/// A session another one has replaced, kept until its last words are in.
+struct Ending {
+    epoch: u64,
+    log: SessionLog,
+    transcript: Transcript,
+    /// It has a file. If that disappears, the user deleted it.
+    saved: bool,
+    since: Instant,
+}
 
 /// Results of background work: reading files, uploads, discovery.
 enum SideMsg {
@@ -237,6 +247,13 @@ pub struct Engine {
     cap_tx: mpsc::UnboundedSender<CaptureMsg>,
     stt_tx: mpsc::UnboundedSender<SttResult>,
     stt_slots: Arc<Semaphore>,
+    offline: Arc<offline::Offline>,
+    /// True once quitting: transcription stops waiting between tries.
+    quitting: tokio::sync::watch::Sender<bool>,
+    /// Pieces of speech being turned into text now, by session (see `epoch`).
+    transcribing: HashMap<u64, usize>,
+    /// Sessions that ended while their last words were still being written down.
+    ending: Vec<Ending>,
     done_tx: mpsc::UnboundedSender<Finished>,
     answer: Option<JoinHandle<()>>,
     last_auto: Option<Instant>,
@@ -261,7 +278,7 @@ pub struct Engine {
     /// The question across sessions being answered.
     history_answer: Option<JoinHandle<()>>,
     /// Bumped when another session takes over, so speech from the last one
-    /// that's still being transcribed isn't added to it.
+    /// that's still being transcribed is saved there and not added to it.
     epoch: u64,
     /// Capture stopped, session kept.
     paused: bool,
@@ -314,6 +331,7 @@ fn compute_modes(cfg: &Config) -> Vec<CustomMode> {
 impl Engine {
     pub fn new(ui: async_channel::Sender<UiEvent>) -> (Engine, EngineChannels) {
         let (cfg, warning) = paths::load_config();
+        let warning = warning.or_else(paths::secrets_problem);
         let secrets = paths::load_secrets();
         let (cap_tx, cap_rx) = mpsc::unbounded_channel();
         let (stt_tx, stt_rx) = mpsc::unbounded_channel();
@@ -364,6 +382,10 @@ impl Engine {
             cap_tx,
             stt_tx,
             stt_slots: Arc::new(Semaphore::new(3)),
+            offline: Default::default(),
+            quitting: tokio::sync::watch::channel(false).0,
+            transcribing: HashMap::new(),
+            ending: Vec::new(),
             done_tx,
             answer: None,
             last_auto: None,
@@ -449,6 +471,7 @@ impl Engine {
             tokio::select! {
                 cmd = cmds.recv() => match cmd {
                     Ok(EngineCmd::Quit(ack)) => {
+                        self.last_words(&mut ch).await;
                         self.shutdown();
                         let _ = ack.send(()).await;
                         break;
@@ -461,6 +484,30 @@ impl Engine {
                 Some(done) = ch.done_rx.recv() => self.on_finished(done),
                 Some(msg) = ch.side_rx.recv() => self.on_side(msg),
                 _ = tick.tick() => self.on_tick(),
+            }
+        }
+    }
+
+    /// Before quitting: stops recording and waits a moment for what was just
+    /// said to be written down, so the end of a meeting is saved too. The
+    /// overlay waits 3 seconds for the engine; this takes at most 2.5.
+    async fn last_words(&mut self, ch: &mut EngineChannels) {
+        if self.sources.is_empty() && self.transcribing.is_empty() {
+            return;
+        }
+        for (_, s) in self.sources.drain(..) {
+            s.stop();
+        }
+        self.quitting.send_replace(true);
+        let start = tokio::time::Instant::now();
+        // The recorders hand over their last piece right after stopping.
+        let (handed_over, give_up) = (start + Duration::from_millis(200), start + Duration::from_millis(2500));
+        loop {
+            let until = if self.transcribing.is_empty() { handed_over } else { give_up };
+            tokio::select! {
+                Some(msg) = ch.cap_rx.recv() => self.on_capture(msg),
+                Some(res) = ch.stt_rx.recv() => self.on_transcribed(res),
+                _ = tokio::time::sleep_until(until) => break,
             }
         }
     }
@@ -643,6 +690,8 @@ async fn credentials_summary(cfg: &Config, profile: Result<Profile, String>, sec
     let speech = match t.provider {
         SttProvider::Off => "Transcription: off".to_string(),
         SttProvider::WhisperCpp => format!("Transcription: whisper.cpp at {}", t.effective_base_url()),
+        SttProvider::Tinyasr if paths::offline_helper().is_some() => "Transcription: tinyasr, on this computer".to_string(),
+        SttProvider::Tinyasr => offline::NOT_INSTALLED.to_string(),
         p => match stt::api_key(t, secrets) {
             Some(_) => format!("Transcription: {p:?} key found"),
             None if p == SttProvider::OpenaiCompatible => format!("Transcription: {}", t.effective_base_url()),
@@ -829,6 +878,9 @@ impl Engine {
         let t = &self.cfg.transcription;
         if t.provider == SttProvider::Off {
             return Err("Transcription is off ([transcription] provider = \"off\").".into());
+        }
+        if t.provider == SttProvider::Tinyasr && !self.offline.installed() {
+            return Err(offline::NOT_INSTALLED.into());
         }
         if matches!(t.provider, SttProvider::Groq | SttProvider::Openai) && stt::api_key(t, &self.secrets).is_none() {
             return Err(format!(
@@ -1029,10 +1081,12 @@ impl Engine {
 
     fn on_capture(&mut self, msg: CaptureMsg) {
         match msg {
-            // The last words of a session that another one has replaced.
-            CaptureMsg::Segment { epoch, .. } if epoch != self.epoch => {}
             CaptureMsg::Segment { epoch, speaker, segment } => {
-                self.touch();
+                if epoch == self.epoch {
+                    self.touch();
+                } else if !self.ending.iter().any(|e| e.epoch == epoch) {
+                    return;
+                }
                 if duration_ms(segment.samples.len(), SAMPLE_RATE) < 300 || self.cfg.transcription.provider == SttProvider::Off {
                     return;
                 }
@@ -1041,10 +1095,13 @@ impl Engine {
                 let secrets = self.secrets.clone();
                 let tx = self.stt_tx.clone();
                 let slots = self.stt_slots.clone();
+                let offline = self.offline.clone();
+                let quitting = self.quitting.subscribe();
+                *self.transcribing.entry(epoch).or_default() += 1;
                 tokio::spawn(async move {
                     let _permit = slots.acquire_owned().await;
                     let wav = wav_encode(&segment.samples, SAMPLE_RATE);
-                    let res = stt::transcribe(&client, &cfg, &secrets, wav).await;
+                    let res = stt::transcribe(&client, &cfg, &secrets, &offline, wav, quitting).await;
                     let _ = tx.send((epoch, speaker, segment, res));
                 });
             }
@@ -1060,8 +1117,35 @@ impl Engine {
     }
 
     fn on_transcribed(&mut self, (epoch, speaker, segment, res): SttResult) {
+        let res = res.map(|heard| {
+            if let Some(n) = heard.notice {
+                self.send(UiEvent::Notice(n));
+            }
+            heard.text
+        });
+        if let Some(n) = self.transcribing.get_mut(&epoch) {
+            *n -= 1;
+            if *n == 0 {
+                self.transcribing.remove(&epoch);
+            }
+        }
         if epoch != self.epoch {
-            return;
+            let Some(stem) = self.ending.iter().find(|e| e.epoch == epoch).map(|e| e.log.file_stem.clone()) else { return };
+            // Unless it was picked back up: then its last words belong here.
+            if stem != self.log.file_stem {
+                // Picked up and left again: its latest copy has the most in it.
+                let Some(e) = self.ending.iter_mut().rev().find(|e| e.log.file_stem == stem) else { return };
+                let epoch = e.epoch;
+                return match res {
+                    Ok(text) => {
+                        let added = e.transcript.push(Utterance { speaker, text, start_ms: segment.start_ms, end_ms: segment.end_ms });
+                        if added.is_some() {
+                            self.save_ending(epoch);
+                        }
+                    }
+                    Err(e) => self.speech_lost(e),
+                };
+            }
         }
         match res {
             Ok(text) => {
@@ -1075,12 +1159,64 @@ impl Engine {
                     }
                 }
             }
-            Err(e) => {
-                let quiet = self.last_stt_error.map(|t| t.elapsed() < Duration::from_secs(30)).unwrap_or(false);
-                if !quiet {
-                    self.last_stt_error = Some(Instant::now());
-                    self.send(UiEvent::Error(e));
-                }
+            Err(e) => self.speech_lost(e),
+        }
+    }
+
+    fn speech_lost(&mut self, e: String) {
+        let quiet = self.last_stt_error.map(|t| t.elapsed() < Duration::from_secs(30)).unwrap_or(false);
+        if !quiet {
+            self.last_stt_error = Some(Instant::now());
+            self.send(UiEvent::Error(format!("Some of what was said is missing from the transcript. {e}")));
+        }
+    }
+
+    /// Another session takes over: saves this one, and keeps it around for
+    /// the words still being written down.
+    fn let_end(&mut self) {
+        self.save_session();
+        self.ending.push(Ending {
+            epoch: self.epoch,
+            log: self.log.clone(),
+            transcript: self.transcript.clone(),
+            saved: paths::load_session(&self.log.file_stem).is_some(),
+            since: Instant::now(),
+        });
+        self.epoch += 1;
+    }
+
+    /// Saves a replaced session again, with the words that came in late.
+    fn save_ending(&mut self, epoch: u64) {
+        let Some(e) = self.ending.iter_mut().find(|e| e.epoch == epoch) else { return };
+        let on_disk = paths::load_session(&e.log.file_stem);
+        if !self.cfg.privacy.save_sessions || (e.saved && on_disk.is_none()) {
+            return;
+        }
+        let mut rec = e.log.record(e.transcript.items());
+        if let Some(saved) = on_disk {
+            rec.merge_saved(&saved);
+        }
+        let result = paths::write_session(&rec);
+        e.saved |= result.is_ok();
+        match result {
+            Ok(path) => self.send(UiEvent::SessionSaved(path)),
+            Err(e) => self.send(UiEvent::Error(format!("Couldn't save the session: {e}"))),
+        }
+    }
+
+    /// Replaced sessions whose last words are all in get their title now.
+    fn finish_ending(&mut self) {
+        // The recorders hand over their last piece right after stopping.
+        let handed_over = Duration::from_secs(1);
+        let busy: HashSet<String> = self.ending.iter().filter(|e| self.transcribing.contains_key(&e.epoch)).map(|e| e.log.file_stem.clone()).collect();
+        let (done, waiting) = std::mem::take(&mut self.ending)
+            .into_iter()
+            .partition(|e: &Ending| e.since.elapsed() > handed_over && !busy.contains(&e.log.file_stem));
+        self.ending = waiting;
+        let done: Vec<Ending> = done;
+        for e in done {
+            if e.log.file_stem != self.log.file_stem {
+                self.title_session(e.log.file_stem);
             }
         }
     }
@@ -1103,9 +1239,14 @@ impl Engine {
             let level = |sp: Speaker| self.sources.iter().find(|(s, _)| *s == sp).map(|(_, src)| src.level()).unwrap_or(0.0);
             self.send(UiEvent::Levels { you: level(Speaker::You), them: level(Speaker::Them) });
         }
-        if self.dirty && self.last_save.elapsed() > Duration::from_secs(60) {
-            self.save_session();
+        if self.dirty && self.last_save.elapsed() > AUTOSAVE {
+            if self.listening() {
+                self.autosave();
+            } else {
+                self.save_session();
+            }
         }
+        self.finish_ending();
         let idle = self.cfg.assistant.end_after_idle_mins;
         if self.listening() {
             match sessions::idle_phase(self.last_activity.elapsed().as_secs(), idle, IDLE_GRACE_SECS) {
@@ -1248,10 +1389,25 @@ impl Engine {
     // ----- sessions -----
 
     fn save_session(&mut self) {
+        if let Some(path) = self.write_session() {
+            self.send(UiEvent::SessionSaved(path));
+        }
+    }
+
+    /// Saves without a word, so the dashboard isn't redrawn every few
+    /// seconds; only a session's first save is announced.
+    fn autosave(&mut self) {
+        let new = paths::load_session(&self.log.file_stem).is_none();
+        if let Some(path) = self.write_session().filter(|_| new) {
+            self.send(UiEvent::SessionSaved(path));
+        }
+    }
+
+    fn write_session(&mut self) -> Option<PathBuf> {
         self.last_save = Instant::now();
         if !self.cfg.privacy.save_sessions || !self.log.has_content(self.transcript.items()) {
             self.dirty = false;
-            return;
+            return None;
         }
         let mut rec = self.log.record(self.transcript.items());
         if let Some(saved) = paths::load_session(&rec.id) {
@@ -1260,9 +1416,12 @@ impl Engine {
         match paths::write_session(&rec) {
             Ok(path) => {
                 self.dirty = false;
-                self.send(UiEvent::SessionSaved(path));
+                Some(path)
             }
-            Err(e) => self.send(UiEvent::Error(format!("Couldn't save the session: {e}"))),
+            Err(e) => {
+                self.send(UiEvent::Error(format!("Couldn't save the session: {e}")));
+                None
+            }
         }
     }
 
@@ -1285,11 +1444,9 @@ impl Engine {
             self.paused = false;
             self.send(UiEvent::Paused(false));
         }
-        self.save_session();
-        self.title_session(self.log.file_stem.clone());
+        self.let_end();
         let label = prompts::find_mode(&self.mode, &self.custom_modes).label;
         self.touch();
-        self.epoch += 1;
         self.log = new_log(label);
         self.transcript.clear();
         self.history.clear();
@@ -1344,8 +1501,7 @@ impl Engine {
             self.send(UiEvent::Paused(false));
         }
         self.touch();
-        self.title_session(self.log.file_stem.clone());
-        self.epoch += 1;
+        self.let_end();
         self.log = SessionLog::from_record(&rec);
         self.transcript.restore(rec.transcript.clone());
         let keep = self.cfg.assistant.history_turns * 2;
@@ -1929,6 +2085,9 @@ async fn ics_meetings(client: &reqwest::Client, url: String, days: i64) -> Resul
 
 /// How far back "previous meetings" look.
 const PAST_DAYS: i64 = 90;
+
+/// How long a new line waits to be saved: the most a crash can lose.
+const AUTOSAVE: Duration = Duration::from_secs(3);
 
 fn random_bytes(n: usize) -> Result<Vec<u8>, String> {
     use std::io::Read;

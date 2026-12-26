@@ -20,7 +20,7 @@ tls = ["reqwest/native-tls"]
 omarchly-core = { path = "../omarchly-core" }
 gtk = { package = "gtk4", version = "0.11", features = ["v4_12"] }
 gio = { version = "0.22", features = ["v2_80"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "sync", "io-util"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "process", "time", "sync", "io-util", "signal"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "multipart", "http2", "charset"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 async-channel = "2"

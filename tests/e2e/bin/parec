@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""A stand-in for the real recorder: tones instead of a microphone.
+
+The microphone gives BURSTS bursts of 1.5 s, one every 2.5 s, each at its own
+pitch, so the stand-in transcription service can tell which one it was sent.
+The call's audio is silent.
+"""
+import math, os, signal, struct, sys, time
+
+BURSTS, RATE = 5, 16000
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+mic = not any("MONITOR" in a or a.endswith(".monitor") for a in sys.argv)
+first = 0
+if mic:
+    # Each new recording carries on with new pitches.
+    with open(os.environ["E2E_DIR"] + "/recordings", "a+") as f:
+        f.seek(0)
+        first = len(f.readlines()) * BURSTS
+        f.write("started\n")
+
+out, start, n = sys.stdout.buffer, time.time(), 0
+while True:
+    chunk = []
+    for i in range(RATE // 10):
+        t = (n + i) / RATE
+        k = int((t - 1) // 2.5)
+        on = mic and 0 <= k < BURSTS and (t - 1) % 2.5 < 1.5
+        chunk.append(int(9000 * math.sin(2 * math.pi * (200 + 30 * (first + k)) * t) * (0.6 + 0.4 * math.sin(8 * math.pi * t))) if on else 0)
+    out.write(struct.pack(f"<{len(chunk)}h", *chunk))
+    out.flush()
+    n += len(chunk)
+    time.sleep(max(0, start + n / RATE - time.time()))

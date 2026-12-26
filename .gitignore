@@ -1,5 +1,6 @@
 # Build output
 /target
+/offline-helper/target
 *.so
 
 # Private: never commit
@@ -22,3 +23,6 @@ client_secret*.json
 *.bak
 *.orig
 .claude/
+
+# Python
+__pycache__/

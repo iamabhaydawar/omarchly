@@ -58,7 +58,7 @@ omarchly doctor      # checks packages, keys and setup
 omarchly             # show the overlay
 ```
 
-Listening uses a [Groq](https://console.groq.com) key by default. For fully offline use, run Ollama or LM Studio with a local whisper.cpp server. Details in [Install and sign in](docs/install.md).
+Listening uses a [Groq](https://console.groq.com) key by default. For fully offline use, run Ollama or LM Studio with a local whisper.cpp server or the optional [offline helper](docs/offline.md). Details in [Install and sign in](docs/install.md).
 
 ---
 
@@ -111,6 +111,7 @@ Change any global shortcut in the dashboard under Settings > Keybinds.
 | [The overlay](docs/overlay.md) | The pill, the panel, the palette, pausing, undetectable mode |
 | [Dashboard](docs/dashboard.md) | Sessions, calendar and meeting pages, modes, every settings page |
 | [Models and keys](docs/models.md) | Every provider, Smart, answer styles, where keys are kept |
+| [Offline transcription](docs/offline.md) | The optional helper, how accurate it is, its licence |
 | [Files](docs/files.md) | Supported types, full-data analysis, limits |
 | [Keyboard and commands](docs/keyboard.md) | Global shortcuts, keys in the overlay, the full command list |
 | [Voice](docs/voice.md) | Dictating questions with Superwhisper |
@@ -136,6 +137,6 @@ The logic lives in `crates/omarchly-core`, with no GTK, so it can be tested anyw
 
 ## License
 
-[MIT](LICENSE).
+[MIT](LICENSE). The optional offline helper in [`offline-helper/`](offline-helper) is a separate program under the [GPL-3.0](offline-helper/LICENSE), because it contains [tinyasr](https://github.com/dkaraush/tinyasr).
 
 Omarchly is an independent project, not affiliated with Omarchy or Cluely. Its features were mapped from how Cluely behaves; its code, prompts and design are its own.

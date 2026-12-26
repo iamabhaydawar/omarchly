@@ -311,10 +311,13 @@ async fn stream_openai(
     if !status.is_success() {
         let t = resp.text().await.unwrap_or_default();
         let detail: String = t.chars().take(300).collect();
+        if out_of_credit(status.as_u16(), &t) {
+            return Err(format!("Your {} account is out of credit. Add credit there, or pick another model.", profile.provider.label()));
+        }
         let hint = match status.as_u16() {
             401 | 403 => format!("{} rejected the key.", profile.provider.label()),
             404 => format!("{} doesn't know the model '{}'.", profile.provider.label(), profile.model),
-            429 => "Rate limited or out of credit. Try again shortly.".to_string(),
+            429 => format!("{} is limiting requests. Try again shortly.", profile.provider.label()),
             _ => format!("{} returned an error.", profile.provider.label()),
         };
         return Err(format!("{hint} ({status}: {detail})"));
@@ -438,8 +441,22 @@ pub async fn discover(client: &reqwest::Client, cfg: &Config, secrets: &Secrets,
     (found, notes, statuses)
 }
 
+/// Whether a service refused because there's no money left, which waiting
+/// doesn't fix. OpenAI sends the same code as for too many requests.
+pub fn out_of_credit(status: u16, body: &str) -> bool {
+    status == 402 || (status == 429 && ["insufficient_quota", "credit_balance", "billing_hard_limit"].iter().any(|s| body.contains(s)))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn no_credit_is_not_a_rate_limit() {
+        assert!(super::out_of_credit(429, r#"{"error":{"type":"insufficient_quota"}}"#));
+        assert!(super::out_of_credit(402, ""));
+        assert!(!super::out_of_credit(429, r#"{"error":{"type":"requests","code":"rate_limit_exceeded"}}"#));
+        assert!(!super::out_of_credit(500, "insufficient_quota"));
+    }
+
     use super::*;
     use std::io::{Read, Write};
 
@@ -551,7 +568,10 @@ mod tests {
         let system = prompts::system_prompt(&prompts::find_mode("meeting", &[]), &prompts::find_personality("default", &[]), &[], "", "");
         let (client, creds) = (http_client(), Mutex::new(CredentialCache::default()));
         let mut waits = 40;
-        for q in QUESTIONS {
+        // Your own questions, one per line, instead of these.
+        let own = std::env::var("OMARCHLY_EVAL_QUESTIONS").ok().map(|f| std::fs::read_to_string(f).unwrap());
+        let questions: Vec<&str> = own.as_deref().map(|t| t.lines().filter(|l| !l.trim().is_empty()).collect()).unwrap_or_else(|| QUESTIONS.to_vec());
+        for q in questions {
             for humanize in [false, true] {
                 let req = request(&system, &prompts::user_message(&Action::Ask(q.to_string()), "", false, &[]), humanize);
                 // Wait out a limit per minute.
@@ -569,6 +589,7 @@ mod tests {
                         Ok(r) => break (r.text, None, first, total),
                         Err(e) if e.contains("429") && waits > 0 => {
                             waits -= 1;
+                            eprintln!("waiting: {e}");
                             tokio::time::sleep(Duration::from_secs(12)).await;
                         }
                         Err(e) => break (String::new(), Some(e), first, total),

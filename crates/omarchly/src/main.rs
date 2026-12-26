@@ -14,6 +14,7 @@ mod files;
 mod hyprland;
 mod layer_shell;
 mod model_picker;
+mod offline;
 mod palette;
 mod paths;
 mod screenshot;
@@ -55,6 +56,14 @@ fn start_overlay(app: &gtk::Application) -> Overlay {
     let (ui_tx, ui_rx) = async_channel::unbounded();
     let (tray_tx, tray_rx) = tokio::sync::watch::channel(None);
     let ui = ui::Ui::new(app, cmd_tx, tray_tx);
+    let (stop_tx, stop_rx) = async_channel::bounded(1);
+    runtime.spawn(quit_when_told(stop_tx));
+    let u = ui.clone();
+    glib::spawn_future_local(async move {
+        if stop_rx.recv().await.is_ok() {
+            u.quit();
+        }
+    });
     let (engine, channels) = {
         let _inside = runtime.enter();
         engine::Engine::new(ui_tx)
@@ -112,6 +121,22 @@ fn handle_command_line(slot: &RefCell<Option<Overlay>>, app: &gtk::Application, 
             ExitCode::from(2)
         }
     }
+}
+
+/// Logging out or shutting down ends programs with a signal. Quits the usual
+/// way then, so the session is saved.
+async fn quit_when_told(stop: async_channel::Sender<()>) {
+    use tokio::signal::unix::{signal, SignalKind};
+    let (Ok(mut term), Ok(mut int), Ok(mut hup)) = (signal(SignalKind::terminate()), signal(SignalKind::interrupt()), signal(SignalKind::hangup())) else { return };
+    tokio::select! {
+        _ = term.recv() => {}
+        _ = int.recv() => {}
+        _ = hup.recv() => {}
+    }
+    let _ = stop.send(()).await;
+    // If the overlay hangs, end anyway.
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    std::process::exit(1);
 }
 
 fn main() -> ExitCode {

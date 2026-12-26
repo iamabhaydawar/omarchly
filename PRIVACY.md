@@ -50,7 +50,7 @@ The log says what Omarchly did (settings loaded, listening started, session save
 
 ## What stays on this computer, and what doesn't
 
-Sessions, notes, mock interviews, settings, keys and logs are files in your home folder, and Omarchly has no server or telemetry. What you ask, and the context it needs, goes to the AI model you picked; speech goes to the transcription service you picked. Choose a local model (Ollama, LM Studio) and local whisper to keep those here too.
+Sessions, notes, mock interviews, settings, keys and logs are files in your home folder, and Omarchly has no server or telemetry. What you ask, and the context it needs, goes to the AI model you picked; speech goes to the transcription service you picked. Choose a local model (Ollama, LM Studio) and local transcription (whisper.cpp or the [offline helper](docs/offline.md)) to keep those here too. With the offline helper only as a fallback, speech still goes to the online service whenever that works.
 
 Interview practice (experimental) sends your résumé, the job description and your answers to that same model. Speaking an answer records the microphone only, between pressing **Speak** and stopping, leaving the page or closing the window. The résumé and job description are kept in `~/.local/share/omarchly/practice/setup.json` for next time, unless Save sessions is off. **Delete all sessions** removes them and every mock interview.
 

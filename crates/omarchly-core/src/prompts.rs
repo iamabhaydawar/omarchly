@@ -26,6 +26,12 @@ How to answer:
 The conversation transcript (if any) is machine transcription: \"You\" is the user's microphone and \"Them\" is the \
 other participants (the computer's audio output). Expect transcription errors and fix them silently when the meaning is clear.";
 
+/// Comes last in the system prompt: models that ignore a rule in a list
+/// follow it here, with an example.
+const NO_GUESSES: &str = "\n\nBefore you give the user words to say, check that you were told every reason, number, result and event in them. \
+They will repeat your words to real people, so a made-up detail is worse than a gap. Put a gap where you weren't told, like [main reason] or [number]. \
+Right: \"Sales fell because of [main reason].\" Wrong: \"Sales fell because two deals slipped.\"";
+
 /// The built-in answer styles. "default" adds nothing.
 pub fn builtin_personalities() -> Vec<Personality> {
     let p = |name: &str, label: &str, prompt: &str| Personality { name: name.into(), label: label.into(), prompt: prompt.into() };
@@ -294,6 +300,7 @@ pub fn system_prompt(mode: &Mode, personality: &Personality, context: &[ContextD
         s.push_str(&docs);
         s.push_str("</user_context>");
     }
+    s.push_str(NO_GUESSES);
     s
 }
 
@@ -486,7 +493,7 @@ mod tests {
         // Unknown names fall back to Default; your own come after the built-ins.
         assert_eq!(find_personality("nope", &[]).name, "default");
         let mine = Personality { name: "pirate".into(), label: String::new(), prompt: "Talk like a pirate.".into() };
-        let all = all_personalities(&[mine.clone()]);
+        let all = all_personalities(std::slice::from_ref(&mine));
         assert_eq!(all.len(), builtin_personalities().len() + 1);
         assert_eq!(all.last().unwrap().label, "Pirate");
         assert!(system_prompt(&mode, &find_personality("pirate", &[mine]), &[], "", "").contains("Answer style: Pirate. Talk like a pirate."));

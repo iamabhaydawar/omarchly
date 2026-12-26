@@ -2,6 +2,26 @@
 
 It runs on a real Omarchy desktop and the core logic is covered by automated tests. Some parts still need real-world testing, including Google sign-in and undetectable mode in an actual Google Meet or Teams share. This walk-through tests every feature. Note anything that misbehaves, along with the output of `omarchly doctor` and the terminal log.
 
+## Automated tests
+
+```sh
+cargo test --locked --workspace                  # the logic
+cargo test --locked --manifest-path offline-helper/Cargo.toml   # the optional offline helper
+cargo build --release --locked -p omarchly
+tests/e2e/run.py                                 # the real app, end to end
+```
+
+The end-to-end tests run the real app on a screen nobody sees, each with its own desktop, home folder, stand-in microphone and stand-in AI service, so they never touch your settings, keys or meetings. They need `sway`, `python-gobject` and `at-spi2-core`; `--keep DIR` keeps each test's logs, sessions and pictures. They check that:
+
+- quitting, logging out, crashing and starting a new session don't lose what was said, even when the transcription service is failing
+- with the offline fallback on, speech is still saved when the service is down, including the last words before quitting (a stand-in plays the helper)
+- a full disk or a damaged keys file never destroys anything
+- the assistant is told to leave gaps instead of making reasons up
+- an account without credit is reported plainly
+- every dashboard page opens without errors
+
+GitHub runs all of this on every push (`.github/workflows/tests.yml`).
+
 ## 0. Get the project onto Omarchy
 
 Pick one:
@@ -162,6 +182,8 @@ Make a test folder with a CSV of a few thousand rows, an .xlsx with two sheets, 
 ## 9. Offline transcription (optional)
 
 - `[transcription] provider = "whisper-cpp"` with `whisper-server -m ggml-large-v3-turbo.bin --port 8080` running: offline transcription.
+- `offline-helper/install.sh`, then Settings > Models & keys > **Transcribe offline when the service fails**. Start a session, turn off Wi-Fi and talk: a message says speech is being written down on this computer, and the lines keep coming. Turn Wi-Fi back on: within about a minute the online service is used again.
+- Choose **tinyasr** under Transcription with Wi-Fi off from the start: lines appear within a second of each pause.
 
 ## 10. Dashboard
 

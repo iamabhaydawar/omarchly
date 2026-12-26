@@ -2,7 +2,7 @@
 //! fix what's missing.
 
 use crate::creds::CredentialCache;
-use crate::{ai, hyprland, paths, stt};
+use crate::{ai, hyprland, offline, paths, stt};
 use gtk::glib::ExitCode;
 use omarchly_core::config::SttProvider;
 use omarchly_core::models::{self, Provider, ALL_PROVIDERS};
@@ -155,6 +155,9 @@ pub fn run() -> ExitCode {
     }
 
     println!("\nAI and transcription");
+    if let Some(problem) = paths::secrets_problem() {
+        r.fail("saved keys", &problem);
+    }
     let secrets = paths::load_secrets();
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
     for (slot, reference) in [("fast model", &cfg.ai.fast_model), ("reasoning model", &cfg.ai.reasoning_model)] {
@@ -191,11 +194,20 @@ pub fn run() -> ExitCode {
     match t.provider {
         SttProvider::Off => r.warn("transcription is off", "listening won't work until [transcription] provider is set"),
         SttProvider::WhisperCpp => r.ok("transcription", &format!("whisper.cpp at {}", t.effective_base_url())),
+        SttProvider::Tinyasr if paths::offline_helper().is_some() => r.ok("transcription", "tinyasr, on this computer"),
+        SttProvider::Tinyasr => r.fail("no offline transcriber", offline::NOT_INSTALLED),
         p => match stt::api_key(t, &secrets) {
             Some(_) => r.ok("transcription key", &format!("{p:?}")),
             None if p == SttProvider::OpenaiCompatible => r.ok("transcription", &t.effective_base_url()),
             None => r.fail(&format!("no {p:?} transcription key"), &format!("set {} or paste it in Settings", t.effective_key_env())),
         },
+    }
+
+    if t.offline_fallback {
+        match paths::offline_helper() {
+            Some(p) => r.ok("offline fallback", &p.display().to_string()),
+            None => r.warn("offline fallback is on, but there's no offline transcriber", offline::NOT_INSTALLED),
+        }
     }
 
     println!();

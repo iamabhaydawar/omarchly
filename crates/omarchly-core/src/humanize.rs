@@ -120,10 +120,8 @@ impl Humanizer {
                 Some(_) => false,
             };
         }
-        if matches!(c, '“' | '‘') || (self.capitalize && c.is_alphanumeric()) {
-            if w.len() < 2 {
-                return true;
-            }
+        if w.len() < 2 && (matches!(c, '“' | '‘') || (self.capitalize && c.is_alphanumeric())) {
+            return true;
         }
         if !c.is_alphabetic() || self.last.is_some_and(char::is_alphanumeric) {
             return false;

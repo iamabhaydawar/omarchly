@@ -348,8 +348,8 @@ impl Engine {
                 return;
             }
         }
-        let (client, cfg, secrets, ui, side) =
-            (self.client.clone(), self.cfg.transcription.clone(), self.secrets.clone(), self.ui.clone(), self.side_tx.clone());
+        let (client, cfg, secrets, offline, ui, side) =
+            (self.client.clone(), self.cfg.transcription.clone(), self.secrets.clone(), self.offline.clone(), self.ui.clone(), self.side_tx.clone());
         let gen = self.practice.mic_gen;
         // One phrase after another, so the answer keeps its order. Ends when
         // the recorder does.
@@ -358,7 +358,13 @@ impl Engine {
                 match msg {
                     CaptureMsg::Segment { segment, .. } if duration_ms(segment.samples.len(), SAMPLE_RATE) >= 300 => {
                         let wav = wav_encode(&segment.samples, SAMPLE_RATE);
-                        let ev = match stt::transcribe(&client, &cfg, &secrets, wav).await {
+                        let heard = stt::transcribe(&client, &cfg, &secrets, &offline, wav, tokio::sync::watch::channel(false).1).await.map(|h| {
+                            if let Some(n) = h.notice {
+                                let _ = ui.try_send(UiEvent::Notice(n));
+                            }
+                            h.text
+                        });
+                        let ev = match heard {
                             Ok(text) if omarchly_core::transcript::is_phantom(text.trim()) => continue,
                             Ok(text) => UiEvent::PracticeHeard { turn, text: text.trim().to_string() },
                             Err(e) => UiEvent::Error(e),
