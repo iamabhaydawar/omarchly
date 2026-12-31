@@ -156,6 +156,27 @@ pub fn monitor_span(monitors_json: &str, id: i64) -> Option<Span> {
     Some(Span { y: m["y"].as_i64().unwrap_or(0) as i32, height: (physical as f64 / scale).round() as i32 })
 }
 
+/// The nearest place to `at` that keeps a window `win_w` wide on the screens
+/// in `hyprctl -j monitors`: its whole width, and at least its bar. It can
+/// still move from one monitor to the next.
+pub fn keep_on_screens(monitors_json: &str, at: (i32, i32), win_w: i32) -> (i32, i32) {
+    let v: Value = serde_json::from_str(monitors_json).unwrap_or_default();
+    let mut edges: Option<(i32, i32, i32, i32)> = None;
+    for m in v.as_array().into_iter().flatten() {
+        let (Some(mut w), Some(mut h)) = (m["width"].as_f64(), m["height"].as_f64()) else { continue };
+        if m["transform"].as_i64().unwrap_or(0) % 2 == 1 {
+            std::mem::swap(&mut w, &mut h);
+        }
+        let scale = m["scale"].as_f64().filter(|s| *s > 0.0).unwrap_or(1.0);
+        let (x, y) = (m["x"].as_i64().unwrap_or(0) as i32, m["y"].as_i64().unwrap_or(0) as i32);
+        let (right, bottom) = (x + (w / scale).round() as i32, y + (h / scale).round() as i32);
+        let e = edges.unwrap_or((x, y, right, bottom));
+        edges = Some((e.0.min(x), e.1.min(y), e.2.max(right), e.3.max(bottom)));
+    }
+    let Some((left, top, right, bottom)) = edges else { return at };
+    (at.0.min(right - win_w).max(left), at.1.min(bottom - 40).max(top))
+}
+
 /// Where the overlay's top edge belongs after its height changed from
 /// `old_h` to `new_h`. Hyprland keeps a floating window's centre when the
 /// app resizes it, so a panel opening below the bar pushes the bar up and
@@ -295,6 +316,21 @@ mod tests {
         assert_eq!(monitor_span(mons, 1), Some(Span { y: 0, height: 864 }));
         assert_eq!(monitor_span(mons, 2), Some(Span { y: -900, height: 1080 }));
         assert_eq!(monitor_span(mons, 3), None);
+    }
+
+    #[test]
+    fn moving_the_overlay_stops_at_the_edge_of_the_screens() {
+        let two = r#"[{"id":0,"x":0,"y":0,"width":1920,"height":1080,"scale":1.25,"transform":0},{"id":1,"x":1536,"y":0,"width":1920,"height":1080,"scale":1.25,"transform":0}]"#;
+        assert_eq!(keep_on_screens(two, (438, 266), 660), (438, 266));
+        assert_eq!(keep_on_screens(two, (-20, -14), 660), (0, 0));
+        // On to the second monitor, and no further than its far edge.
+        assert_eq!(keep_on_screens(two, (1200, 26), 660), (1200, 26));
+        assert_eq!(keep_on_screens(two, (2440, 900), 660), (3072 - 660, 864 - 40));
+        let upright = r#"[{"id":2,"x":-1080,"y":-900,"width":1920,"height":1080,"scale":1.0,"transform":1}]"#;
+        assert_eq!(keep_on_screens(upright, (-2000, 5000), 660), (-1080, 1920 - 900 - 40));
+        // Wider than the screen: its left side stays.
+        assert_eq!(keep_on_screens(upright, (0, 0), 2000), (-1080, 0));
+        assert_eq!(keep_on_screens("", (-20, 5), 660), (-20, 5));
     }
 
     #[test]
