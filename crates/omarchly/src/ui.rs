@@ -95,6 +95,8 @@ pub struct Ui {
     private: Cell<bool>,
     /// Where a private overlay was moved from top-centre.
     private_offset: Cell<(i32, i32)>,
+    /// The monitor it was moved to, until it is hidden.
+    private_screen: RefCell<Option<gtk::gdk::Monitor>>,
     cmd: async_channel::Sender<EngineCmd>,
     /// What the tray icon should say, or None for no icon.
     tray: tokio::sync::watch::Sender<Option<TrayState>>,
@@ -318,6 +320,31 @@ struct ShareRestore {
     overlay_shown: bool,
     /// The dashboard's page, if it was open.
     dashboard: Option<String>,
+}
+
+/// Shortcuts the overlay takes before the widget with the keyboard.
+#[derive(Debug, PartialEq)]
+enum FirstKey {
+    Move(i32, i32),
+    Hide,
+}
+
+/// Ctrl alone: with Shift, the arrows select text or scroll the answer, and
+/// backslash starts or stops the session.
+fn first_key(key: gtk::gdk::Key, mods: gtk::gdk::ModifierType) -> Option<FirstKey> {
+    use gtk::gdk::{Key, ModifierType};
+    let held = mods & (ModifierType::CONTROL_MASK | ModifierType::SHIFT_MASK | ModifierType::ALT_MASK | ModifierType::SUPER_MASK);
+    if held != ModifierType::CONTROL_MASK {
+        return None;
+    }
+    Some(match key {
+        Key::Up | Key::KP_Up => FirstKey::Move(0, -40),
+        Key::Down | Key::KP_Down => FirstKey::Move(0, 40),
+        Key::Left | Key::KP_Left => FirstKey::Move(-40, 0),
+        Key::Right | Key::KP_Right => FirstKey::Move(40, 0),
+        Key::backslash => FirstKey::Hide,
+        _ => return None,
+    })
 }
 
 /// The overlay's window. A private one is a layer surface over everything,
@@ -604,6 +631,7 @@ impl Ui {
             window: RefCell::new(window),
             private: Cell::new(private),
             private_offset: Cell::new((0, 0)),
+            private_screen: RefCell::new(None),
             cmd,
             tray,
             css,
@@ -938,13 +966,27 @@ impl Ui {
             // The window rule places it afresh each time it is shown.
             u.state.borrow_mut().geometry = None;
             u.schedule_keep_top();
-            let hidden = u.state.borrow().config.privacy.hide_from_screen_share;
-            glib::timeout_add_local_once(Duration::from_millis(250), move || hyprland::set_hidden_from_capture(hidden));
+            u.hide_from_capture_soon();
         });
 
         let keys = gtk::EventControllerKey::new();
         let u = self.clone();
         keys.connect_key_pressed(move |_, key, _, mods| u.on_key(key, mods));
+        w.add_controller(keys);
+        // These come before the focused widget: the question box and the
+        // answer's text would take Ctrl+Left/Right to jump between words
+        // and Ctrl+\ to unselect.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let u = self.clone();
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            match first_key(key, mods) {
+                Some(FirstKey::Move(dx, dy)) => u.nudge(dx, dy),
+                Some(FirstKey::Hide) => u.hide(),
+                None => return glib::Propagation::Proceed,
+            }
+            glib::Propagation::Stop
+        });
         w.add_controller(keys);
     }
 
@@ -1113,6 +1155,7 @@ impl Ui {
             new.set_child(child.as_ref());
             self.private.set(private);
             self.private_offset.set((0, 0));
+            self.private_screen.take();
             *self.window.borrow_mut() = new.clone();
             self.wire_window(&new);
             old.destroy();
@@ -1133,13 +1176,30 @@ impl Ui {
         }
     }
 
+    /// Window rules start every window hidden from captures. Once Hyprland
+    /// has a new one, this sets what is chosen by then.
+    fn hide_from_capture_soon(self: &Rc<Self>) {
+        let u = self.clone();
+        glib::timeout_add_local_once(Duration::from_millis(250), move || {
+            hyprland::set_hidden_from_capture(u.state.borrow().config.privacy.hide_from_screen_share);
+        });
+    }
+
+    /// The monitor a private overlay is on.
+    fn private_monitor(&self) -> Option<gtk::gdk::Monitor> {
+        let moved_to = self.private_screen.borrow().clone().filter(|m| m.is_valid());
+        let w = self.win();
+        moved_to.or_else(|| w.surface().and_then(|s| WidgetExt::display(&w).monitor_at_surface(&s)))
+    }
+
     /// Puts a private overlay where it belongs on its monitor.
     fn place_private(&self) {
         let w = self.win();
-        let Some(mon) = w.surface().and_then(|s| WidgetExt::display(&w).monitor_at_surface(&s)) else { return };
+        let Some(mon) = self.private_monitor() else { return };
         let g = mon.geometry();
         let width = w.width().max(self.state.borrow().config.ui.width);
         let (left, top) = layer_shell::overlay_margins(g.width(), g.height(), width, self.private_offset.get());
+        self.private_offset.set(layer_shell::offset_of(g.width(), g.height(), width, (left, top)));
         layer_shell::set_anchor(&w, layer_shell::Edge::Top, true);
         layer_shell::set_anchor(&w, layer_shell::Edge::Left, true);
         layer_shell::set_margin(&w, layer_shell::Edge::Left, left);
@@ -1152,9 +1212,54 @@ impl Ui {
             let (x, y) = self.private_offset.get();
             self.private_offset.set((x + dx, y + dy));
             self.place_private();
+            if self.private_offset.get() == (x, y) {
+                self.next_private_screen(dx, dy);
+            }
         } else {
             hyprland::nudge(dx, dy);
         }
+    }
+
+    /// Moves a private overlay that is at the edge of its monitor on to the
+    /// next one, if there is one that way.
+    fn next_private_screen(&self, dx: i32, dy: i32) {
+        let w = self.win();
+        let Some(from) = self.private_monitor() else { return };
+        let all: Vec<gtk::gdk::Monitor> = WidgetExt::display(&w).monitors().iter::<gtk::gdk::Monitor>().flatten().collect();
+        let place = |m: &gtk::gdk::Monitor| {
+            let g = m.geometry();
+            (g.x(), g.y(), g.width(), g.height())
+        };
+        let old = place(&from);
+        let Some(i) = layer_shell::next_screen(&all.iter().map(place).collect::<Vec<_>>(), old, (dx, dy)) else { return };
+        let new = place(&all[i]);
+        let width = w.width().max(self.state.borrow().config.ui.width);
+        let (left, top) = layer_shell::overlay_margins(old.2, old.3, width, self.private_offset.get());
+        // In at the near edge, level with where it was.
+        let margins = match (dx.signum(), dy.signum()) {
+            (1, _) => (0, old.1 + top - new.1),
+            (-1, _) => (new.2 - width, old.1 + top - new.1),
+            (_, 1) => (old.0 + left - new.0, 0),
+            _ => (old.0 + left - new.0, new.3 - w.height()),
+        };
+        self.private_offset.set(layer_shell::offset_of(new.2, new.3, width, margins));
+        self.private_screen.replace(Some(all[i].clone()));
+        self.place_private();
+        // Hyprland gives the keyboard to a layer surface that appears. Keep
+        // it if the overlay had it (the key may be held down), and leave it
+        // with the app that has it otherwise.
+        let typing = w.is_active();
+        if !typing {
+            layer_shell::set_keyboard(&w, layer_shell::Keyboard::Never);
+        }
+        layer_shell::set_monitor(&w, Some(&all[i]));
+        glib::timeout_add_local_once(Duration::from_millis(300), move || {
+            if !typing {
+                layer_shell::set_keyboard(&w, layer_shell::Keyboard::OnDemand);
+            } else if w.is_visible() && !w.is_active() {
+                layer_shell::set_keyboard(&w, layer_shell::Keyboard::Exclusive);
+            }
+        });
     }
 
     /// Checks the window's position shortly after its size changes,
@@ -1259,6 +1364,10 @@ impl Ui {
             self.idle_rev.set_reveal_child(st.idle_deadline.is_some());
         }
         if !self.win().is_visible() {
+            // It opens on the monitor in use, like a normal window.
+            if self.private_screen.take().is_some() {
+                layer_shell::set_monitor(&self.win(), None);
+            }
             self.win().present();
         }
         let unseen = self.unseen_error.take();
@@ -1322,8 +1431,7 @@ impl Ui {
                 // starts it blacked out; this sets what the user chose.
                 let u = self.clone();
                 d.window.connect_map(move |_| {
-                    let hidden = u.state.borrow().config.privacy.hide_from_screen_share;
-                    glib::timeout_add_local_once(Duration::from_millis(250), move || hyprland::set_hidden_from_capture(hidden));
+                    u.hide_from_capture_soon();
                 });
                 *self.dashboard.borrow_mut() = Some(d.clone());
                 d
@@ -1341,11 +1449,12 @@ impl Ui {
             Switch::Off => false,
             Switch::Toggle => hidden_now,
         };
-        // Apply at once; the saved config follows.
+        // Apply at once; the saved config follows. The windows made here
+        // look at what was chosen, so that comes first.
         self.capture_plugin.set(None);
+        self.state.borrow_mut().config.privacy.hide_from_screen_share = !visible;
         self.apply_privacy(!visible);
         hyprland::set_hidden_from_capture(!visible);
-        self.state.borrow_mut().config.privacy.hide_from_screen_share = !visible;
         self.render_detectable();
         self.send(EngineCmd::SaveConfig(vec![("privacy".into(), "hide_from_screen_share".into(), (!visible).to_string())]));
         if visible {
@@ -1883,13 +1992,8 @@ impl Ui {
             Key::k | Key::K if ctrl => self.toggle_palette(),
             Key::p | Key::P if ctrl => self.send(EngineCmd::Pause(Switch::Toggle)),
             Key::t | Key::T if ctrl => self.set_full_transcript(!self.full_transcript.get()),
-            Key::backslash if ctrl && shift => self.send(EngineCmd::Listen(Switch::Toggle)),
-            Key::backslash | Key::bar if ctrl => self.hide(),
+            Key::backslash | Key::bar if ctrl && shift => self.send(EngineCmd::Listen(Switch::Toggle)),
             Key::Up | Key::Down if ctrl && shift => self.scroll(if key == Key::Up { Direction::Up } else { Direction::Down }),
-            Key::Up if ctrl => self.nudge(0, -40),
-            Key::Down if ctrl => self.nudge(0, 40),
-            Key::Left if ctrl => self.nudge(-40, 0),
-            Key::Right if ctrl => self.nudge(40, 0),
             _ => return glib::Propagation::Proceed,
         }
         glib::Propagation::Stop
@@ -2750,5 +2854,40 @@ fn block_widget(block: &Block) -> gtk::Widget {
             scroll.upcast()
         }
         Block::Rule => gtk::Separator::new(gtk::Orientation::Horizontal).upcast(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gtk::gdk::{Key, ModifierType};
+
+    #[test]
+    fn ctrl_arrows_move_the_overlay_before_the_text_gets_them() {
+        let ctrl = ModifierType::CONTROL_MASK;
+        assert_eq!(first_key(Key::Left, ctrl), Some(FirstKey::Move(-40, 0)));
+        assert_eq!(first_key(Key::Right, ctrl), Some(FirstKey::Move(40, 0)));
+        assert_eq!(first_key(Key::Up, ctrl), Some(FirstKey::Move(0, -40)));
+        assert_eq!(first_key(Key::Down, ctrl), Some(FirstKey::Move(0, 40)));
+        assert_eq!(first_key(Key::backslash, ctrl), Some(FirstKey::Hide));
+        // Caps Lock doesn't matter.
+        assert_eq!(first_key(Key::Left, ctrl | ModifierType::LOCK_MASK), Some(FirstKey::Move(-40, 0)));
+    }
+
+    #[test]
+    fn other_keys_still_reach_the_text() {
+        let (ctrl, shift) = (ModifierType::CONTROL_MASK, ModifierType::SHIFT_MASK);
+        for (key, mods) in [
+            (Key::Left, ModifierType::empty()),
+            (Key::Right, shift),
+            (Key::Left, ctrl | shift),
+            (Key::Up, ctrl | shift),
+            (Key::bar, ctrl | shift),
+            (Key::Left, ctrl | ModifierType::ALT_MASK),
+            (Key::a, ctrl),
+            (Key::Escape, ModifierType::empty()),
+        ] {
+            assert_eq!(first_key(key, mods), None, "{key:?} {mods:?}");
+        }
     }
 }
