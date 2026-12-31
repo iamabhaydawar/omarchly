@@ -96,11 +96,15 @@ pub fn move_now(address: &str, x: i32, y: i32) {
     let _ = hyprctl_output(&refs);
 }
 
-/// Moves the overlay by (dx, dy) pixels.
+/// Moves the overlay by (dx, dy) pixels, no further than the edge of the
+/// screens. Waits for the move, so a held key's next step starts from the
+/// new position.
 pub fn nudge(dx: i32, dy: i32) {
     let Some(json) = hyprctl_output(&["-j", "clients"]) else { return };
     if let Some(c) = hypr::find_client(&json, std::process::id()) {
-        hyprctl(hypr::move_window(syntax(), &format!("address:{}", c.address), c.at.0 + dx, c.at.1 + dy));
+        let monitors = hyprctl_output(&["-j", "monitors"]).unwrap_or_default();
+        let (x, y) = hypr::keep_on_screens(&monitors, (c.at.0 + dx, c.at.1 + dy), c.size.0);
+        move_now(&c.address, x, y);
     }
 }
 
