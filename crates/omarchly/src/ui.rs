@@ -15,7 +15,7 @@ use omarchly_core::markdown::{self, Block};
 use omarchly_core::models::Profile;
 use omarchly_core::prompts::{Action, Mode};
 use omarchly_core::theme;
-use omarchly_core::transcript::{format_clock, Speaker, Utterance};
+use omarchly_core::transcript::{questions as questions_in, format_clock, Speaker, Utterance};
 use omarchly_core::tray::TrayState;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
@@ -41,6 +41,7 @@ const ICON_ASSIST: &str = "\u{f0d0}";
 const ICON_SAY: &str = "\u{f075}";
 const ICON_FOLLOWUPS: &str = "\u{f0e6}";
 const ICON_RECAP: &str = "\u{f021}";
+const ICON_QUESTIONS: &str = "\u{f059}";
 const ICON_SEND: &str = "\u{f1d8}";
 const ICON_SCREEN: &str = "\u{f108}";
 const ICON_NOTES: &str = "\u{f15c}";
@@ -54,6 +55,15 @@ const ICON_PAUSE: &str = "\u{f04c}";
 const ICON_RESUME: &str = "\u{f04b}";
 const ICON_TRANSCRIPT: &str = "\u{f039}";
 const ICON_PALETTE: &str = "\u{f002}";
+
+/// What the transcript card shows: the last lines above the answer, or in
+/// its place the whole transcript or only the questions asked.
+#[derive(Clone, Copy, PartialEq)]
+enum Lines {
+    Last,
+    All,
+    Questions,
+}
 
 struct State {
     config: Config,
@@ -154,9 +164,9 @@ pub struct Ui {
     transcript_head: gtk::Box,
     transcript_title: gtk::Label,
     transcript_btn: gtk::Button,
-    /// The whole transcript is showing, not just the last lines, and
-    /// whether an answer was open when it took over.
-    full_transcript: Cell<bool>,
+    /// Which lines show, and whether an answer was open when more than
+    /// the last ones took over.
+    showing: Cell<Lines>,
     answer_behind: Cell<bool>,
     pause_btn: gtk::Button,
     /// "Are you still there?"
@@ -281,6 +291,18 @@ fn line_widget(u: &Utterance, clock: bool) -> gtk::Label {
         l.add_css_class("them");
     }
     l
+}
+
+/// A question with its time; who asked is in the list's title.
+fn question_widget(u: &Utterance) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let at = label(&format_clock(u.start_ms), &[]);
+    at.set_valign(gtk::Align::Start);
+    row.append(&at);
+    let q = label(&u.text, &["them", "question"]);
+    wrap(&q);
+    row.append(&q);
+    row
 }
 
 fn level_bar(rms: f32) -> char {
@@ -474,6 +496,10 @@ impl Ui {
             }
             bar.append(b);
         }
+        // Apart from the others: it looks back instead of asking the AI.
+        let questions_btn = action_btn(ICON_QUESTIONS, "Questions", "What the interviewer has asked so far");
+        questions_btn.set_margin_start(18);
+        bar.append(&questions_btn);
         panel.append(&bar);
 
         // --- tools row, behind "⋯": the model, mode, files, screen, notes ---
@@ -525,7 +551,7 @@ impl Ui {
         transcript_head.set_visible(false);
         let transcript_title = label("", &["answer-title"]);
         transcript_title.set_hexpand(true);
-        let transcript_copy = button("Copy", "Copy the transcript");
+        let transcript_copy = button("Copy", "Copy these lines");
         let transcript_close = button("✕", "Back to the last lines (Ctrl+T)");
         transcript_close.add_css_class("icon");
         transcript_head.append(&transcript_title);
@@ -678,7 +704,7 @@ impl Ui {
             transcript_head,
             transcript_title,
             transcript_btn,
-            full_transcript: Cell::new(false),
+            showing: Cell::new(Lines::Last),
             answer_behind: Cell::new(false),
             pause_btn,
             idle_rev,
@@ -750,14 +776,18 @@ impl Ui {
         let u = ui.clone();
         ui.pause_btn.connect_clicked(move |_| u.send(EngineCmd::Pause(Switch::Toggle)));
         let u = ui.clone();
-        ui.transcript_btn.connect_clicked(move |_| u.set_full_transcript(!u.full_transcript.get()));
+        ui.transcript_btn.connect_clicked(move |_| u.show_lines(u.other(Lines::All)));
         let u = ui.clone();
-        transcript_close.connect_clicked(move |_| u.set_full_transcript(false));
+        questions_btn.connect_clicked(move |_| u.show_lines(u.other(Lines::Questions)));
+        let u = ui.clone();
+        transcript_close.connect_clicked(move |_| u.show_lines(Lines::Last));
         let u = ui.clone();
         transcript_copy.connect_clicked(move |b| {
-            let text = u.state.borrow().lines.iter().map(|l| format!("[{}] {}: {}", format_clock(l.start_ms), l.speaker.label(), l.text)).collect::<Vec<_>>().join("\n");
+            let questions = u.showing.get() == Lines::Questions;
+            let lines = if questions { questions_in(&u.state.borrow().lines) } else { u.state.borrow().lines.clone() };
+            let text = lines.iter().map(|l| format!("[{}] {}: {}", format_clock(l.start_ms), l.speaker.label(), l.text)).collect::<Vec<_>>().join("\n");
             b.clipboard().set_text(&text);
-            u.notify("Transcript copied.", false);
+            u.notify(if questions { "Questions copied." } else { "Transcript copied." }, false);
         });
         let u = ui.clone();
         idle_keep.connect_clicked(move |_| u.send(EngineCmd::KeepAlive));
@@ -1656,9 +1686,10 @@ impl Ui {
         add("New session".into(), "Ctrl+R", "clear reset", Focus::Return, Box::new(|u| u.send(EngineCmd::Clear)));
         add("Resume the last session".into(), "Session", "continue previous", Focus::Return, Box::new(|u| u.send(EngineCmd::Resume(None))));
         if !st.lines.is_empty() {
-            let full = self.full_transcript.get();
+            let full = self.showing.get() == Lines::All;
             let label = if full { "Show only the last lines" } else { "Show the whole transcript" };
-            add(label.into(), "Ctrl+T", "transcript lines", Focus::Return, Box::new(move |u| u.set_full_transcript(!full)));
+            add(label.into(), "Ctrl+T", "transcript lines", Focus::Return, Box::new(|u| u.show_lines(u.other(Lines::All))));
+            add("Questions asked so far".into(), "Session", "interviewer previous questions", Focus::Return, Box::new(|u| u.show_lines(Lines::Questions)));
         }
         for (label, hint, words, action, screen) in [
             ("Assist", "Ctrl+Enter", "help now", Action::Assist, ScreenUse::Auto),
@@ -1797,31 +1828,66 @@ impl Ui {
         self.sync_tray();
     }
 
-    /// The whole transcript in place of the answer, or just the last lines.
-    fn set_full_transcript(&self, on: bool) {
-        if on && self.state.borrow().lines.is_empty() {
-            self.notify("Nothing has been transcribed yet.", false);
-            return;
+    fn switched(&self, lines: Lines, sw: Switch) -> Lines {
+        match sw {
+            Switch::On => lines,
+            Switch::Off => Lines::Last,
+            Switch::Toggle => self.other(lines),
         }
-        if on {
+    }
+
+    /// `lines`, or the last lines if those are showing already.
+    fn other(&self, lines: Lines) -> Lines {
+        if self.showing.get() == lines {
+            Lines::Last
+        } else {
+            lines
+        }
+    }
+
+    /// The whole transcript or the questions in place of the answer, or just
+    /// the last lines above it.
+    fn show_lines(&self, lines: Lines) {
+        let nothing = match lines {
+            Lines::Last => None,
+            Lines::Questions if questions_in(&self.state.borrow().lines).is_empty() => Some("No questions heard yet. They're listed here as the interviewer asks them."),
+            Lines::All if self.state.borrow().lines.is_empty() => Some("Nothing has been transcribed yet."),
+            _ => None,
+        };
+        if lines != Lines::Last {
             self.show();
         }
-        if self.full_transcript.replace(on) == on {
+        if let Some(why) = nothing {
+            return self.notify(why, false);
+        }
+        let before = self.showing.replace(lines);
+        if before == lines {
             return;
         }
-        self.transcript_head.set_visible(on);
+        let more = lines != Lines::Last;
+        self.transcript_head.set_visible(more);
         let height = self.state.borrow().config.ui.max_answer_height.max(120);
-        self.transcript_scroll.set_policy(gtk::PolicyType::Never, if on { gtk::PolicyType::Automatic } else { gtk::PolicyType::Never });
-        self.transcript_scroll.set_max_content_height(if on { height } else { -1 });
-        self.transcript_btn.set_tooltip_text(Some(if on { "Back to the last lines (Ctrl+T)" } else { "Show the whole transcript (Ctrl+T)" }));
+        self.transcript_scroll.set_policy(gtk::PolicyType::Never, if more { gtk::PolicyType::Automatic } else { gtk::PolicyType::Never });
+        self.transcript_scroll.set_max_content_height(if more { height } else { -1 });
+        self.transcript_btn.set_tooltip_text(Some(if lines == Lines::All { "Back to the last lines (Ctrl+T)" } else { "Show the whole transcript (Ctrl+T)" }));
         self.render_lines();
-        if on {
-            self.answer_behind.set(self.answer_rev.reveals_child());
+        // At once: one list sliding out as another slides in can leave bits
+        // of text behind.
+        for r in [&self.answer_rev, &self.transcript_rev] {
+            r.set_transition_duration(0);
+        }
+        if more {
+            if before == Lines::Last {
+                self.answer_behind.set(self.answer_rev.reveals_child());
+            }
             self.answer_rev.set_reveal_child(false);
             self.transcript_rev.set_reveal_child(true);
             self.scroll_transcript_down();
         } else if !self.collapsed.get() {
             self.answer_rev.set_reveal_child(self.answer_behind.get());
+        }
+        for r in [&self.answer_rev, &self.transcript_rev] {
+            r.set_transition_duration(120);
         }
     }
 
@@ -1979,7 +2045,7 @@ impl Ui {
     }
 
     fn scroll(self: &Rc<Self>, dir: Direction) {
-        let full = self.full_transcript.get();
+        let full = self.showing.get() != Lines::Last;
         if !full && dir == Direction::Up && self.scroll_back((self.answer_scroll.vadjustment().page_size() * 0.8).max(200.0)) {
             return;
         }
@@ -2010,7 +2076,7 @@ impl Ui {
             Key::r | Key::R if ctrl => self.send(EngineCmd::Clear),
             Key::k | Key::K if ctrl => self.toggle_palette(),
             Key::p | Key::P if ctrl => self.send(EngineCmd::Pause(Switch::Toggle)),
-            Key::t | Key::T if ctrl => self.set_full_transcript(!self.full_transcript.get()),
+            Key::t | Key::T if ctrl => self.show_lines(self.other(Lines::All)),
             Key::backslash | Key::bar if ctrl && shift => self.send(EngineCmd::Listen(Switch::Toggle)),
             Key::Up | Key::Down if ctrl && shift => self.scroll(if key == Key::Up { Direction::Up } else { Direction::Down }),
             _ => return glib::Propagation::Proceed,
@@ -2371,11 +2437,12 @@ impl Ui {
                     st.lines.insert(at, u.clone());
                     (at, st.lines.len() - 1)
                 };
-                if self.full_transcript.get() {
+                let showing = self.showing.get();
+                if showing != Lines::Last {
                     let adj = self.transcript_scroll.vadjustment();
                     // Follow the conversation unless you've scrolled up.
                     let following = adj.value() + adj.page_size() >= adj.upper() - 40.0;
-                    if at == last {
+                    if showing == Lines::All && at == last {
                         self.transcript_box.append(&line_widget(&u, true));
                         self.transcript_title.set_text(&format!("Transcript · {} lines", last + 1));
                     } else {
@@ -2395,7 +2462,7 @@ impl Ui {
                 self.refresh_status();
             }
             UiEvent::AnswerStart { title, request } => {
-                self.set_full_transcript(false);
+                self.show_lines(Lines::Last);
                 // Asking again (Try again): the question leaves the box again.
                 let again = self.state.borrow().draft.clone().filter(|d| *d == request);
                 if self.ask_entry.text().trim() == request {
@@ -2548,7 +2615,7 @@ impl Ui {
 
     /// Empties the overlay for another session, with its lines if it has any.
     fn reset_session(self: &Rc<Self>, lines: Vec<Utterance>) {
-        self.set_full_transcript(false);
+        self.show_lines(Lines::Last);
         let show = !lines.is_empty();
         let listening = {
             let mut st = self.state.borrow_mut();
@@ -2577,7 +2644,17 @@ impl Ui {
             self.transcript_box.remove(&child);
         }
         let st = self.state.borrow();
-        let full = self.full_transcript.get();
+        let showing = self.showing.get();
+        self.transcript_box.set_spacing(if showing == Lines::Questions { 8 } else { 1 });
+        if showing == Lines::Questions {
+            let asked = questions_in(&st.lines);
+            for q in &asked {
+                self.transcript_box.append(&question_widget(q));
+            }
+            self.transcript_title.set_text(&format!("Questions asked · {}", asked.len()));
+            return;
+        }
+        let full = showing == Lines::All;
         let from = if full { 0 } else { st.lines.len().saturating_sub(TRANSCRIPT_LINES) };
         for u in &st.lines[from..] {
             self.transcript_box.append(&line_widget(u, full));
@@ -2663,11 +2740,8 @@ impl Ui {
             Command::Voice(sw) => self.voice(sw),
             Command::Pause(sw) => self.send(EngineCmd::Pause(sw)),
             Command::Resume(id) => self.send(EngineCmd::Resume(id)),
-            Command::Transcript(sw) => self.set_full_transcript(match sw {
-                Switch::On => true,
-                Switch::Off => false,
-                Switch::Toggle => !self.full_transcript.get(),
-            }),
+            Command::Transcript(sw) => self.show_lines(self.switched(Lines::All, sw)),
+            Command::Questions(sw) => self.show_lines(self.switched(Lines::Questions, sw)),
             Command::Palette => self.toggle_palette(),
             Command::Retry => {
                 self.show();

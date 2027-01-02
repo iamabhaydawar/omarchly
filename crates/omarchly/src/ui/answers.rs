@@ -2,7 +2,7 @@
 //! answer brings in the ones before it, a few at a time. Until then only the
 //! newest is there, so the overlay stays as small as that answer.
 
-use super::{button, label, markdown_box, wrap, Ui};
+use super::{button, label, markdown_box, wrap, Lines, Ui};
 use gtk::glib;
 use gtk::prelude::*;
 use omarchly_core::session::Exchange;
@@ -118,7 +118,7 @@ impl Ui {
             wheel.connect_scroll(move |c, _, dy| {
                 // Menus open over the panel pass their scrolling on to it.
                 let ours = c.current_event().and_then(|e| e.surface()) == u.win().surface();
-                if dy >= 0.0 || !ours || u.full_transcript.get() || u.answer_rev.reveals_child() != open {
+                if dy >= 0.0 || !ours || u.showing.get() != Lines::Last || u.answer_rev.reveals_child() != open {
                     return glib::Propagation::Proceed;
                 }
                 let by = if c.unit() == gtk::gdk::ScrollUnit::Wheel { -dy * 90.0 } else { -dy };

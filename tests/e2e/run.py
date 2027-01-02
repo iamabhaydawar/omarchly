@@ -19,7 +19,7 @@ BURSTS = 5
 LAST_WORD = 1 + 2.5 * (BURSTS - 1) + 1.5  # when the last burst ends
 
 
-def service(limited=(), dropped=(), delay=0.5, broke=False):
+def service(limited=(), dropped=(), delay=0.5, broke=False, says="The {} point is about {} things."):
     """The AI: transcribes tones, answers questions, and fails on request."""
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -61,7 +61,7 @@ def service(limited=(), dropped=(), delay=0.5, broke=False):
                 return self.connection.close()
             time.sleep(delay)
             heard = word(body)
-            self.reply(200, json.dumps({"text": f"The {heard} point is about {heard} things."}).encode())
+            self.reply(200, json.dumps({"text": says.format(heard, heard)}).encode())
 
     s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     s.daemon_threads, s.lock, s.calls, s.chats = True, threading.Lock(), 0, []
@@ -362,6 +362,23 @@ def earlier_answers_scroll_back(world):
         assert "number 12?" in w.ui("tree")
         problems = [l for l in (w.dir / "app.log").read_text().splitlines() if re.search(r"CRITICAL|panicked", l)]
         assert not problems, "\n".join(problems[:5])
+
+
+def questions_are_listed(world):
+    with world(says="Let's move on. How would you explain the {} point? Take your time.") as w:
+        w.do("show")
+        w.do("ask", "Why did sales fall?")
+        wait_for("the answer", lambda: "[main reason]" in w.ui("tree"))
+        w.ui("click", "Questions")
+        wait_for("why there are none", lambda: "No questions heard yet" in w.ui("tree"))
+        w.listen()
+        wait_for("a line", lambda: json.loads(w.do("status"))["transcript_lines"] >= 1)
+        w.ui("click", "Questions")
+        listed = lambda: int((re.search(r"Questions asked · (\d+)", w.ui("tree")) or [0, 0])[1])
+        first = wait_for("the list", listed)
+        wait_for("new ones joining it", lambda: listed() > first, 15)
+        w.ui("click", "Questions")
+        wait_for("the answer again", lambda: not listed() and "[main reason]" in w.ui("tree"))
 
 
 def deleted_session_stays_deleted(world):

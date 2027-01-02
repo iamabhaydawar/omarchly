@@ -338,6 +338,7 @@ window.omarchly-window, window.omarchly-across {{ background: transparent; box-s
 .transcript, .answer, .settings {{ margin-top: {gap}px; padding-top: {gap}px; border-top: 1px solid {line}; }}
 .transcript label {{ color: {muted}; font-size: {small}px; }}
 .transcript label.them {{ color: {fg}; }}
+.transcript label.question {{ font-size: {body}px; }}
 .transcript label.answer-title {{ color: {accent}; font-size: {title}px; }}
 .palette {{ margin-bottom: {gap}px; padding-bottom: {gap}px; border-bottom: 1px solid {line}; }}
 .palette list.palette-list {{ background-image: none; background-color: transparent; }}

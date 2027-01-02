@@ -18,13 +18,15 @@ With the mouse, drag the overlay by its bar: the logo, the buttons or the space 
 
 Scroll up past the top of an answer (wheel, touchpad, or **↑ earlier answers**) to read the session's earlier questions and answers. **↓ Latest** goes back to the newest; so does asking something new. If you closed the answer with ✕, scrolling up over the panel opens it again.
 
+**Questions**, after Recap, lists what the interviewer has asked so far, with times; click it again or ✕ to go back to the answer.
+
 Inside the overlay: Esc closes or hides it, Ctrl+Enter assists, Ctrl+R starts a new session, Ctrl+K opens the command palette, Ctrl+P pauses or resumes, Ctrl+T shows the whole transcript, Ctrl+Shift+\ toggles listening, Ctrl+arrows move it (also while you type, and on to the next monitor), Ctrl+Shift+Up/Down scroll the answer, and up past its top the earlier ones. Right-click **Screen** (in **⋯**) to pick a region. Drop files on the overlay to attach them. **⋯** shows the model, mode, files, Screen, notes, new session and settings.
 
 Everything is also a command, so you can bind your own keys or script it:
 
 ```
 omarchly [toggle|show|hide|assist|ask [text]|screen [--region] [text]|say|followups|recap|notes|
-          listen [on|off]|pause [on|off]|resume [id]|transcript [on|off]|palette|retry|voice [start|stop]|reasoning [on|off]|humanize [on|off]|websearch [on|off]|personality <name>|model <ref>|models|attach <file>...|
+          listen [on|off]|pause [on|off]|resume [id]|transcript [on|off]|questions [on|off]|palette|retry|voice [start|stop]|reasoning [on|off]|humanize [on|off]|websearch [on|off]|personality <name>|model <ref>|models|attach <file>...|
           detach [name]|mode <name>|move <dir>|scroll <dir>|clear|stop|dashboard [page]|detectable [on|off]|clickthrough [on|off]|panic|settings|reload|status|quit|
           doctor|config-path]
 ```

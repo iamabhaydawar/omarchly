@@ -46,6 +46,7 @@ Omarchly is an independent project and isn't affiliated with Cluely. It contains
 | Scroll back to earlier answers | ✅ | scroll up past the top of an answer: every earlier question and answer of the session, each with its own Copy; **↓ Latest** goes back. A resumed session brings its answers along |
 | Mic + system-audio transcript | ✅ | PipeWire: mic as "You", default output monitor as "Them"; speech detection, Whisper (Groq, OpenAI, any compatible server, or local whisper.cpp), or the optional [offline helper](docs/offline.md), which can also take over when the online service fails |
 | Live transcript in the overlay | ✅ | the last three lines, with mic/call level meters; the transcript button or Ctrl+T shows all of it with times |
+| Questions asked so far | ✅ | the **Questions** button after Recap, or `omarchly questions`: only what the interviewer asked, with times. In person, where only the microphone hears, every question it heard |
 | Pause and resume audio | ✅ | the pause button on the pill, Ctrl+P, `omarchly pause`; the session stays open and never idles out |
 | Resume a finished session | ✅ | Resume session on its page, or `omarchly resume [id]`: transcript, answers, clock and meeting come back, and new lines are added to the same file |
 | Command palette | ✅ | the search button on the pill, Ctrl+K, `omarchly palette`: actions, modes, styles, models, settings and sessions, or ask what you typed |
