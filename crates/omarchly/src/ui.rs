@@ -6,13 +6,14 @@ use crate::dashboard::Dashboard;
 use crate::drag::{screen_of, Movable};
 use crate::engine::{AttachInfo, Detach, EngineCmd, ScreenUse, UiEvent};
 use crate::palette::{CommandPalette, Focus, Item};
-use crate::{drag, hyprland, layer_shell, paths};
+use crate::{drag, hyprland, layer_shell, paths, pictures};
 use gtk::glib;
 use gtk::prelude::*;
 use omarchly_core::cli::{Command, Direction, Switch};
 use omarchly_core::config::{Config, OverlayDuringCapture, ShareAction, SttProvider};
 use omarchly_core::markdown::{self, Block};
 use omarchly_core::models::Profile;
+use omarchly_core::picture::Kind;
 use omarchly_core::prompts::{Action, Mode};
 use omarchly_core::theme;
 use omarchly_core::transcript::{questions as questions_in, format_clock, Speaker, Utterance};
@@ -42,6 +43,7 @@ const ICON_SAY: &str = "\u{f075}";
 const ICON_FOLLOWUPS: &str = "\u{f0e6}";
 const ICON_RECAP: &str = "\u{f021}";
 const ICON_QUESTIONS: &str = "\u{f059}";
+const ICON_LIVE: &str = "\u{f0e7}";
 const ICON_SEND: &str = "\u{f1d8}";
 const ICON_SCREEN: &str = "\u{f108}";
 const ICON_NOTES: &str = "\u{f15c}";
@@ -103,11 +105,19 @@ struct State {
 
 pub struct Ui {
     app: gtk::Application,
-    /// The overlay's window: a normal window, or a private layer surface
-    /// while undetectable (see [`Ui::apply_privacy`]).
+    /// The overlay's window: a normal window, or a layer surface while
+    /// undetectable or leaving the keyboard alone (see [`Ui::apply_privacy`]).
     window: RefCell<gtk::ApplicationWindow>,
+    /// Whether it is a layer surface.
+    layer: Cell<bool>,
+    /// Whether it is undetectable; always a layer surface then.
     private: Cell<bool>,
-    /// Where a private overlay was moved from top-centre.
+    /// With "Avoid stealing focus": the overlay has the keyboard for now, and
+    /// when a key was last pressed in it.
+    holds_keys: Cell<bool>,
+    keys_used: Cell<Instant>,
+    pointer: gtk::EventControllerMotion,
+    /// Where a layer-surface overlay was moved from top-centre.
     private_offset: Cell<(i32, i32)>,
     /// The monitor it was moved to, until it is hidden.
     private_screen: RefCell<Option<gtk::gdk::Monitor>>,
@@ -140,6 +150,8 @@ pub struct Ui {
     capture_plugin: Cell<Option<bool>>,
     /// Smart: the reasoning model (on) or the fast one (off), as on Cluely.
     smart_btn: gtk::Button,
+    /// Live answers on or off.
+    live_btn: gtk::Button,
     /// The answer style (personality) menu, and the styles it lists.
     style_dd: gtk::DropDown,
     suppress_style: Cell<bool>,
@@ -375,9 +387,14 @@ fn first_key(key: gtk::gdk::Key, mods: gtk::gdk::ModifierType) -> Option<FirstKe
     })
 }
 
-/// The overlay's window. A private one is a layer surface over everything,
-/// that takes the keyboard when clicked, placed on map by `place_private`.
-fn overlay_window(app: &gtk::Application, width: i32, private: bool) -> gtk::ApplicationWindow {
+/// How long an overlay that avoids stealing focus keeps the keyboard with no
+/// key pressed and the mouse elsewhere.
+const KEYS_IDLE: Duration = Duration::from_secs(8);
+
+/// The overlay's window. With `layer`, a namespace and when to take the
+/// keyboard, it is a layer surface over everything, placed on map by
+/// `place_private`.
+fn overlay_window(app: &gtk::Application, width: i32, layer: Option<(&str, layer_shell::Keyboard)>) -> gtk::ApplicationWindow {
     let window = gtk::ApplicationWindow::builder()
         .application(app)
         .title(omarchly_core::WINDOW_TITLE)
@@ -386,8 +403,8 @@ fn overlay_window(app: &gtk::Application, width: i32, private: bool) -> gtk::App
         .default_width(width)
         .css_classes(["omarchly-window"])
         .build();
-    if private {
-        layer_shell::init(&window, layer_shell::Layer::Overlay, layer_shell::Keyboard::OnDemand);
+    if let Some((namespace, keyboard)) = layer {
+        layer_shell::init(&window, namespace, layer_shell::Layer::Overlay, keyboard);
         layer_shell::set_anchor(&window, layer_shell::Edge::Top, true);
     }
     window
@@ -397,7 +414,7 @@ impl Ui {
     pub fn new(app: &gtk::Application, cmd: async_channel::Sender<EngineCmd>, tray: tokio::sync::watch::Sender<Option<TrayState>>) -> Rc<Ui> {
         let config = Config::default();
         let private = config.privacy.hide_from_screen_share && layer_shell::supported();
-        let window = overlay_window(app, config.ui.width, private);
+        let window = overlay_window(app, config.ui.width, private.then_some((layer_shell::PRIVATE_NAMESPACE, layer_shell::Keyboard::OnDemand)));
 
         // The pill above the panel, as on Cluely: the logo opens the
         // dashboard, Hide folds the panel away (the pill stays), and the
@@ -497,7 +514,7 @@ impl Ui {
             bar.append(b);
         }
         // Apart from the others: it looks back instead of asking the AI.
-        let questions_btn = action_btn(ICON_QUESTIONS, "Questions", "What the interviewer has asked so far");
+        let questions_btn = action_btn(ICON_QUESTIONS, "Questions", "What the others have asked so far");
         questions_btn.set_margin_start(18);
         bar.append(&questions_btn);
         panel.append(&bar);
@@ -628,6 +645,9 @@ impl Ui {
         let ask_bottom = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         let smart_btn = button("Smart", "");
         smart_btn.add_css_class("smart");
+        let live_btn = button(&format!("{ICON_LIVE}  Live"), "");
+        live_btn.add_css_class("smart");
+        live_btn.update_property(&[gtk::accessible::Property::Label("Live answers")]);
         let style_dd = gtk::DropDown::from_strings(&["Default"]);
         style_dd.set_tooltip_text(Some("Answer style: how answers sound, in any mode (your own in Settings > Profile)"));
         style_dd.set_focus_on_click(false);
@@ -647,7 +667,7 @@ impl Ui {
         let send_btn = button(ICON_SEND, "Send (Enter)");
         send_btn.add_css_class("send");
         send_btn.update_property(&[gtk::accessible::Property::Label("Send")]);
-        for w in [smart_btn.upcast_ref::<gtk::Widget>(), style_dd.upcast_ref(), tools_btn.upcast_ref(), spacer.upcast_ref(), detect_btn.upcast_ref(), ask_screen.upcast_ref(), voice_btn.upcast_ref(), send_btn.upcast_ref()] {
+        for w in [smart_btn.upcast_ref::<gtk::Widget>(), live_btn.upcast_ref(), style_dd.upcast_ref(), tools_btn.upcast_ref(), spacer.upcast_ref(), detect_btn.upcast_ref(), ask_screen.upcast_ref(), voice_btn.upcast_ref(), send_btn.upcast_ref()] {
             ask_bottom.append(w);
         }
         ask_card.append(&ask_bottom);
@@ -665,7 +685,11 @@ impl Ui {
             app: app.clone(),
             _hold: app.hold(),
             window: RefCell::new(window),
+            layer: Cell::new(private),
             private: Cell::new(private),
+            holds_keys: Cell::new(false),
+            keys_used: Cell::new(Instant::now()),
+            pointer: gtk::EventControllerMotion::new(),
             private_offset: Cell::new((0, 0)),
             private_screen: RefCell::new(None),
             cmd,
@@ -685,6 +709,7 @@ impl Ui {
             stealth_badge,
             capture_plugin: Cell::new(None),
             smart_btn,
+            live_btn,
             style_dd,
             suppress_style: Cell::new(false),
             personalities: RefCell::new(omarchly_core::prompts::builtin_personalities()),
@@ -821,6 +846,8 @@ impl Ui {
         let u = ui.clone();
         ui.smart_btn.connect_clicked(move |_| u.send(EngineCmd::SetReasoning(Switch::Toggle)));
         let u = ui.clone();
+        ui.live_btn.connect_clicked(move |_| u.set_live(Switch::Toggle));
+        let u = ui.clone();
         ui.tools_btn.connect_clicked(move |_| {
             u.tools_open.set(!u.tools_open.get());
             u.sync_tools();
@@ -840,7 +867,7 @@ impl Ui {
         click.set_propagation_phase(gtk::PropagationPhase::Capture);
         let u = ui.clone();
         click.connect_pressed(move |_, _, _, _| {
-            if !u.ask_entry.has_focus() {
+            if !u.ask_entry.has_focus() || (u.leaves_keys() && !u.holds_keys.get()) {
                 u.open_ask();
             }
         });
@@ -861,6 +888,18 @@ impl Ui {
         ui.ask_entry.add_controller(keys);
         let u = ui.clone();
         ui.models.connect_pick(move |p| u.send(EngineCmd::SetModel(p.reference.clone())));
+        // Its search needs the keyboard, which a click doesn't bring then.
+        let u = ui.clone();
+        ui.models.connect_open(move |open| {
+            if !u.leaves_keys() {
+                return;
+            }
+            if open {
+                u.take_focus();
+            } else if !u.palette.is_open() {
+                u.return_focus();
+            }
+        });
         let u = ui.clone();
         ui.models.connect_setup(move |_| u.open_dashboard(Some("models")));
         let u = ui.clone();
@@ -1001,7 +1040,7 @@ impl Ui {
                 // Which monitor it is on is only known a moment after it
                 // appears, and that decides where on it the overlay goes.
                 surface.connect_enter_monitor(move |_, _| {
-                    if on_enter.private.get() && on_enter.private_screen.borrow().is_none() {
+                    if on_enter.layer.get() && on_enter.private_screen.borrow().is_none() {
                         on_enter.place_private();
                         on_enter.win().queue_draw();
                     }
@@ -1011,7 +1050,7 @@ impl Ui {
         });
         let u = self.clone();
         w.connect_map(move |_| {
-            if u.private.get() {
+            if u.layer.get() {
                 u.place_private();
                 return;
             }
@@ -1032,6 +1071,7 @@ impl Ui {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let u = self.clone();
         keys.connect_key_pressed(move |_, key, _, mods| {
+            u.keys_used.set(Instant::now());
             match first_key(key, mods) {
                 Some(FirstKey::Move(dx, dy)) => u.nudge(dx, dy),
                 Some(FirstKey::Hide) => u.hide(),
@@ -1040,6 +1080,10 @@ impl Ui {
             glib::Propagation::Stop
         });
         w.add_controller(keys);
+        if let Some(old) = self.pointer.widget() {
+            old.remove_controller(&self.pointer);
+        }
+        w.add_controller(self.pointer.clone());
     }
 
     /// Click-through: an empty input region, so Hyprland sends the mouse to
@@ -1193,19 +1237,30 @@ impl Ui {
     /// to private layer surfaces: out of the dock, the workspace indicators,
     /// the window switcher and screen-share pickers' window lists, and left
     /// out of window, tab and workspace shares. Detectable puts them back
-    /// in normal windows. The widgets move across, so nothing is lost: not
-    /// the conversation, the answer, the model or a half-typed question.
+    /// in normal windows, except that an overlay that leaves the keyboard
+    /// alone has to stay a layer surface. The widgets move across, so nothing
+    /// is lost: not the conversation, the answer, the model or a half-typed
+    /// question.
     fn apply_privacy(self: &Rc<Self>, hidden: bool) {
-        let private = hidden && layer_shell::supported();
-        if self.private.get() != private {
+        let supported = layer_shell::supported();
+        let private = hidden && supported;
+        let layer = private || (supported && self.state.borrow().config.ui.avoid_focus);
+        if self.private.get() == private && self.layer.get() == layer {
+            if layer && !self.holds_keys.get() {
+                layer_shell::set_keyboard(&self.win(), self.resting());
+            }
+        } else {
             let old = self.win();
             let visible = old.is_visible();
             let child = old.child();
             old.set_child(None::<&gtk::Widget>);
             let width = self.state.borrow().config.ui.width;
-            let new = overlay_window(&self.app, width, private);
+            let namespace = if private { layer_shell::PRIVATE_NAMESPACE } else { layer_shell::NAMESPACE };
+            let new = overlay_window(&self.app, width, layer.then(|| (namespace, self.resting())));
             new.set_child(child.as_ref());
             self.private.set(private);
+            self.layer.set(layer);
+            self.holds_keys.set(false);
             self.private_offset.set((0, 0));
             self.private_screen.take();
             *self.window.borrow_mut() = new.clone();
@@ -1257,7 +1312,7 @@ impl Ui {
 
     /// Moves the overlay by (dx, dy).
     fn nudge(&self, dx: i32, dy: i32) {
-        if self.private.get() {
+        if self.layer.get() {
             let (x, y) = self.private_offset.get();
             self.private_offset.set((x + dx, y + dy));
             self.place_private();
@@ -1297,7 +1352,7 @@ impl Ui {
     /// Checks the window's position shortly after its size changes,
     /// a few times a frame at most while a panel slides open.
     fn schedule_keep_top(self: &Rc<Self>) {
-        if self.private.get() || !hyprland::running() || self.keep_top_pending.replace(true) {
+        if self.layer.get() || !hyprland::running() || self.keep_top_pending.replace(true) {
             return;
         }
         let u = self.clone();
@@ -1374,6 +1429,52 @@ impl Ui {
         self.notify(if on { "Humanize on: answers sound like a person." } else { "Humanize off: answers come as the model writes them." }, false);
     }
 
+    /// Live answers: a reply by itself when someone in the meeting asks.
+    fn set_live(&self, sw: Switch) {
+        let on = match sw {
+            Switch::On => true,
+            Switch::Off => false,
+            Switch::Toggle => !self.state.borrow().config.assistant.auto_assist,
+        };
+        self.state.borrow_mut().config.assistant.auto_assist = on;
+        self.render_live();
+        self.send(EngineCmd::SaveConfig(vec![("assistant".into(), "auto_assist".into(), on.to_string())]));
+        let listening = self.state.borrow().listening;
+        self.notify(
+            match (on, listening) {
+                (true, true) => "Live answers on: when someone asks something, a reply appears here.",
+                (true, false) => "Live answers on. Start a session, and when someone asks something, a reply appears here.",
+                _ => "Live answers off.",
+            },
+            false,
+        );
+    }
+
+    fn render_live(&self) {
+        let on = self.state.borrow().config.assistant.auto_assist;
+        self.live_btn.set_tooltip_text(Some(if on {
+            "Live answers are on: when someone in the meeting asks something, a reply appears by itself. Click to turn them off."
+        } else {
+            "Live answers: suggest a reply by itself when someone in the meeting asks something (omarchly live)"
+        }));
+        if on {
+            self.live_btn.add_css_class("active");
+        } else {
+            self.live_btn.remove_css_class("active");
+        }
+    }
+
+    fn toggle_avoid_focus(self: &Rc<Self>) {
+        let on = !self.state.borrow().config.ui.avoid_focus;
+        // The saved settings come back and change the window.
+        self.send(EngineCmd::SaveConfig(vec![("ui".into(), "avoid_focus".into(), on.to_string())]));
+        if !on {
+            self.notify("Clicking Omarchly takes the keyboard again, like any window.", false);
+        } else if layer_shell::supported() {
+            self.notify("Clicking Omarchly now leaves the keyboard with the window you're in. It takes it only while you type in it.", false);
+        }
+    }
+
     fn set_web_search(&self, sw: Switch) {
         let on = match sw {
             Switch::On => true,
@@ -1405,6 +1506,10 @@ impl Ui {
             self.chips_rev.set_reveal_child(!st.attachments.is_empty());
             self.transcript_rev.set_reveal_child(st.listening || !st.lines.is_empty());
             self.idle_rev.set_reveal_child(st.idle_deadline.is_some());
+            // One may have come by itself in the meantime.
+            if self.showing.get() == Lines::Last {
+                self.answer_rev.set_reveal_child(st.answering || !st.answer_text.trim().is_empty());
+            }
         }
         if !self.win().is_visible() {
             // It opens on the monitor in use, like a normal window.
@@ -1434,6 +1539,9 @@ impl Ui {
             self.win().set_visible(false);
         } else {
             self.collapse();
+        }
+        if self.holds_keys.get() {
+            self.let_go();
         }
         self.sync_tray();
     }
@@ -1555,13 +1663,59 @@ impl Ui {
         self.send(EngineCmd::Act { action, screen });
     }
 
+    /// "Avoid stealing focus" is on, and the overlay is the kind of window
+    /// that can do it: clicks don't bring it the keyboard.
+    fn leaves_keys(&self) -> bool {
+        self.layer.get() && self.state.borrow().config.ui.avoid_focus
+    }
+
+    /// When a layer-surface overlay you aren't typing in takes the keyboard.
+    fn resting(&self) -> layer_shell::Keyboard {
+        if self.state.borrow().config.ui.avoid_focus {
+            layer_shell::Keyboard::Never
+        } else {
+            layer_shell::Keyboard::OnDemand
+        }
+    }
+
+    fn let_go(&self) {
+        GtkWindowExt::set_focus(&self.win(), None::<&gtk::Widget>);
+        self.return_focus();
+    }
+
+    /// Gives the keyboard back by itself when you've gone back to your call
+    /// without sending: the mouse is off the overlay and no key was pressed
+    /// for a while. What was typed stays in the box.
+    fn watch_keys(self: &Rc<Self>) {
+        let u = Rc::downgrade(self);
+        glib::timeout_add_local(Duration::from_secs(1), move || {
+            let Some(u) = u.upgrade().filter(|u| u.holds_keys.get()) else { return glib::ControlFlow::Break };
+            let used = u.keys_used.get().max(u.voice_last_change.get());
+            let busy = u.pointer.contains_pointer() || u.voice_active.get() || u.models.is_open();
+            if busy || used.elapsed() < KEYS_IDLE {
+                return glib::ControlFlow::Continue;
+            }
+            if u.palette.is_open() {
+                u.close_palette(Focus::Return);
+            } else {
+                u.let_go();
+            }
+            glib::ControlFlow::Break
+        });
+    }
+
     /// Takes keyboard focus from whatever app has it, remembering it.
-    fn take_focus(&self) {
+    fn take_focus(self: &Rc<Self>) {
         self.show();
-        if self.win().is_active() {
+        if self.leaves_keys() {
+            self.keys_used.set(Instant::now());
+            if !self.holds_keys.replace(true) {
+                self.watch_keys();
+            }
+        } else if self.win().is_active() {
             return;
         }
-        if self.private.get() {
+        if self.layer.get() {
             // A layer surface takes the keyboard by asking for it.
             layer_shell::set_keyboard(&self.win(), layer_shell::Keyboard::Exclusive);
             self.win().present();
@@ -1575,9 +1729,10 @@ impl Ui {
 
     /// Gives focus back to the app that had it before.
     fn return_focus(&self) {
-        if self.private.get() {
+        self.holds_keys.set(false);
+        if self.layer.get() {
             // Hyprland gives the keyboard back to the window that had it.
-            layer_shell::set_keyboard(&self.win(), layer_shell::Keyboard::OnDemand);
+            layer_shell::set_keyboard(&self.win(), self.resting());
             return;
         }
         let prev = self.state.borrow_mut().prev_focus.take();
@@ -1586,7 +1741,7 @@ impl Ui {
         }
     }
 
-    fn open_ask(&self) {
+    fn open_ask(self: &Rc<Self>) {
         let include = self.state.borrow().config.assistant.include_screen;
         self.ask_screen.set_active(include);
         self.ask_rev.set_reveal_child(true);
@@ -1658,8 +1813,8 @@ impl Ui {
         match focus {
             Focus::Return => self.return_focus(),
             Focus::Keep => {}
-            // A private overlay holds the keyboard until it lets go.
-            Focus::Elsewhere if self.private.get() => self.return_focus(),
+            // A layer surface holds the keyboard until it lets go.
+            Focus::Elsewhere if self.layer.get() => self.return_focus(),
             Focus::Elsewhere => self.state.borrow_mut().prev_focus = None,
         }
     }
@@ -1690,7 +1845,7 @@ impl Ui {
             let full = self.showing.get() == Lines::All;
             let label = if full { "Show only the last lines" } else { "Show the whole transcript" };
             add(label.into(), "Ctrl+T", "transcript lines", Focus::Return, Box::new(|u| u.show_lines(u.other(Lines::All))));
-            add("Questions asked so far".into(), "Session", "interviewer previous questions", Focus::Return, Box::new(|u| u.show_lines(Lines::Questions)));
+            add("Questions asked so far".into(), "Session", "previous questions others asked", Focus::Return, Box::new(|u| u.show_lines(Lines::Questions)));
         }
         for (label, hint, words, action, screen) in [
             ("Assist", "Ctrl+Enter", "help now", Action::Assist, ScreenUse::Auto),
@@ -1725,6 +1880,10 @@ impl Ui {
         add(format!("Turn Smart {smart}"), "Toggle", "reasoning think", Focus::Return, Box::new(|u| u.send(EngineCmd::SetReasoning(Switch::Toggle))));
         let human = if st.config.assistant.humanize { "off" } else { "on" };
         add(format!("Turn Humanize {human}"), "Toggle", "humanizer natural human tone ai wording", Focus::Return, Box::new(|u| u.set_humanize(Switch::Toggle)));
+        let live = if st.config.assistant.auto_assist { "off" } else { "on" };
+        add(format!("Turn live answers {live}"), "Toggle", "suggest reply meeting question automatic", Focus::Return, Box::new(|u| u.set_live(Switch::Toggle)));
+        let avoid = if st.config.ui.avoid_focus { "off" } else { "on" };
+        add(format!("Turn \u{201c}avoid stealing focus\u{201d} {avoid}"), "Toggle", "keyboard typing call window", Focus::Return, Box::new(|u| u.toggle_avoid_focus()));
         let web = if st.config.assistant.web_search { "off" } else { "on" };
         add(format!("Turn web search {web}"), "Toggle", "internet online browse google look up", Focus::Return, Box::new(|u| u.set_web_search(Switch::Toggle)));
         add(
@@ -1851,7 +2010,7 @@ impl Ui {
     fn show_lines(&self, lines: Lines) {
         let nothing = match lines {
             Lines::Last => None,
-            Lines::Questions if questions_in(&self.state.borrow().lines).is_empty() => Some("No questions heard yet. They're listed here as the interviewer asks them."),
+            Lines::Questions if questions_in(&self.state.borrow().lines).is_empty() => Some("No questions heard yet. They're listed here as the others ask them."),
             Lines::All if self.state.borrow().lines.is_empty() => Some("Nothing has been transcribed yet."),
             _ => None,
         };
@@ -1928,6 +2087,8 @@ impl Ui {
             return;
         }
         self.voice_active.set(false);
+        // The dictated text lands a moment from now.
+        self.keys_used.set(Instant::now());
         self.voice_btn.remove_css_class("active");
         self.ask_entry.set_placeholder_text(Some(ASK_PLACEHOLDER));
         if let Err(e) = run_shell(&voice_cfg.stop_command) {
@@ -1961,10 +2122,10 @@ impl Ui {
     }
 
     /// Attaches files; `ask` opens the question box so you can ask about them.
-    fn attach(&self, paths: Vec<PathBuf>, ask: bool) {
+    fn attach(self: &Rc<Self>, paths: Vec<PathBuf>, ask: bool) {
         self.show();
         self.send(EngineCmd::Attach(paths));
-        if ask && !self.ask_entry.has_focus() {
+        if ask && !self.ask_entry.has_focus() && !self.leaves_keys() {
             self.open_ask();
         }
     }
@@ -1982,7 +2143,10 @@ impl Ui {
         let filters = gio::ListStore::new::<gtk::FileFilter>();
         filters.append(&filter);
         let dialog = gtk::FileDialog::builder().title("Attach files").modal(true).filters(&filters).build();
-        self.take_focus();
+        // The dialog is a window of its own, and gets the keyboard itself.
+        if !self.leaves_keys() {
+            self.take_focus();
+        }
         let u = self.clone();
         dialog.open_multiple(Some(&self.win()), None::<&gio::Cancellable>, move |res| {
             let Ok(list) = res else { return };
@@ -2176,6 +2340,7 @@ impl Ui {
             }
         }
         self.css.load_from_string(&theme::css(&palette, &ui_cfg, &shell));
+        crate::pictures::set_look(&palette, theme::text_px(&ui_cfg, &shell), ui_cfg.width);
         let color = |hex: &str| gtk::gdk::RGBA::parse(hex).unwrap_or(gtk::gdk::RGBA::WHITE);
         self.mark_colors.set((color(&palette.accent), color(&palette.bright_foreground)));
         self.mark.queue_draw();
@@ -2207,6 +2372,7 @@ impl Ui {
             | UiEvent::SessionReply { error: Some(e), .. }
             | UiEvent::HistoryReply { error: Some(e), .. }
             | UiEvent::MeetingBrief { error: Some(e), .. }
+            | UiEvent::LookingUp { error: Some(e), .. }
             | UiEvent::GoogleAccount { error: Some(e), .. }
             | UiEvent::Meetings { result: Err(e), .. } => (Level::Error, e.clone()),
             UiEvent::Practice(v) if v.error.is_some() => (Level::Error, v.error.clone().unwrap_or_default()),
@@ -2243,6 +2409,7 @@ impl Ui {
                 let labels: Vec<String> = modes.iter().map(|m| m.label.clone()).collect();
                 let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
                 let hidden = config.privacy.hide_from_screen_share;
+                let cant_avoid = config.ui.avoid_focus && !self.state.borrow().config.ui.avoid_focus && !layer_shell::supported();
                 self.panel.set_size_request(config.ui.width.max(360), -1);
                 self.answer_scroll.set_max_content_height(config.ui.max_answer_height.max(120));
                 {
@@ -2270,6 +2437,10 @@ impl Ui {
                 let click = self.state.borrow().config.privacy.click_through;
                 self.set_click_through(if click { Switch::On } else { Switch::Off }, false);
                 self.render_detectable();
+                self.render_live();
+                if cant_avoid {
+                    self.notify("Avoid stealing focus needs a desktop with layer surfaces, such as Hyprland. Here, clicking Omarchly still takes the keyboard.", true);
+                }
                 if let Some(w) = warning {
                     self.notify(&w, true);
                 }
@@ -2343,6 +2514,11 @@ impl Ui {
                     d.set_meetings(linked, result.clone(), past.clone());
                 }
                 *self.meetings.borrow_mut() = Some(UiEvent::Meetings { linked, result, past });
+            }
+            UiEvent::LookingUp { id, done, error } => {
+                if let Some(d) = self.dash() {
+                    d.set_looking_up(&id, done, error.as_deref());
+                }
             }
             UiEvent::MeetingBrief { id, text, done, error } => {
                 if done {
@@ -2466,6 +2642,8 @@ impl Ui {
                 self.refresh_status();
             }
             UiEvent::AnswerStart { title, request } => {
+                // One you didn't ask for doesn't bring back a hidden overlay.
+                let by_itself = title == "Live answer";
                 self.show_lines(Lines::Last);
                 // Asking again (Try again): the question leaves the box again.
                 let again = self.state.borrow().draft.clone().filter(|d| *d == request);
@@ -2486,8 +2664,10 @@ impl Ui {
                 self.stop_btn.set_visible(true);
                 let placeholder = label("…", &["answer-meta"]);
                 self.answer_body.append(&placeholder);
-                self.answer_rev.set_reveal_child(true);
-                self.show();
+                self.answer_rev.set_reveal_child(!(by_itself && self.collapsed.get()));
+                if !by_itself {
+                    self.show();
+                }
             }
             UiEvent::AnswerScreen(jpeg) => self.set_shot(jpeg),
             UiEvent::AnswerModel(m) => self.answered_by(m),
@@ -2745,6 +2925,7 @@ impl Ui {
             Command::Pause(sw) => self.send(EngineCmd::Pause(sw)),
             Command::Resume(id) => self.send(EngineCmd::Resume(id)),
             Command::Transcript(sw) => self.show_lines(self.switched(Lines::All, sw)),
+            Command::Live(sw) => self.set_live(sw),
             Command::Questions(sw) => self.show_lines(self.switched(Lines::Questions, sw)),
             Command::Palette => self.toggle_palette(),
             Command::Retry => {
@@ -2825,6 +3006,9 @@ impl Ui {
                     "running": true,
                     "visible": self.win().is_visible(),
                     "private": self.private.get(),
+                    "avoid_focus": self.leaves_keys(),
+                    "has_keyboard": self.win().is_active(),
+                    "live_answers": st.config.assistant.auto_assist,
                     "click_through": self.click_through.get(),
                     "screen_captures": self.screen_captures.get(),
                     "capture_plugin": hyprland::capture_plugin_loaded(),
@@ -2856,6 +3040,9 @@ impl Ui {
         if self.voice_active.get() {
             self.voice(Switch::Off);
         }
+        if let Some(d) = self.dash() {
+            d.save_notes_now();
+        }
         let (ack_tx, ack_rx) = async_channel::bounded(1);
         self.send(EngineCmd::Quit(ack_tx));
         let app = self.app.clone();
@@ -2885,8 +3072,8 @@ impl Movable for Ui {
         self.win()
     }
 
-    fn is_private(&self) -> bool {
-        self.private.get()
+    fn is_layer(&self) -> bool {
+        self.layer.get()
     }
 
     fn monitor(&self) -> Option<gtk::gdk::Monitor> {
@@ -2931,9 +3118,10 @@ impl Movable for Ui {
             layer_shell::set_keyboard(&w, layer_shell::Keyboard::Never);
         }
         layer_shell::set_monitor(&w, Some(monitor));
+        let resting = self.resting();
         glib::timeout_add_local_once(Duration::from_millis(300), move || {
             if !typing {
-                layer_shell::set_keyboard(&w, layer_shell::Keyboard::OnDemand);
+                layer_shell::set_keyboard(&w, resting);
             } else if w.is_visible() && !w.is_active() {
                 layer_shell::set_keyboard(&w, layer_shell::Keyboard::Exclusive);
             }
@@ -2954,6 +3142,34 @@ fn markup_label(markup: &str, classes: &[&str]) -> gtk::Label {
     l
 }
 
+/// Code in a box with its language and a Copy button.
+fn code_box(lang: &str, code: &str) -> gtk::Box {
+    let b = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    b.add_css_class("md-code");
+    let head = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+    let lang_l = label(if lang.is_empty() { "code" } else { lang }, &["md-code-lang"]);
+    lang_l.set_hexpand(true);
+    let copy = gtk::Button::with_label("Copy");
+    copy.set_focus_on_click(false);
+    let text = code.to_string();
+    copy.connect_clicked(move |btn| btn.clipboard().set_text(&text));
+    head.append(&lang_l);
+    head.append(&copy);
+    let code_l = pictures::code_label(lang, code);
+    code_l.set_xalign(0.0);
+    code_l.set_selectable(true);
+    code_l.set_focus_on_click(false);
+    code_l.add_css_class("code");
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Never)
+        .child(&code_l)
+        .build();
+    b.append(&head);
+    b.append(&scroll);
+    b
+}
+
 fn block_widget(block: &Block) -> gtk::Widget {
     match block {
         Block::Heading { level, markup } => markup_label(markup, &[&format!("md-h{}", level.min(&4))]).upcast(),
@@ -2970,31 +3186,12 @@ fn block_widget(block: &Block) -> gtk::Widget {
             row.append(&body);
             row.upcast()
         }
-        Block::Code { lang, code } => {
-            let b = gtk::Box::new(gtk::Orientation::Vertical, 2);
-            b.add_css_class("md-code");
-            let head = gtk::Box::new(gtk::Orientation::Horizontal, 4);
-            let lang_l = label(if lang.is_empty() { "code" } else { lang }, &["md-code-lang"]);
-            lang_l.set_hexpand(true);
-            let copy = gtk::Button::with_label("Copy");
-            copy.set_focus_on_click(false);
-            let text = code.clone();
-            copy.connect_clicked(move |btn| btn.clipboard().set_text(&text));
-            head.append(&lang_l);
-            head.append(&copy);
-            let code_l = gtk::Label::new(Some(code));
-            code_l.set_xalign(0.0);
-            code_l.set_selectable(true);
-            code_l.set_focus_on_click(false);
-            code_l.add_css_class("code");
-            let scroll = gtk::ScrolledWindow::builder()
-                .hscrollbar_policy(gtk::PolicyType::Automatic)
-                .vscrollbar_policy(gtk::PolicyType::Never)
-                .child(&code_l)
-                .build();
-            b.append(&head);
-            b.append(&scroll);
-            b.upcast()
+        Block::Code { lang, code } => code_box(lang, code).upcast(),
+        Block::Diagram { source } => pictures::picture(Kind::Diagram, source, code_box("mermaid", source)),
+        Block::Formula { tex } => {
+            let plain = label(tex, &["code"]);
+            wrap(&plain);
+            pictures::picture(Kind::Formula, tex, plain)
         }
         Block::Table { rows } => {
             let grid = gtk::Grid::builder().column_spacing(2).row_spacing(2).build();

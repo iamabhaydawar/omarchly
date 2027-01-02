@@ -5,6 +5,7 @@
 //! app gets from `pdftotext` and stores in `text` (Claude reads PDFs
 //! natively and doesn't need it).
 
+use crate::retrieve::{self, Query};
 use base64::Engine as _;
 use std::collections::HashMap;
 use std::io::{Cursor, Read};
@@ -15,7 +16,13 @@ pub const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 /// Claude's limit for one image.
 const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
 /// PDFs above this are sent as text only (the request limit is 32 MB).
-const MAX_NATIVE_PDF_BYTES: usize = 24 * 1024 * 1024;
+/// That's all of a request's PDFs together.
+const MAX_NATIVE_PDF_BYTES: usize = 22 * 1024 * 1024;
+/// A longer PDF is sent as the text that matters: every page sent as it is
+/// costs as much as an image, and Claude takes 100 in its smaller windows.
+const MAX_NATIVE_PDF_PAGES: usize = 100;
+/// The least room a file gets, however many there are.
+const MIN_SHARE: usize = 2_000;
 /// Tables longer than this also get a preview (header, sample, statistics)
 /// for when the whole table doesn't fit.
 const PREVIEW_OVER_CHARS: usize = 40_000;
@@ -40,6 +47,8 @@ pub struct Attachment {
     /// The whole readable content: the file itself, sheets as CSV, a Word
     /// document's text, or a PDF's text layer (filled in by the app).
     pub text: Arc<str>,
+    /// A PDF's pages, when its text could be read.
+    pub pages: Option<usize>,
     /// Header, sample rows and per-column statistics, for big tables.
     pub preview: Option<Arc<str>>,
     /// The original bytes as base64, for PDFs and images.
@@ -144,6 +153,7 @@ pub fn parse(id: u64, path: &str, name: &str, bytes: &[u8]) -> Result<Attachment
         media_type: media_type_for(&ext).to_string(),
         size,
         text: Arc::from(""),
+        pages: None,
         preview: None,
         base64: None,
         summary: String::new(),
@@ -223,6 +233,16 @@ pub fn parse(id: u64, path: &str, name: &str, bytes: &[u8]) -> Result<Attachment
         }
     }
     Ok(a)
+}
+
+/// A PDF's text with its page numbers, so an answer can say where it's
+/// from. `pdftotext` ends each page with a form feed.
+pub fn number_pages(text: &str) -> String {
+    let pages: Vec<&str> = text.split_terminator('\u{c}').collect();
+    if pages.len() < 2 || pages.iter().all(|p| p.trim().is_empty()) {
+        return text.replace('\u{c}', "\n");
+    }
+    pages.iter().enumerate().map(|(i, p)| format!("[Page {}]\n{}\n\n", i + 1, p.trim_end())).collect()
 }
 
 fn read_delimited(text: &str, delimiter: u8) -> Vec<Vec<String>> {
@@ -480,74 +500,78 @@ pub struct RenderOptions {
 }
 
 /// Turns attachments into request parts within a character budget. Each
-/// file gets its whole text when it fits; a big table falls back to its
-/// preview and other text to its beginning, with a note saying so.
-pub fn render(atts: &[Attachment], opts: RenderOptions) -> Vec<Part> {
+/// file gets its whole text when it fits. Otherwise a big table falls back
+/// to its preview and the rows that match, and other text to the passages
+/// that matter for the query, with a note saying so.
+pub fn render(atts: &[Attachment], opts: RenderOptions, query: &Query) -> Vec<Part> {
+    // Which PDFs the model reads itself, while there's room in the request.
+    let mut pdf_room = MAX_NATIVE_PDF_BYTES * 4 / 3;
+    let native: Vec<bool> = atts
+        .iter()
+        .map(|a| {
+            let size = a.base64.as_ref().map(|b| b.len());
+            let long = a.pages.unwrap_or(0) > MAX_NATIVE_PDF_PAGES;
+            let readable = !a.text.trim().is_empty();
+            let ok = a.kind == Kind::Pdf && opts.native_pdf && size.is_some_and(|s| s <= pdf_room) && !(long && readable);
+            if ok {
+                pdf_room -= size.unwrap_or(0);
+            }
+            ok
+        })
+        .collect();
+    let lengths: Vec<usize> = atts.iter().zip(&native).map(|(a, native)| if *native { 0 } else { a.text.len() }).collect();
+    let shares = retrieve::shares(&lengths, opts.budget);
+
     let mut parts = Vec::new();
-    let mut left = opts.budget;
-    for a in atts {
+    for ((a, native), share) in atts.iter().zip(native).zip(shares) {
         let title = format!("{} ({})", a.name, a.summary);
         if opts.code_execution && a.analyzable {
             if let Some(id) = &a.file_id {
                 parts.push(Part::Upload { title: title.clone(), file_id: id.clone() });
             }
         }
-        match a.kind {
-            Kind::Image => {
-                if opts.vision {
-                    if let Some(b) = &a.base64 {
-                        parts.push(Part::Image { title, media_type: a.media_type.clone(), base64: b.clone() });
-                    }
-                } else {
-                    parts.push(Part::Text { title, body: "[An image the current model can't see. Switch to a model with vision to use it.]".into() });
-                }
+        let body = match (a.kind, &a.base64) {
+            (Kind::Image, Some(b)) if opts.vision => {
+                parts.push(Part::Image { title, media_type: a.media_type.clone(), base64: b.clone() });
                 continue;
             }
-            Kind::Pdf if opts.native_pdf && a.base64.is_some() => {
-                parts.push(Part::Pdf { title, base64: a.base64.clone().unwrap_or_else(|| Arc::from("")) });
+            (Kind::Image, _) => "[An image the current model can't see. Switch to a model with vision to use it.]".into(),
+            (Kind::Pdf, Some(b)) if native => {
+                parts.push(Part::Pdf { title, base64: b.clone() });
                 continue;
             }
-            _ => {}
-        }
-        let full: &str = &a.text;
-        if a.kind == Kind::Pdf && full.trim().is_empty() {
-            parts.push(Part::Text {
-                title,
-                body: "[This PDF has no text layer Omarchly could read (install poppler for pdftotext, or use Claude, which reads PDFs directly).]".into(),
-            });
-            continue;
-        }
-        let uploaded = opts.code_execution && a.file_id.is_some();
-        let body = if full.len() <= left {
-            full.to_string()
-        } else if let Some(p) = a.preview.as_deref().filter(|p| p.len() <= left.max(4_000)) {
-            let how = if uploaded {
-                "The whole file is in the code execution container; analyze it there for exact answers."
-            } else {
-                "Too large to include whole; this is a preview with statistics computed over every row."
-            };
-            format!("[{how}]\n{p}")
-        } else {
-            let cut = floor_char_boundary(full, left.max(2_000).min(full.len()));
-            format!(
-                "{}\n[Truncated: showing the first {} of {} characters.{}]",
-                &full[..cut],
-                thousands(cut),
-                thousands(full.len()),
-                if uploaded { " The whole file is in the code execution container." } else { "" }
-            )
+            (Kind::Pdf, _) if a.text.trim().is_empty() => {
+                "[This PDF has no text layer Omarchly could read (install poppler for pdftotext, or use Claude, which reads PDFs directly).]".into()
+            }
+            _ => text_within(a, share.max(MIN_SHARE), opts.code_execution && a.file_id.is_some(), query),
         };
-        left = left.saturating_sub(body.len());
         parts.push(Part::Text { title, body });
     }
     parts
 }
 
-fn floor_char_boundary(s: &str, mut i: usize) -> usize {
-    while i > 0 && !s.is_char_boundary(i) {
-        i -= 1;
+/// A file's text in about this many characters.
+fn text_within(a: &Attachment, room: usize, uploaded: bool, query: &Query) -> String {
+    if a.text.len() <= room {
+        return a.text.to_string();
     }
-    i
+    let whole = "The whole file is in the code execution container";
+    if let Some(p) = a.preview.as_deref().filter(|p| p.len() <= room.max(4_000)) {
+        let how = if uploaded {
+            format!("{whole}; analyze it there for exact answers.")
+        } else {
+            "Too large to include whole; this is a preview with statistics computed over every row.".into()
+        };
+        let rows = retrieve::rows(&a.text, query, room.saturating_sub(p.len()));
+        let matching = if rows.is_empty() { String::new() } else { format!("\n\nRows that match the question (there may be more):\n{rows}") };
+        return format!("[{how}]\n{p}{matching}");
+    }
+    let found = retrieve::excerpts(&a.text, query, room);
+    if uploaded {
+        format!("[{whole}.]\n{found}")
+    } else {
+        found
+    }
 }
 
 /// The note that introduces the files in a request.
@@ -596,7 +620,7 @@ mod tests {
         let a = parse(1, "x", "big.csv", csv.as_bytes()).unwrap();
         let t = parse(2, "y", "q.sql", b"SELECT * FROM t;").unwrap();
         assert_eq!(t.summary, "SQL · 1 lines");
-        let parts = render(&[a.clone(), t], RenderOptions { native_pdf: true, vision: true, code_execution: false, budget: 10_000 });
+        let parts = render(&[a.clone(), t], RenderOptions { native_pdf: true, vision: true, code_execution: false, budget: 10_000 }, &Query::default());
         match &parts[0] {
             Part::Text { body, .. } => assert!(body.starts_with("[Too large to include whole")),
             p => panic!("{p:?}"),
@@ -608,7 +632,7 @@ mod tests {
         // With code execution and an uploaded file, the upload comes first.
         let mut up = a;
         up.file_id = Some("file_1".into());
-        let parts = render(&[up], RenderOptions { native_pdf: true, vision: true, code_execution: true, budget: 10_000 });
+        let parts = render(&[up], RenderOptions { native_pdf: true, vision: true, code_execution: true, budget: 10_000 }, &Query::default());
         assert_eq!(parts[0], Part::Upload { title: "big.csv (CSV · 5,000 rows × 2 columns)".into(), file_id: "file_1".into() });
         match &parts[1] {
             Part::Text { body, .. } => assert!(body.contains("code execution container")),
@@ -617,14 +641,67 @@ mod tests {
     }
 
     #[test]
+    fn pdf_pages_are_numbered() {
+        assert_eq!(number_pages("one\n\u{c}two\n\u{c}"), "[Page 1]\none\n\n[Page 2]\ntwo\n\n");
+        assert_eq!(number_pages("only\u{c}"), "only\n");
+        // A scan has pages and no text: it must still look empty.
+        assert!(number_pages("\u{c}\u{c}").trim().is_empty());
+    }
+
+    #[test]
+    fn files_too_big_for_the_budget_give_what_matters() {
+        let filler = |n: usize| "Nothing much happens on this line of the text.\n".repeat(n);
+        let doc = format!("{}The launch date is 14 May.\n{}", filler(2_000), filler(2_000));
+        let big = parse(1, "a", "plan.txt", doc.as_bytes()).unwrap();
+        let other = parse(2, "b", "log.txt", filler(4_000).as_bytes()).unwrap();
+        let small = parse(3, "c", "note.md", b"Short note.").unwrap();
+        let mut csv = String::from("order,customer\n");
+        for i in 0..5_000 {
+            csv.push_str(&format!("{i},Customer number {i} of many\n"));
+        }
+        csv.push_str("99999,Zebra Ltd\n");
+        let table = parse(4, "d", "orders.csv", csv.as_bytes()).unwrap();
+        let opts = RenderOptions { native_pdf: false, vision: false, code_execution: false, budget: 30_000 };
+        let parts = render(&[big, other, small, table], opts, &Query::new("When is the launch for Zebra?", ""));
+        let body = |i: usize| match &parts[i] {
+            Part::Text { body, .. } => body.as_str(),
+            p => panic!("{p:?}"),
+        };
+        assert!(body(0).contains("The launch date is 14 May."));
+        assert_eq!(body(2), "Short note.");
+        assert!(body(3).contains("computed over every row") && body(3).contains("99999,Zebra Ltd"));
+        assert!((0..4).map(|i| body(i).len()).sum::<usize>() < 33_000);
+    }
+
+    #[test]
+    fn long_pdfs_are_searched_and_big_ones_share_a_request() {
+        let opts = RenderOptions { native_pdf: true, vision: true, code_execution: false, budget: 5_000 };
+        let mut long = parse(1, "p", "book.pdf", b"%PDF-1.7 fake").unwrap();
+        long.pages = Some(400);
+        // Scanned: there's only the PDF itself.
+        assert!(matches!(render(&[long.clone()], opts, &Query::default())[0], Part::Pdf { .. }));
+        long.text = Arc::from(format!("{}The answer is 42.{}", "word ".repeat(9_000), " word".repeat(9_000)));
+        match &render(&[long], opts, &Query::new("the answer", ""))[0] {
+            Part::Text { body, .. } => assert!(body.contains("The answer is 42.")),
+            p => panic!("{p:?}"),
+        }
+        let mut heavy = parse(2, "p", "scan.pdf", b"%PDF-1.7 fake").unwrap();
+        heavy.base64 = Some(Arc::from("A".repeat(20 << 20)));
+        let second = Attachment { text: Arc::from("its text"), ..heavy.clone() };
+        let parts = render(&[heavy, second], opts, &Query::default());
+        assert!(matches!(parts[0], Part::Pdf { .. }));
+        assert!(matches!(&parts[1], Part::Text { body, .. } if body == "its text"));
+    }
+
+    #[test]
     fn pdf_and_images_depend_on_model() {
         let pdf = parse(1, "p", "r.pdf", b"%PDF-1.7 fake").unwrap();
         assert_eq!(pdf.kind, Kind::Pdf);
         let img = parse(2, "i", "a.png", b"\x89PNG fake").unwrap();
-        let claude = render(&[pdf.clone(), img.clone()], RenderOptions { native_pdf: true, vision: true, code_execution: false, budget: 1000 });
+        let claude = render(&[pdf.clone(), img.clone()], RenderOptions { native_pdf: true, vision: true, code_execution: false, budget: 1000 }, &Query::default());
         assert!(matches!(claude[0], Part::Pdf { .. }));
         assert!(matches!(claude[1], Part::Image { .. }));
-        let local = render(&[pdf, img], RenderOptions { native_pdf: false, vision: false, code_execution: false, budget: 1000 });
+        let local = render(&[pdf, img], RenderOptions { native_pdf: false, vision: false, code_execution: false, budget: 1000 }, &Query::default());
         match (&local[0], &local[1]) {
             (Part::Text { body: a, .. }, Part::Text { body: b, .. }) => {
                 assert!(a.contains("no text layer"));

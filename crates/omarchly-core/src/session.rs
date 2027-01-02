@@ -36,7 +36,11 @@ pub struct SessionLog {
     pub started_unix: i64,
     pub mode: String,
     pub exchanges: Vec<Exchange>,
+    /// Notes that aren't saved yet: once they are, the saved session has
+    /// them, where you may have changed them.
     pub notes: Option<String>,
+    /// How many lines of the transcript they cover.
+    pub notes_lines: usize,
     /// The calendar meeting this session belongs to, if any.
     pub meeting: Option<MeetingRef>,
 }
@@ -78,6 +82,7 @@ impl SessionLog {
             transcript: transcript.to_vec(),
             exchanges: self.exchanges.clone(),
             notes: self.notes.clone(),
+            notes_lines: self.notes_lines,
             meeting: self.meeting.clone(),
             ..Default::default()
         }
@@ -88,7 +93,7 @@ impl SessionLog {
     }
 
     /// Picks a saved session back up: same id (so saving updates its file),
-    /// start, mode, answers, notes and meeting.
+    /// start, mode, answers and meeting. Its notes stay in the file.
     pub fn from_record(rec: &SessionRecord) -> SessionLog {
         SessionLog {
             started: rec.started.clone(),
@@ -96,7 +101,8 @@ impl SessionLog {
             started_unix: rec.started_unix,
             mode: rec.mode.clone(),
             exchanges: rec.exchanges.clone(),
-            notes: rec.notes.clone(),
+            notes: None,
+            notes_lines: 0,
             meeting: rec.meeting.clone(),
         }
     }
@@ -143,8 +149,12 @@ pub struct SessionRecord {
     pub mode: String,
     pub transcript: Vec<Utterance>,
     pub exchanges: Vec<Exchange>,
-    /// Meeting notes written by the model.
+    /// Meeting notes written by the model, and edited by you.
     pub notes: Option<String>,
+    /// How many lines of the transcript they were written from.
+    pub notes_lines: usize,
+    /// You changed them, so they're never written over by themselves.
+    pub notes_edited: bool,
     /// Notes you typed yourself in the dashboard.
     pub my_notes: String,
     /// The calendar meeting it was part of.
@@ -175,6 +185,8 @@ impl SessionRecord {
         }
         if self.notes.is_none() {
             self.notes = saved.notes.clone();
+            self.notes_lines = saved.notes_lines;
+            self.notes_edited = saved.notes_edited;
         }
         if self.meeting.is_none() {
             self.meeting = saved.meeting.clone();
@@ -213,10 +225,33 @@ impl SessionRecord {
         self.transcript.iter().map(|u| format!("[{}] {}: {}", format_clock(u.start_ms), u.speaker.label(), u.text)).collect::<Vec<_>>().join("\n")
     }
 
+    fn words_said(&self) -> usize {
+        self.transcript.iter().map(|u| u.text.split_whitespace().count()).sum()
+    }
+
     /// Whether there's enough to give it a title.
     pub fn worth_titling(&self) -> bool {
-        let words: usize = self.transcript.iter().map(|u| u.text.split_whitespace().count()).sum();
-        words >= 25 || !self.exchanges.is_empty()
+        self.words_said() >= 25 || !self.exchanges.is_empty()
+    }
+
+    /// Whether notes should be written when it ends: enough was said, more
+    /// than the notes it has cover, and you haven't edited those.
+    pub fn wants_notes(&self) -> bool {
+        let covered = self.notes.as_ref().is_some_and(|n| !n.trim().is_empty()) && self.transcript.len() <= self.notes_lines;
+        self.words_said() >= 40 && !covered && !self.notes_edited
+    }
+
+    /// Puts in notes the model wrote from the first `lines` lines.
+    pub fn set_notes(&mut self, text: &str, lines: usize) {
+        self.notes = Some(text.trim().to_string());
+        self.notes_lines = lines;
+        self.notes_edited = false;
+    }
+
+    /// Puts in the notes as you changed them.
+    pub fn edit_notes(&mut self, text: &str) {
+        self.notes = Some(text.trim().to_string()).filter(|t| !t.is_empty());
+        self.notes_edited = true;
     }
 
     /// Lowercase text searched by the dashboard.
@@ -331,7 +366,9 @@ mod tests {
         let log = SessionLog::from_record(&rec);
         assert_eq!((log.file_stem.as_str(), log.started_unix, log.mode.as_str()), ("2026-12-01_10-00-00", 5, "Sales"));
         let again = log.record(&[]);
-        assert_eq!((again.id, again.exchanges, again.notes), (rec.id, rec.exchanges, rec.notes));
+        assert_eq!((again.id, again.exchanges), (rec.id, rec.exchanges));
+        // They stay in the saved session, where you may have edited them.
+        assert_eq!(again.notes, None);
         assert_eq!(idle_phase(299, 5, 60), IdlePhase::Active);
         assert_eq!(idle_phase(300, 5, 60), IdlePhase::Warn(60));
         assert_eq!(idle_phase(345, 5, 60), IdlePhase::Warn(15));
@@ -377,6 +414,42 @@ mod tests {
         assert!(again.matches("CHURN"));
         assert!(again.matches("sam"));
         assert!(!again.matches("pricing"));
+    }
+
+    #[test]
+    fn notes_are_written_once_and_edits_stay() {
+        let talk = |n: u64| (0..n).map(|i| line("one two three four five six seven eight nine ten", i * 1000)).collect::<Vec<_>>();
+        let mut log = SessionLog::new("s".into(), "id".into(), "Meeting".into());
+        assert!(!log.record(&talk(3)).wants_notes(), "too short");
+        let mut saved = log.record(&talk(5));
+        assert!(saved.wants_notes());
+        saved.set_notes("\n- Ship it\n", 5);
+        assert!(!saved.wants_notes());
+
+        // Saved again while it goes on: the notes stay, and more talk makes
+        // them out of date.
+        let mut again = log.record(&talk(7));
+        again.merge_saved(&saved);
+        assert_eq!((again.notes.as_deref(), again.notes_lines), (Some("- Ship it"), 5));
+        assert!(again.wants_notes());
+
+        // Edited ones are never written over, even by a resumed session.
+        again.edit_notes("- Ship it on Friday\n");
+        assert!(!again.wants_notes());
+        log = SessionLog::from_record(&again);
+        let mut resumed = log.record(&talk(20));
+        resumed.merge_saved(&again);
+        assert_eq!(resumed.notes.as_deref(), Some("- Ship it on Friday"));
+        assert!(resumed.notes_edited && !resumed.wants_notes());
+
+        // Asked for by hand, new ones do replace them.
+        log.notes = Some("- New".into());
+        log.notes_lines = 20;
+        let mut fresh = log.record(&talk(20));
+        fresh.merge_saved(&resumed);
+        assert_eq!((fresh.notes.as_deref(), fresh.notes_edited, fresh.wants_notes()), (Some("- New"), false, false));
+        fresh.edit_notes("  ");
+        assert_eq!(fresh.notes, None);
     }
 
     #[test]

@@ -10,7 +10,7 @@ use crate::session::SessionRecord;
 use crate::transcript::format_clock;
 
 /// Words too common to rank by.
-const STOPWORDS: &[&str] = &[
+pub(crate) const STOPWORDS: &[&str] = &[
     "the", "and", "for", "are", "was", "were", "what", "when", "where", "which", "who", "whom", "why", "how", "did", "does", "do", "you",
     "your", "our", "that", "this", "these", "those", "with", "about", "from", "into", "have", "has", "had", "say", "said", "tell", "me",
     "any", "all", "can", "could", "would", "should", "will", "there", "their", "they", "them", "she", "her", "his", "him", "its", "not",

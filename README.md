@@ -24,12 +24,12 @@ Use any model you want: Claude, OpenAI, Gemini, Grok, DeepSeek, Mistral, OpenRou
 <table>
 <tr><td><b>Hears both sides</b></td><td>A live two-speaker transcript from your mic and the call, through PipeWire. A small model on your computer tells voices from typing, fans and hum.</td></tr>
 <tr><td><b>Sees your screen</b></td><td>Answers can use a screenshot of the monitor or a region you drag, and show you exactly what they looked at.</td></tr>
-<tr><td><b>Knows what to say next</b></td><td>Assist, What should I say?, Follow-up questions and Recap, one click or one key away. Two model slots: a quick one for live help, a deeper one for hard questions.</td></tr>
+<tr><td><b>Knows what to say next</b></td><td>Assist, What should I say?, Follow-up questions and Recap, one click or one key away. Turn on <b>Live</b> and a reply appears by itself when someone in the meeting asks something. Two model slots: a quick one for live help, a deeper one for hard questions.</td></tr>
 <tr><td><b>Looks things up</b></td><td>Any model, even a local one, can search the web when a question needs it, and the answer links the sites it used. One switch on Home turns it off.</td></tr>
-<tr><td><b>Reads your files</b></td><td>Drop in CSV, Excel, PDF, Word, JSON, SQL or code. With Claude, data files are analyzed over every row, not estimated from a sample.</td></tr>
-<tr><td><b>Remembers every meeting</b></td><td>Sessions are saved on your computer with AI titles and notes. Search them, resume them, or ask one question across all of them.</td></tr>
-<tr><td><b>Prepares you</b></td><td>Google Calendar or any iCal feed, a brief before each meeting, the people in it, and your history with them.</td></tr>
-<tr><td><b>Stays out of the way</b></td><td>Never takes focus unless you're typing. Undetectable mode leaves it out of screen shares; the process always stays visible to your system. <a href="PRIVACY.md">How it works, and its limits</a>.</td></tr>
+<tr><td><b>Reads your files</b></td><td>Drop in CSV, Excel, PDF, Word, JSON, SQL or code. Long ones are searched for the parts your question needs. With Claude, data files are analyzed over every row, not estimated from a sample.</td></tr>
+<tr><td><b>Remembers every meeting</b></td><td>Notes are written when a session ends, and you can edit them. Sessions are saved on your computer. Search them, resume them, or ask one question across all of them.</td></tr>
+<tr><td><b>Prepares you</b></td><td>Google Calendar or any iCal feed, a brief before each meeting, the people in it, what the web says about their work if you want that, and your history with them.</td></tr>
+<tr><td><b>Stays out of the way</b></td><td>Never takes focus unless you're typing; with <b>Avoid stealing focus</b>, not even when you click it. Undetectable mode leaves it out of screen shares; the process always stays visible to your system. <a href="PRIVACY.md">How it works, and its limits</a>.</td></tr>
 <tr><td><b>Scriptable</b></td><td>Everything is a command, so you can bind any key or call it from a script. <code>omarchly status</code> prints JSON.</td></tr>
 </table>
 
@@ -91,6 +91,7 @@ omarchly doctor               # diagnose any issues
 | Dictate a question | `SUPER+ALT+V` | `omarchly voice` |
 | Start or stop listening | `SUPER+ALT+M` | `omarchly listen` |
 | Ask about a region | `SUPER+ALT+R` | `omarchly screen --region` |
+| Live answers on or off | **Live** under the question box | `omarchly live` |
 | Meeting notes | `SUPER+ALT+.` | `omarchly notes` |
 | New session | `SUPER+ALT+N` | `omarchly clear` |
 | Dashboard | `SUPER+ALT+D` | `omarchly dashboard` |

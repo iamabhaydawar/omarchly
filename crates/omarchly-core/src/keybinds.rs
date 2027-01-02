@@ -23,6 +23,7 @@ pub const BINDINGS: &[Binding] = &[
     Binding { id: "dashboard", label: "Open the dashboard", default: "SUPER + ALT + D" },
     Binding { id: "palette", label: "Command palette", default: "none" },
     Binding { id: "pause", label: "Pause or resume the session", default: "none" },
+    Binding { id: "live", label: "Live answers on or off", default: "none" },
     Binding { id: "detectable", label: "Detectable / undetectable (screenshots and screen share)", default: "none" },
     Binding { id: "clickthrough", label: "Click-through: the mouse goes through the overlay", default: "none" },
     Binding { id: "panic", label: "Panic: hide the overlay and the dashboard at once", default: "none" },

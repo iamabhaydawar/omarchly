@@ -647,12 +647,15 @@ pub fn when_label(m: &Meeting, now: Timestamp, tz: &TimeZone) -> String {
 /// Private (undetectable mode): the preview names neither the meeting nor
 /// Omarchly, since notifications show on screen, in shares and on the lock
 /// screen; the caller also keeps it out of the notification history.
-pub fn reminder_text(title: &str, mins: i64, private: bool) -> (&'static str, &'static str, String) {
+///
+/// `who` is a line about the people, when they were looked up.
+pub fn reminder_text(title: &str, mins: i64, who: &str, private: bool) -> (&'static str, &'static str, String) {
     let when = if mins <= 0 { "is starting now".to_string() } else { format!("starts in {mins} min") };
     if private {
         ("Reminder", "Reminder", format!("Your next meeting {when}."))
     } else {
-        ("Omarchly", "Meeting soon", format!("{title} {when}."))
+        let who = if who.is_empty() { String::new() } else { format!("\n{who}") };
+        ("Omarchly", "Meeting soon", format!("{title} {when}.{who}"))
     }
 }
 
@@ -660,12 +663,12 @@ pub fn reminder_text(title: &str, mins: i64, private: bool) -> (&'static str, &'
 mod tests {
     #[test]
     fn private_reminders_hide_the_meeting_and_the_app() {
-        assert_eq!(reminder_text("Q4 acquisition review", 5, false), ("Omarchly", "Meeting soon", "Q4 acquisition review starts in 5 min.".to_string()));
-        assert_eq!(reminder_text("Q4 acquisition review", 0, false).2, "Q4 acquisition review is starting now.");
-        let (app, summary, body) = reminder_text("Q4 acquisition review", 5, true);
+        assert_eq!(reminder_text("Q4 acquisition review", 5, "", false), ("Omarchly", "Meeting soon", "Q4 acquisition review starts in 5 min.".to_string()));
+        assert_eq!(reminder_text("Q4 acquisition review", 0, "With Jordan Lee", false).2, "Q4 acquisition review is starting now.\nWith Jordan Lee");
+        let (app, summary, body) = reminder_text("Q4 acquisition review", 5, "With Jordan Lee", true);
         assert_eq!((app, summary, body.as_str()), ("Reminder", "Reminder", "Your next meeting starts in 5 min."));
         for part in [app, summary, &body] {
-            assert!(!part.contains("Q4") && !part.contains("Omarchly"));
+            assert!(!part.contains("Q4") && !part.contains("Jordan") && !part.contains("Omarchly"));
         }
     }
 

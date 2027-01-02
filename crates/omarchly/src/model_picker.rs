@@ -18,6 +18,7 @@ use omarchly_core::models::{self, Entry, Profile, Provider, ProviderInfo, Status
 
 type PickFn = Box<dyn Fn(&Profile)>;
 type SetupFn = Box<dyn Fn(Provider)>;
+type OpenFn = Box<dyn Fn(bool)>;
 
 pub struct ModelPicker {
     pub button: gtk::MenuButton,
@@ -42,6 +43,7 @@ pub struct ModelPicker {
     pending: RefCell<Option<Vec<Profile>>>,
     open: Cell<bool>,
     on_pick: RefCell<Option<PickFn>>,
+    on_open: RefCell<Option<OpenFn>>,
 }
 
 /// What the menu shows for a model.
@@ -123,6 +125,7 @@ impl ModelPicker {
             pending: RefCell::new(None),
             open: Cell::new(false),
             on_pick: RefCell::new(None),
+            on_open: RefCell::new(None),
         });
         p.wire();
         p
@@ -133,6 +136,9 @@ impl ModelPicker {
         self.popover.connect_show(move |_| {
             let Some(p) = me.upgrade() else { return };
             p.open.set(true);
+            if let Some(f) = &*p.on_open.borrow() {
+                f(true);
+            }
             // Open on every provider, so the current model is in view.
             p.provider.set(None);
             p.entry.set_text("");
@@ -148,6 +154,9 @@ impl ModelPicker {
                 *p.menu.borrow_mut() = menu;
                 p.render_button();
             }
+            if let Some(f) = &*p.on_open.borrow() {
+                f(false);
+            };
         });
         let me = Rc::downgrade(self);
         self.entry.connect_search_changed(move |_| {
@@ -205,6 +214,15 @@ impl ModelPicker {
     /// Called with the model when the user picks one.
     pub fn connect_pick(&self, f: impl Fn(&Profile) + 'static) {
         *self.on_pick.borrow_mut() = Some(Box::new(f));
+    }
+
+    /// Called when the menu opens (its search needs the keyboard) and closes.
+    pub fn connect_open(&self, f: impl Fn(bool) + 'static) {
+        *self.on_open.borrow_mut() = Some(Box::new(f));
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open.get()
     }
 
     /// Called with a provider that isn't set up when its row is picked:

@@ -19,3 +19,13 @@ base64.workspace = true
 jiff = "1"
 # Speech detection: a 19 KB neural network in pure Rust, run on this computer.
 earshot = "2"
+# Formulas (KaTeX's layout in Rust) and Mermaid diagrams, drawn to pixels.
+ratex-parser = "0.1.16"
+ratex-layout = "0.1.16"
+ratex-types = "0.1.16"
+ratex-svg = { version = "0.1.16", default-features = false, features = ["embed-fonts"] }
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts"] }
+# Colors in code blocks.
+syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }

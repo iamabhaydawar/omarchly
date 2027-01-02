@@ -190,7 +190,7 @@ async fn ask(
 }
 
 /// The pages for one query, from the first service that answers.
-async fn search(client: &reqwest::Client, cfg: &Config, query: &str) -> Vec<Hit> {
+pub async fn search(client: &reqwest::Client, cfg: &Config, query: &str) -> Vec<Hit> {
     for service in websearch::services(&cfg.assistant.web_search_url) {
         let sent = client
             .post(service.url())

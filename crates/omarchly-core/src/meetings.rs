@@ -90,6 +90,12 @@ pub fn others<'a>(m: &'a Meeting, my_email: &str) -> Vec<&'a Attendee> {
     m.attendees.iter().filter(|a| !a.me && !(!my_email.is_empty() && a.email.eq_ignore_ascii_case(my_email))).collect()
 }
 
+/// The others, without an iCal feed's copy of you under your name.
+pub fn guests<'a>(m: &'a Meeting, my_email: &str, my_name: &str) -> Vec<&'a Attendee> {
+    let my_name = my_name.trim();
+    others(m, my_email).into_iter().filter(|a| my_name.is_empty() || !a.name.trim().eq_ignore_ascii_case(my_name)).collect()
+}
+
 /// Past meetings someone was in, newest first.
 pub fn previous_with<'a>(email: &str, past: &'a [Meeting]) -> Vec<&'a Meeting> {
     let mut v: Vec<&Meeting> = past.iter().filter(|m| m.attendees.iter().any(|a| a.email.eq_ignore_ascii_case(email))).collect();
@@ -141,8 +147,9 @@ pub fn meeting_context(title: &str, when: &str, attendees: &[Attendee], descript
 }
 
 /// The request for a short brief before a meeting. `history` is what
-/// Omarchly knows from earlier meetings with these people.
-pub fn brief_request(m: &Meeting, when: &str, my_email: &str, history: &str) -> String {
+/// Omarchly knows from earlier meetings with these people, `found` what web
+/// pages say about them.
+pub fn brief_request(m: &Meeting, when: &str, my_email: &str, history: &str, found: &str) -> String {
     let people: Vec<String> = others(m, my_email).into_iter().map(person_line).collect();
     let desc: String = m.description.trim().chars().take(6000).collect();
     let mut s = format!("Meeting: {}\nWhen: {when}\n", m.title);
@@ -156,9 +163,12 @@ pub fn brief_request(m: &Meeting, when: &str, my_email: &str, history: &str) -> 
     if !history.trim().is_empty() {
         s.push_str(&format!("<earlier_meetings>\n{}\n</earlier_meetings>\n", history.trim()));
     }
+    if !found.trim().is_empty() {
+        s.push_str(&format!("<from_the_web note=\"looked up by name and company; may be out of date\">\n{}\n</from_the_web>\n", found.trim()));
+    }
     s.push_str(
         "\nWrite a brief for me before this meeting: one paragraph of 3 to 5 sentences, plain text, no heading or Markdown. \
-         Say what the meeting is likely about and who is coming, with what their names, email domains, the invite and earlier meetings \
+         Say what the meeting is likely about and who is coming, with what their names, email domains, the invite, earlier meetings and the web \
          suggest about their organization and role. Point out what's worth preparing. Use only what's given here: when something \
          (like someone's exact role) isn't known, say so briefly instead of guessing.",
     );
@@ -231,8 +241,10 @@ mod tests {
         jordan.response = "accepted".into();
         let mut m = meeting("Data Analyst Interview", "2026-12-25T07:00:00Z", 45, vec![jordan.clone()]);
         m.description = "Interview for the Data Analyst role.".into();
-        let req = brief_request(&m, "Friday 07:00", "", "Met Jordan on Dec 1: intro call.");
+        let req = brief_request(&m, "Friday 07:00", "", "Met Jordan on Dec 1: intro call.", "- Jordan Lee: Head of Data");
         assert!(req.contains("Jordan Lee <jordan.lee@example.com> (organizer, going)"));
+        assert!(req.contains("<from_the_web") && req.contains("Head of Data"));
+        assert_eq!(guests(&m, "", "jordan lee").len(), 0);
         assert!(req.contains("<earlier_meetings>") && req.contains("isn't known"));
         let ctx = meeting_context(&m.title, "Friday 07:00", &m.attendees, &m.description, "Be ready for SQL.");
         assert!(ctx.contains("\"Data Analyst Interview\"") && ctx.contains("Be ready for SQL."));

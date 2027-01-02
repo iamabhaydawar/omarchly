@@ -16,11 +16,14 @@ use omarchly_core::claude::{ChatTurn, Role};
 use omarchly_core::cli::Switch;
 use omarchly_core::calendar::{self, Meeting};
 use omarchly_core::google;
+use omarchly_core::people;
 use omarchly_core::config::{Config, CustomMode, OverlayDuringCapture, Secrets, SttProvider};
 use omarchly_core::prompts::{self, Action, Mode};
+use omarchly_core::retrieve::Query;
 use omarchly_core::session::{self as sessions, Exchange, IdlePhase, SessionLog};
 use omarchly_core::effort::Use;
-use omarchly_core::transcript::{looks_like_question, Speaker, Transcript, Utterance};
+use omarchly_core::live::Live;
+use omarchly_core::transcript::{Speaker, Transcript, Utterance};
 use omarchly_core::vad::Segment;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -65,6 +68,8 @@ pub enum EngineCmd {
     GoogleSignOut,
     /// Write (or fetch the saved) brief for a meeting; `force` rewrites it.
     MeetingBrief { id: String, force: bool },
+    /// Look up who's in a meeting on the web.
+    LookUpPeople(String),
     /// A mode was saved or deleted in the dashboard.
     ModesChanged,
     /// Pause listening without ending the session (On), or pick it up (Off).
@@ -87,6 +92,8 @@ pub enum EngineCmd {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionAsk {
     Notes,
+    /// Notes for a session that just ended. They don't replace edited ones.
+    AutoNotes,
     Email,
     Title,
     Question(String),
@@ -95,7 +102,7 @@ pub enum SessionAsk {
 impl SessionAsk {
     pub fn label(&self) -> &'static str {
         match self {
-            SessionAsk::Notes => "notes",
+            SessionAsk::Notes | SessionAsk::AutoNotes => "notes",
             SessionAsk::Email => "email",
             SessionAsk::Title => "title",
             SessionAsk::Question(_) => "question",
@@ -156,6 +163,8 @@ pub enum UiEvent {
     Meetings { linked: bool, result: Result<Vec<Meeting>, String>, past: Vec<Meeting> },
     /// A meeting's brief, as it's written.
     MeetingBrief { id: String, text: String, done: bool, error: Option<String> },
+    /// The people in this meeting are being looked up, or that's done.
+    LookingUp { id: String, done: bool, error: Option<String> },
     /// Google sign-in finished, or you signed out (`account` empty).
     GoogleAccount { account: String, error: Option<String> },
     /// Show the overlay (a reminder's "Start" was clicked).
@@ -187,6 +196,8 @@ pub enum UiEvent {
 struct Finished {
     action: Action,
     at_ms: u64,
+    /// The transcript's lines when it was asked.
+    lines: usize,
     answer: String,
     stop: String,
     ok: bool,
@@ -213,6 +224,10 @@ enum SideMsg {
     ModeFiles(String, Vec<Attachment>),
     Meetings(Result<(Vec<Meeting>, Vec<Meeting>), String>),
     BriefDone(String),
+    /// People in this meeting were looked up, and whether anyone new was found.
+    PeopleDone { id: String, found: bool, asked: bool },
+    /// Notes for this session are written, or failed.
+    NotesDone(String),
     /// (refresh token, email) from signing in with Google.
     GoogleSignedIn(Result<(String, String), String>),
     StartFromReminder,
@@ -260,7 +275,7 @@ pub struct Engine {
     ending: Vec<Ending>,
     done_tx: mpsc::UnboundedSender<Finished>,
     answer: Option<JoinHandle<()>>,
-    last_auto: Option<Instant>,
+    live: Live,
     last_stt_error: Option<Instant>,
     dirty: bool,
     last_save: Instant,
@@ -277,6 +292,12 @@ pub struct Engine {
     past_meetings: Vec<Meeting>,
     /// Briefs being written now, by meeting id.
     briefs_running: std::collections::HashSet<String>,
+    /// Meetings whose people are being looked up.
+    lookups_running: HashSet<String>,
+    /// Sessions whose notes are being written.
+    notes_running: HashSet<String>,
+    /// The session ended at this time and its notes wait for the last words.
+    notes_due: Option<Instant>,
     reminded: HashSet<String>,
     last_activity: Instant,
     /// The question across sessions being answered.
@@ -358,6 +379,9 @@ impl Engine {
             google_attempt: Arc::new(std::sync::atomic::AtomicU64::new(0)),
             past_meetings: Vec::new(),
             briefs_running: std::collections::HashSet::new(),
+            lookups_running: HashSet::new(),
+            notes_running: HashSet::new(),
+            notes_due: None,
             reminded: HashSet::new(),
             last_activity: Instant::now(),
             history_answer: None,
@@ -392,7 +416,7 @@ impl Engine {
             ending: Vec::new(),
             done_tx,
             answer: None,
-            last_auto: None,
+            live: Live::default(),
             last_stt_error: None,
             dirty: false,
             last_save: Instant::now(),
@@ -617,6 +641,7 @@ impl Engine {
             EngineCmd::GoogleSignIn => self.google_sign_in(),
             EngineCmd::GoogleSignOut => self.google_sign_out(),
             EngineCmd::MeetingBrief { id, force } => self.meeting_brief(id, force),
+            EngineCmd::LookUpPeople(id) => self.look_up_people(id, true),
             EngineCmd::ModesChanged => {
                 self.custom_modes = compute_modes(&self.cfg);
                 self.mode_files_for.clear();
@@ -830,12 +855,25 @@ impl Engine {
                     Err(e) => Err(e),
                 };
                 self.send(UiEvent::Meetings { linked: true, result, past: self.past_meetings.clone() });
-                // A brief for the next meeting, before it starts.
-                if self.cfg.calendar.briefs {
-                    if let Some(next) = omarchly_core::meetings::next_meeting(&self.meetings, jiff::Timestamp::now()) {
-                        let id = next.id.clone();
+                // The people in the next meeting, then a brief, before it
+                // starts.
+                if let Some(next) = omarchly_core::meetings::next_meeting(&self.meetings, jiff::Timestamp::now()) {
+                    let id = next.id.clone();
+                    if self.cfg.calendar.look_people_up && !self.lookups_running.contains(&id) && !self.not_looked_up(next).is_empty() {
+                        self.look_up_people(id, false);
+                    } else if self.cfg.calendar.briefs {
                         self.meeting_brief(id, false);
                     }
+                }
+            }
+            SideMsg::NotesDone(id) => {
+                self.notes_running.remove(&id);
+            }
+            SideMsg::PeopleDone { id, found, asked } => {
+                self.lookups_running.remove(&id);
+                // A brief from before didn't know them.
+                if self.cfg.calendar.briefs || (asked && found) {
+                    self.meeting_brief(id, found);
                 }
             }
             SideMsg::BriefDone(id) => {
@@ -925,6 +963,7 @@ impl Engine {
             }
         }
         self.touch();
+        self.notes_due = None;
         if self.listening() && self.paused {
             self.paused = false;
             self.send(UiEvent::Paused(false));
@@ -987,6 +1026,84 @@ impl Engine {
         m.map(|m| omarchly_core::meetings::meeting_context(&m.title, &m.when, &m.attendees, &m.description, &m.brief)).unwrap_or_default()
     }
 
+    fn guests<'a>(&self, m: &'a Meeting) -> Vec<&'a calendar::Attendee> {
+        omarchly_core::meetings::guests(m, &self.secrets.google_account, &self.cfg.profile.name)
+    }
+
+    /// What's known about the people in a meeting, by name.
+    fn looked_up(&self, m: &Meeting) -> Vec<(String, people::Person)> {
+        let all = paths::load_people();
+        self.guests(m).into_iter().filter_map(|a| Some((omarchly_core::meetings::display_name(a), all.get(&a.email.to_lowercase())?.clone()))).collect()
+    }
+
+    /// Who in a meeting can be looked up and hasn't been lately.
+    fn not_looked_up(&self, m: &Meeting) -> Vec<(String, people::Lookup)> {
+        let all = paths::load_people();
+        self.guests(m)
+            .into_iter()
+            .filter(|a| !all.contains_key(&a.email.to_lowercase()))
+            .filter_map(|a| Some((a.email.to_lowercase(), people::Lookup::new(a)?)))
+            .take(people::MOST)
+            .collect()
+    }
+
+    /// Looks the people in a meeting up on the web, by name and company.
+    /// `asked`: you clicked for it, so say when it doesn't work.
+    fn look_up_people(&mut self, id: String, asked: bool) {
+        let Some(m) = self.meetings.iter().chain(self.past_meetings.iter()).find(|m| m.id == id).cloned() else {
+            return self.send(UiEvent::LookingUp { id, done: true, error: None });
+        };
+        let who = self.not_looked_up(&m);
+        if who.is_empty() {
+            return self.send(UiEvent::LookingUp { id, done: true, error: None });
+        }
+        let profile = match models::resolve(&self.cfg, &self.cfg.ai.fast_model) {
+            Ok(p) => p,
+            Err(e) => return self.send(UiEvent::LookingUp { id, done: true, error: asked.then_some(e) }),
+        };
+        if !self.lookups_running.insert(id.clone()) {
+            return;
+        }
+        self.send(UiEvent::LookingUp { id: id.clone(), done: false, error: None });
+        let language = self.cfg.assistant.answer_language.trim().to_string();
+        let effort = self.cfg.effort(profile.provider, Use::Small);
+        let (client, cfg, secrets, creds, ui, tx) = (self.client.clone(), self.cfg.clone(), self.secrets.clone(), self.creds.clone(), self.ui.clone(), self.side_tx.clone());
+        tokio::spawn(async move {
+            let (mut found, mut error) = (paths::People::new(), None);
+            for (email, lookup) in who {
+                let hits = ai::search(&client, &cfg, &lookup.query()).await;
+                if hits.is_empty() {
+                    // No answer at all: not the same as finding nobody.
+                    error = Some("The web search didn't answer. Try again in a while.".to_string());
+                    continue;
+                }
+                let now = jiff::Timestamp::now().as_second();
+                let hits = lookup.about_them(hits);
+                if hits.is_empty() {
+                    found.insert(email, people::Person { looked_up: now, ..Default::default() });
+                    continue;
+                }
+                let mut user_text = lookup.request(&hits);
+                if !language.is_empty() {
+                    user_text.push_str(&format!(" Keep the labels as they are and write the rest in {language}."));
+                }
+                let req = AiRequest { system: people::SYSTEM.into(), history: Vec::new(), user_text, image: None, effort: effort.clone(), think: false, files: Vec::new(), files_intro: String::new(), code_execution: false, humanize: false, web: false };
+                match ai::stream(&client, &cfg, &profile, &secrets, &creds, &req, &mut |_| {}).await {
+                    Ok(r) => {
+                        found.insert(email, people::parse(&r.text, &hits, now));
+                    }
+                    Err(e) => error = Some(e),
+                }
+            }
+            let any = found.values().any(people::Person::known);
+            if !found.is_empty() {
+                paths::save_people(found);
+            }
+            let _ = ui.try_send(UiEvent::LookingUp { id: id.clone(), done: true, error: error.filter(|_| asked) });
+            let _ = tx.send(SideMsg::PeopleDone { id, found: any, asked });
+        });
+    }
+
     /// A short brief before a meeting, written with the fast model from the
     /// invite, the people and earlier sessions with them; saved, so it's
     /// written once per version of the meeting.
@@ -1031,7 +1148,8 @@ impl Engine {
             "You are Omarchly, a meeting assistant. You prepare short, factual briefs before meetings.{about}{}",
             if self.cfg.assistant.answer_language.trim().is_empty() { String::new() } else { format!("\nWrite in {}.", self.cfg.assistant.answer_language.trim()) }
         );
-        let user_text = omarchly_core::meetings::brief_request(&m, &when, &me, &history.join("\n"));
+        let found = people::for_brief(&self.looked_up(&m));
+        let user_text = omarchly_core::meetings::brief_request(&m, &when, &me, &history.join("\n"), &found);
         let req = AiRequest { system, history: Vec::new(), user_text, image: None, effort: self.cfg.effort(profile.provider, Use::Small), think: false, files: Vec::new(), files_intro: String::new(), code_execution: false, humanize: self.cfg.assistant.humanize, web: false };
         let (client, cfg, secrets, creds, ui, tx) = (self.client.clone(), self.cfg.clone(), self.secrets.clone(), self.creds.clone(), self.ui.clone(), self.side_tx.clone());
         tokio::spawn(async move {
@@ -1082,6 +1200,7 @@ impl Engine {
         self.send(UiEvent::Listening(false));
         self.save_session();
         self.title_session(self.log.file_stem.clone());
+        self.notes_due = Some(Instant::now());
     }
 
     fn on_capture(&mut self, msg: CaptureMsg) {
@@ -1157,11 +1276,10 @@ impl Engine {
                 let u = Utterance { speaker, text, start_ms: segment.start_ms, end_ms: segment.end_ms };
                 if let Some(stored) = self.transcript.push(u) {
                     self.dirty = true;
-                    let ask = stored.speaker == Speaker::Them && looks_like_question(&stored.text);
-                    self.send(UiEvent::Line(stored));
-                    if ask {
-                        self.maybe_auto_assist();
+                    if self.cfg.assistant.auto_assist {
+                        self.live.heard(&stored, Instant::now());
                     }
+                    self.send(UiEvent::Line(stored));
                 }
             }
             Err(e) => self.speech_lost(e),
@@ -1179,6 +1297,8 @@ impl Engine {
     /// Another session takes over: saves this one, and keeps it around for
     /// the words still being written down.
     fn let_end(&mut self) {
+        // `finish_ending` has them written.
+        self.notes_due = None;
         // Looked up before saving: it can be deleted right after.
         let on_disk = paths::load_session(&self.log.file_stem).is_some();
         let path = self.write_session();
@@ -1228,22 +1348,23 @@ impl Engine {
         let done: Vec<Ending> = done;
         for e in done {
             if e.log.file_stem != self.log.file_stem {
-                self.title_session(e.log.file_stem);
+                self.title_session(e.log.file_stem.clone());
+                self.auto_notes(e.log.file_stem);
             }
         }
     }
 
-    fn maybe_auto_assist(&mut self) {
-        let a = &self.cfg.assistant;
-        if !a.auto_assist || self.answer.as_ref().map(|h| !h.is_finished()).unwrap_or(false) {
-            return;
+    /// Live answers, while a session is listening. No screenshot: it would
+    /// be taken without you asking, and the answer would come later.
+    fn live_answer(&mut self) {
+        if !self.cfg.assistant.auto_assist || !self.listening() {
+            return self.live.clear();
         }
-        let cooldown = Duration::from_secs(a.auto_assist_cooldown_secs.max(3) as u64);
-        if self.last_auto.map(|t| t.elapsed() < cooldown).unwrap_or(false) {
-            return;
+        let busy = self.answer.as_ref().is_some_and(|h| !h.is_finished());
+        let pause = Duration::from_secs(self.cfg.assistant.auto_assist_cooldown_secs.max(3) as u64);
+        if let Some(question) = self.live.next(Instant::now(), busy, pause) {
+            self.act(Action::Live(question), ScreenUse::No);
         }
-        self.last_auto = Some(Instant::now());
-        self.act(Action::Say, ScreenUse::Auto);
     }
 
     fn on_tick(&mut self) {
@@ -1258,7 +1379,14 @@ impl Engine {
                 self.save_session();
             }
         }
+        self.live_answer();
         self.finish_ending();
+        // The recorders hand over their last piece right after stopping.
+        let waited = self.notes_due.is_some_and(|t| t.elapsed() > Duration::from_secs(1));
+        if waited && !self.transcribing.contains_key(&self.epoch) {
+            self.notes_due = None;
+            self.auto_notes(self.log.file_stem.clone());
+        }
         let idle = self.cfg.assistant.end_after_idle_mins;
         if self.listening() {
             match sessions::idle_phase(self.last_activity.elapsed().as_secs(), idle, IDLE_GRACE_SECS) {
@@ -1330,7 +1458,16 @@ impl Engine {
         let mode = prompts::find_mode(&self.mode, &self.custom_modes);
         let about = prompts::about_user(&self.cfg.profile.name, &self.cfg.profile.about) + &self.meeting_context(self.log.meeting.as_ref());
         let personality = prompts::find_personality(&self.cfg.assistant.personality, &paths::load_personalities());
-        let system = prompts::system_prompt(&mode, &personality, &paths::load_context_docs(), &self.cfg.assistant.answer_language, &about);
+        // What to look for in files too long to send whole: the question, or
+        // what was said and asked last.
+        let asked = match &action {
+            Action::Ask(q) | Action::Screen(Some(q)) | Action::Live(q) => q.as_str(),
+            _ => "",
+        };
+        let lately = self.history.last().map(|t| t.text.chars().take(1_000).collect::<String>()).unwrap_or_default();
+        let query = Query::new(asked, &format!("{lately}\n{}", self.transcript.excerpt(3_000)));
+        let docs = prompts::fit_docs(paths::load_context_docs(), &query);
+        let system = prompts::system_prompt(&mode, &personality, &docs, &self.cfg.assistant.answer_language, &about);
         let notes_sections = mode.notes.clone();
         let max_chars = if matches!(action, Action::Notes) { 400_000 } else { self.cfg.assistant.transcript_chars.max(500) };
         let excerpt = self.transcript.excerpt(max_chars);
@@ -1352,13 +1489,15 @@ impl Engine {
         let code_execution = profile.is_claude() && self.cfg.files.code_execution && self.attachments.iter().any(|a| a.file_id.is_some());
         let budget = if profile.provider.is_local() { self.cfg.files.local_max_inline_chars } else { self.cfg.files.max_inline_chars };
         let all_files: Vec<Attachment> = self.mode_files.iter().chain(self.attachments.iter()).cloned().collect();
-        let files = attach::render(&all_files, RenderOptions { native_pdf: profile.is_claude(), vision: profile.vision, code_execution, budget });
+        let options = RenderOptions { native_pdf: profile.is_claude(), vision: profile.vision, code_execution, budget };
         let files_intro = if all_files.is_empty() { String::new() } else { attach::intro(&all_files, code_execution) };
 
         let ctx = AnswerJob {
             notes_sections,
             profile,
-            files,
+            files: all_files,
+            options,
+            query,
             files_intro,
             code_execution,
             action,
@@ -1369,6 +1508,7 @@ impl Engine {
             effort,
             think: self.reasoning,
             at_ms: self.elapsed_ms(),
+            lines: self.transcript.items().len(),
             cfg: self.cfg.clone(),
             secrets: self.secrets.clone(),
             client: self.client.clone(),
@@ -1386,6 +1526,7 @@ impl Engine {
         let request = f.action.history_text();
         if matches!(f.action, Action::Notes) {
             self.log.notes = Some(f.answer.clone());
+            self.log.notes_lines = f.lines;
         } else {
             self.history.push(ChatTurn { role: Role::User, text: request.clone() });
             self.history.push(ChatTurn { role: Role::Assistant, text: f.answer.clone() });
@@ -1431,6 +1572,8 @@ impl Engine {
         match paths::write_session(&rec) {
             Ok(path) => {
                 self.dirty = false;
+                // The saved session has them now, and you may edit them there.
+                self.log.notes = None;
                 Some(path)
             }
             Err(e) => {
@@ -1785,7 +1928,7 @@ impl Engine {
         for m in due {
             self.reminded.insert(format!("{}@{}", m.title, m.start));
             let mins = ((m.start.as_second() - now) as f64 / 60.0).round().max(0.0) as i64;
-            let (app, summary, body) = omarchly_core::calendar::reminder_text(&m.title, mins, private);
+            let (app, summary, body) = omarchly_core::calendar::reminder_text(&m.title, mins, &people::for_reminder(&self.looked_up(&m)), private);
             let mut args = vec![format!("--app-name={app}")];
             if private {
                 // Not kept in the notification history either.
@@ -1857,6 +2000,19 @@ impl Engine {
     }
 
     /// Runs a request about a saved session and stores what it produces.
+    /// Writes the notes of a session that ended, when they're wanted.
+    fn auto_notes(&mut self, id: String) {
+        if !self.cfg.assistant.auto_notes || self.notes_running.contains(&id) {
+            return;
+        }
+        if id == self.log.file_stem && self.dirty {
+            self.save_session();
+        }
+        if paths::load_session(&id).is_some_and(|rec| rec.wants_notes()) {
+            self.session_ask(id, SessionAsk::AutoNotes);
+        }
+    }
+
     fn session_ask(&mut self, id: String, kind: SessionAsk) {
         if id == self.log.file_stem {
             self.save_session();
@@ -1891,7 +2047,7 @@ impl Engine {
             .collect();
         let log = if log.is_empty() { String::new() } else { format!("<assistant_log>\n{log}</assistant_log>\n\n") };
         let user_text = match &kind {
-            SessionAsk::Notes => prompts::user_message(&Action::Notes, &transcript, false, &mode.notes),
+            SessionAsk::Notes | SessionAsk::AutoNotes => prompts::user_message(&Action::Notes, &transcript, false, &mode.notes),
             SessionAsk::Email => format!(
                 "{wrapped}Draft a short follow-up email I could send after this meeting. First line: \"Subject: ...\". Then the body: thank them briefly, recap what was decided, and list next steps with owners and dates if they were said. Plain text, no Markdown, no placeholders for facts that weren't said."
             ),
@@ -1902,7 +2058,7 @@ impl Engine {
         };
         let what_for = match kind {
             SessionAsk::Title => Use::Small,
-            SessionAsk::Notes => Use::Notes,
+            SessionAsk::Notes | SessionAsk::AutoNotes => Use::Notes,
             _ if self.reasoning => Use::Reasoning,
             _ => Use::Quick,
         };
@@ -1912,8 +2068,17 @@ impl Engine {
         let humanize = self.cfg.assistant.humanize && kind != SessionAsk::Title;
         let req = AiRequest { system, history: Vec::new(), user_text, image: None, effort, think, files: Vec::new(), files_intro: String::new(), code_execution: false, humanize, web: false };
         let (client, cfg, secrets, creds, ui) = (self.client.clone(), self.cfg.clone(), self.secrets.clone(), self.creds.clone(), self.ui.clone());
+        let lines = rec.transcript.len();
+        let notes = matches!(kind, SessionAsk::Notes | SessionAsk::AutoNotes);
+        if notes {
+            self.notes_running.insert(id.clone());
+            // An open session page says they're being written.
+            self.send(UiEvent::SessionReply { id: id.clone(), kind: kind.label().into(), text: String::new(), done: false, error: None });
+        }
+        let side = self.side_tx.clone();
         tokio::spawn(async move {
             let label = kind.label().to_string();
+            let session = id.clone();
             let mut text = String::new();
             let mut last_sent = Instant::now();
             let ui2 = ui.clone();
@@ -1934,8 +2099,10 @@ impl Engine {
                     let lock = paths::sessions_lock();
                     if let Some(mut rec) = paths::load_session(&id) {
                         let changed = match &kind {
-                            SessionAsk::Notes => {
-                                rec.notes = Some(reply.trim().to_string());
+                            // Edited while these were being written.
+                            SessionAsk::AutoNotes if rec.notes_edited => false,
+                            SessionAsk::Notes | SessionAsk::AutoNotes if !reply.trim().is_empty() => {
+                                rec.set_notes(&reply, lines);
                                 true
                             }
                             SessionAsk::Title => {
@@ -1961,6 +2128,9 @@ impl Engine {
                     let _ = ui.try_send(UiEvent::SessionReply { id, kind: label, text, done: true, error: Some(e) });
                 }
             }
+            if notes {
+                let _ = side.send(SideMsg::NotesDone(session));
+            }
         });
     }
 }
@@ -1976,7 +2146,10 @@ pub struct EngineChannels {
 struct AnswerJob {
     notes_sections: Vec<omarchly_core::config::NoteSection>,
     profile: Profile,
-    files: Vec<attach::Part>,
+    files: Vec<Attachment>,
+    options: RenderOptions,
+    /// What to look for in the files that are too long.
+    query: Query,
     files_intro: String,
     code_execution: bool,
     action: Action,
@@ -1987,6 +2160,7 @@ struct AnswerJob {
     effort: String,
     think: bool,
     at_ms: u64,
+    lines: usize,
     cfg: Config,
     secrets: Secrets,
     client: reqwest::Client,
@@ -2039,6 +2213,9 @@ impl AnswerJob {
         }
 
         let user_text = prompts::user_message(&self.action, &self.excerpt, image.is_some(), &self.notes_sections);
+        // Searching a huge file takes a moment: not where everything waits.
+        let (files, options, query) = (self.files.clone(), self.options, self.query.clone());
+        let files = tokio::task::spawn_blocking(move || attach::render(&files, options, &query)).await.unwrap_or_default();
         let req = AiRequest {
             system: self.system.clone(),
             history: self.history.clone(),
@@ -2046,12 +2223,12 @@ impl AnswerJob {
             image,
             effort: self.effort.clone(),
             think: self.think,
-            files: self.files.clone(),
+            files,
             files_intro: self.files_intro.clone(),
             code_execution: self.code_execution,
             humanize: self.cfg.assistant.humanize,
             // Notes, recaps and follow-ups come from what was said.
-            web: self.cfg.assistant.web_search && matches!(self.action, Action::Assist | Action::Say | Action::Ask(_)),
+            web: self.cfg.assistant.web_search && matches!(self.action, Action::Assist | Action::Say | Action::Live(_) | Action::Ask(_)),
         };
         // A dropped connection before any text arrived is tried again (twice,
         // a few seconds apart), as the network comes back.
@@ -2098,11 +2275,11 @@ impl AnswerJob {
         match result {
             Ok(r) => {
                 send(UiEvent::AnswerDone { stop: r.stop.clone() });
-                let _ = self.done.send(Finished { action: self.action, at_ms: self.at_ms, answer: r.text, stop: r.stop, ok: true });
+                let _ = self.done.send(Finished { action: self.action, at_ms: self.at_ms, lines: self.lines, answer: r.text, stop: r.stop, ok: true });
             }
             Err(e) => {
                 send(UiEvent::AnswerError(e));
-                let _ = self.done.send(Finished { action: self.action, at_ms: self.at_ms, answer: String::new(), stop: String::new(), ok: false });
+                let _ = self.done.send(Finished { action: self.action, at_ms: self.at_ms, lines: self.lines, answer: String::new(), stop: String::new(), ok: false });
             }
         }
     }

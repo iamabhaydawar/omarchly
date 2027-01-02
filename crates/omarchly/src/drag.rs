@@ -1,6 +1,7 @@
 //! Dragging Omarchly's windows with the mouse.
 //!
-//! The compositor moves a normal window. A private one is a layer surface,
+//! The compositor moves a normal window. A private one, or an overlay that
+//! leaves the keyboard alone, is a layer surface,
 //! which no compositor moves, so it follows the pointer here. A layer
 //! surface also belongs to one monitor and is cut off at its edge, so while
 //! it is dragged a copy shows the rest on the others.
@@ -17,7 +18,7 @@ use std::time::Duration;
 pub trait Movable {
     fn window(&self) -> gtk::ApplicationWindow;
     /// Whether it is a layer surface.
-    fn is_private(&self) -> bool;
+    fn is_layer(&self) -> bool;
     /// The monitor a private window is on.
     fn monitor(&self) -> Option<Monitor>;
     /// Remembers that monitor. Partly over another one, a window can seem to
@@ -113,7 +114,7 @@ fn copy_of(window: &gtk::ApplicationWindow, monitor: &Monitor) -> gtk::Window {
     let picture = gtk::Picture::for_paintable(&gtk::WidgetPaintable::new(Some(window)));
     picture.set_can_shrink(false);
     let copy = gtk::Window::builder().decorated(false).resizable(false).css_classes(["omarchly-across"]).child(&picture).build();
-    layer_shell::init(&copy, layer_shell::Layer::Overlay, layer_shell::Keyboard::Never);
+    layer_shell::init(&copy, &layer_shell::namespace(window), layer_shell::Layer::Overlay, layer_shell::Keyboard::Never);
     layer_shell::ignore_bars(&copy);
     layer_shell::set_monitor(&copy, Some(monitor));
     copy.connect_realize(|w| {
@@ -164,7 +165,7 @@ pub fn wire<T: Movable + 'static>(window: &Rc<T>, handle: &impl IsA<gtk::Widget>
         let Some(held) = g.start_point().and_then(|(x, y)| h.compute_point(&w, &graphene::Point::new(x as f32, y as f32))) else { return };
         // Takes the press away from the button under it.
         g.set_state(gtk::EventSequenceState::Claimed);
-        if !t.is_private() {
+        if !t.is_layer() {
             let (Some(surface), Some(device)) = (w.surface(), g.current_event_device()) else { return };
             if let Ok(top) = surface.downcast::<gtk::gdk::Toplevel>() {
                 top.begin_move(&device, g.current_button() as i32, held.x() as f64, held.y() as f64, g.current_event_time());
@@ -198,7 +199,7 @@ pub fn wire<T: Movable + 'static>(window: &Rc<T>, handle: &impl IsA<gtk::Widget>
             // happen while it is handling the release.
             let (t, distance) = (t.clone(), d.distance());
             glib::idle_add_local_once(move || {
-                if t.is_private() && across.window.is_visible() {
+                if t.is_layer() && across.window.is_visible() {
                     land(&*t, &across, d, distance);
                 }
                 // Until the window is up where its copy is.

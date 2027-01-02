@@ -18,6 +18,9 @@ The end-to-end tests run the real app on a screen nobody sees, each with its own
 - a full disk or a damaged keys file never destroys anything
 - the assistant is told to leave gaps instead of making reasons up
 - an account without credit is reported plainly
+- live answers stay off until turned on, then come by themselves, one at a time
+- notes are written when a session ends
+- "Avoid stealing focus" and detectable switch the kind of window without losing the answer
 - every dashboard page opens without errors
 
 GitHub runs all of this on every push (`.github/workflows/tests.yml`).
@@ -97,7 +100,10 @@ Paste a Groq key in Settings (⚙ → Keys → Groq → Save), or `export GROQ_A
 | ask "what is the latest stable version of Apache Airflow?", then `omarchly websearch off` and ask again | on: "searching the web" shows, and the answer ends with the sites it used; off: an answer from what the model knows, with no sites |
 | ask something with Settings > General > Humanize answers on, then `omarchly humanize off` and ask again | on: plain, spoken wording with no em dashes or "Great question!"; off: the answer as the model wrote it. Code is the same either way |
 | Settings > Profile > ＋ Add style, name it, describe it, Save styles | it appears in the style menu and in `omarchly personality <name>` |
-| Settings → Suggest answers by itself, then have the video ask a question | a "What to say" answer appears by itself (at most every 10 s) |
+| click **Live** under the question box, then have the video ask a question | a "Live answer" appears by itself (at most every 10 s), without a screenshot; "Right?" alone doesn't start one |
+| with Live on, answer a question yourself right away, in a sentence or two | no live answer for it, if you began before it did |
+| ask for "the quadratic formula in LaTeX", "a Mermaid flowchart of a login" and "a Python hello world" | the formula and the diagram are drawn, the code is coloured; change the Omarchy theme and they change colour |
+| talk for a minute, stop the session, open it in the dashboard | the notes are written by themselves; **Edit**, change a line, close the window and open it again: the change is there; Rewrite asks first |
 | `SUPER+ALT+.` | meeting notes: summary, decisions, action items, follow-up message |
 | `SUPER+ALT+M` again | listening stops and the session is saved; check `~/.local/share/omarchly/sessions/` |
 | `SUPER+ALT+N` | new session; the old one is saved |
@@ -112,6 +118,19 @@ Paste a Groq key in Settings (⚙ → Keys → Groq → Save), or `export GROQ_A
 | press **Stop** while it says it's trying again | the status clears |
 
 If "Them" stays silent, find the right monitor source with `pactl list short sources | grep monitor` and set `[audio] system_device` to it, or try `backend = "pw-record"`.
+
+### Avoid stealing focus
+
+Turn on Settings > General > **Avoid stealing focus**. Try it with the eye open and crossed out.
+
+| Try | Expect |
+|---|---|
+| type in a browser or editor, click **Recap** on the overlay, keep typing | the recap appears and what you type still goes to the browser or editor |
+| click the question box and type, then Enter | the text goes in the box; after Enter you type in the other window again |
+| click the question box, type half a question, move the mouse away and wait 10 s | the keyboard is back with the other window; the half question is still in the box |
+| `SUPER+ALT+Q`, `SUPER+ALT+V` and the palette | they take the keyboard as before, and give it back |
+| ⋯ → click the model menu and type a model name | the search takes what you type; closing it gives the keyboard back |
+| drag the overlay by its bar, also to another monitor | it moves, and the other window keeps the keyboard |
 
 ## 5. Voice with Superwhisper
 
@@ -184,6 +203,7 @@ Make a test folder with a CSV of a few thousand rows, an .xlsx with two sheets, 
 | ✕ on a chip, or `omarchly detach` | the file(s) go away |
 | ⋯ → ＋ (new session) | chips are cleared |
 | attach a .pptx or a 60 MB file | a clear message, nothing attached |
+| attach a text file or PDF of several hundred pages and ask about one detail deep inside it | the answer has the detail, and can name its page |
 | `omarchly attach ~/test/data.csv` from a terminal | same as dropping it |
 
 ## 9. Offline transcription (optional)
@@ -226,6 +246,7 @@ Make a test folder with a CSV of a few thousand rows, an .xlsx with two sheets, 
 | `omarchly doctor` | "calendar: signed in to Google as you@…" |
 | Home, with a meeting coming up | the card shows when, the title, a brief (after a few seconds), Join meeting and "N other people"; Details opens the meeting page |
 | the meeting page | the brief with Rewrite the brief; People in this call with initials, Organizer, Going/Maybe, email • domain; Previous meetings with earlier sessions (click to open) and calendar meetings; the invite at the bottom; "Start Omarchly for this meeting" within 15 minutes of the start |
+| on the meeting page, click **Look them up** (someone with a full name and a work address) | after a few seconds their role, city and a line about their work, with links, or "nothing certain"; the brief is rewritten with it. Settings > Calendar > Look up who you're meeting does it for every next meeting |
 | start a session within 10 minutes of a meeting, ask "who's on this call?" | a notice names the meeting; the answer lists the invitees; afterwards the session is titled after the meeting and shows under each person's Previous meetings |
 | Settings > Calendar and Profile when signed in | "Account connected: you@…" with Disconnect (the setup is hidden); Profile > Connected accounts lists "Google • you@…" |
 | Sign out | the account goes away, and Omarchly no longer appears at myaccount.google.com/permissions |

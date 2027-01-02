@@ -3,7 +3,7 @@
 //! their own after it: GTK 4.24 crashes when a label with links in it goes
 //! away while a screen reader is looking (buttons are fine).
 
-use crate::websearch;
+use crate::{maths, websearch};
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -13,6 +13,10 @@ pub enum Block {
     ListItem { depth: usize, marker: String, markup: String },
     Quote { markup: String },
     Code { lang: String, code: String },
+    /// A Mermaid diagram, once all of it has arrived.
+    Diagram { source: String },
+    /// A formula on a line of its own, in LaTeX.
+    Formula { tex: String },
     Table { rows: Vec<Vec<String>> },
     Rule,
     /// The links in the block before (text, address), or the sites a web
@@ -53,6 +57,10 @@ struct Builder {
     /// Where an open link's text starts in `inline`, and its address.
     link_stack: Vec<Option<(usize, String)>>,
     links: Vec<(String, String)>,
+    /// Bold, italic and struck-through text that hasn't ended.
+    open_tags: usize,
+    /// The formulas taken out of the text.
+    formulas: Vec<maths::Formula>,
 }
 
 impl Builder {
@@ -86,12 +94,66 @@ impl Builder {
         }
     }
 
+    fn open(&mut self, tag: &str) {
+        self.inline.push_str(tag);
+        self.open_tags += 1;
+    }
+
+    fn close(&mut self, tag: &str) {
+        self.inline.push_str(tag);
+        self.open_tags = self.open_tags.saturating_sub(1);
+    }
+
     fn text(&mut self, t: &str) {
         if let Some((_, code)) = self.code.as_mut() {
             code.push_str(t);
-        } else {
-            self.inline.push_str(&escape(t));
+            return;
         }
+        let mut rest = t;
+        while let Some((before, n, after)) = formula_at(rest) {
+            self.inline.push_str(&escape(before));
+            rest = after;
+            if let Some(f) = self.formulas.get(n).cloned() {
+                self.formula(f);
+            }
+        }
+        self.inline.push_str(&escape(rest));
+    }
+
+    /// A short formula goes in the line; others get a line of their own,
+    /// where there is room for one.
+    fn formula(&mut self, f: maths::Formula) {
+        let short = if f.display { None } else { maths::in_line(&f.tex) };
+        // The tags that are open would end up in two different labels.
+        let room = self.table.is_none() && self.heading.is_none() && self.link_stack.is_empty() && self.open_tags == 0;
+        match short {
+            Some(markup) => self.inline.push_str(&markup),
+            None if room => {
+                self.flush_inline();
+                self.blocks.push(Block::Formula { tex: f.tex });
+            }
+            None => match maths::in_line(&f.tex) {
+                Some(markup) => self.inline.push_str(&markup),
+                None => self.inline.push_str(&format!("<tt>{}</tt>", escape(&f.tex))),
+            },
+        }
+    }
+}
+
+/// The next formula's number, with the text before and after it.
+fn formula_at(t: &str) -> Option<(&str, usize, &str)> {
+    let (before, rest) = t.split_once(maths::OPEN)?;
+    let (n, after) = rest.split_once(maths::CLOSE)?;
+    Some((before, n.parse().ok()?, after))
+}
+
+/// Code that is a picture: a whole Mermaid diagram or a formula. One that is
+/// still arriving stays code, so it isn't drawn anew with every word.
+fn code_block(lang: String, code: String, whole: bool) -> Block {
+    match lang.to_ascii_lowercase().as_str() {
+        "mermaid" if whole && code.len() <= crate::picture::MAX_DIAGRAM => Block::Diagram { source: code },
+        "math" | "katex" if whole && !code.trim().is_empty() => Block::Formula { tex: code },
+        _ => Block::Code { lang, code },
     }
 }
 
@@ -100,9 +162,10 @@ pub fn to_blocks(md: &str) -> Vec<Block> {
     opts.insert(Options::ENABLE_TABLES);
     opts.insert(Options::ENABLE_STRIKETHROUGH);
     opts.insert(Options::ENABLE_TASKLISTS);
-    let mut b = Builder::default();
+    let (md, formulas) = maths::take_out(md);
+    let mut b = Builder { formulas, ..Builder::default() };
 
-    for event in Parser::new_ext(md, opts) {
+    for (event, range) in Parser::new_ext(&md, opts).into_offset_iter() {
         match event {
             Event::Start(tag) => match tag {
                 Tag::Paragraph => {}
@@ -143,9 +206,9 @@ pub fn to_blocks(md: &str) -> Vec<Block> {
                     };
                     b.item_marker = Some(marker);
                 }
-                Tag::Emphasis => b.inline.push_str("<i>"),
-                Tag::Strong => b.inline.push_str("<b>"),
-                Tag::Strikethrough => b.inline.push_str("<s>"),
+                Tag::Emphasis => b.open("<i>"),
+                Tag::Strong => b.open("<b>"),
+                Tag::Strikethrough => b.open("<s>"),
                 Tag::Link { dest_url, .. } => {
                     let url = dest_url.to_string();
                     if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
@@ -180,7 +243,9 @@ pub fn to_blocks(md: &str) -> Vec<Block> {
                 }
                 TagEnd::CodeBlock => {
                     if let Some((lang, code)) = b.code.take() {
-                        b.blocks.push(Block::Code { lang, code: code.trim_end_matches('\n').to_string() });
+                        let source = md[range].trim_end();
+                        let whole = !code.is_empty() && (source.ends_with("```") || source.ends_with("~~~"));
+                        b.blocks.push(code_block(lang, code.trim_end_matches('\n').to_string(), whole));
                     }
                 }
                 TagEnd::List(_) => {
@@ -192,9 +257,9 @@ pub fn to_blocks(md: &str) -> Vec<Block> {
                     b.flush_inline();
                     b.item_marker = None;
                 }
-                TagEnd::Emphasis => b.inline.push_str("</i>"),
-                TagEnd::Strong => b.inline.push_str("</b>"),
-                TagEnd::Strikethrough => b.inline.push_str("</s>"),
+                TagEnd::Emphasis => b.close("</i>"),
+                TagEnd::Strong => b.close("</b>"),
+                TagEnd::Strikethrough => b.close("</s>"),
                 TagEnd::Link => {
                     if let Some((start, url)) = b.link_stack.pop().flatten() {
                         // Empty when a table cell or paragraph ended inside it.
@@ -297,6 +362,35 @@ mod tests {
     fn tables() {
         let blocks = to_blocks("| a | b |\n|---|---|\n| 1 | **2** |\n");
         assert_eq!(blocks, vec![Block::Table { rows: vec![vec!["a".into(), "b".into()], vec!["1".into(), "<b>2</b>".into()]] }]);
+    }
+
+    #[test]
+    fn formulas_go_in_the_line_or_on_their_own() {
+        let blocks = to_blocks("The area is $\\pi r^2$, so **$x_1$** grows:\n\n$$\\frac{a}{b}$$\n\n- with $\\begin{pmatrix}1\\end{pmatrix}$ here\n\n| $a|b$ |\n|---|\n| $\\unknown{x}$ |");
+        assert_eq!(
+            blocks,
+            vec![
+                Block::Paragraph { markup: "The area is π<i>r</i><sup>2</sup>, so <b><i>x</i><sub>1</sub></b> grows:".into() },
+                Block::Formula { tex: "\\frac{a}{b}".into() },
+                Block::ListItem { depth: 0, marker: "•".into(), markup: "with".into() },
+                Block::Formula { tex: "\\begin{pmatrix}1\\end{pmatrix}".into() },
+                Block::ListItem { depth: 0, marker: "".into(), markup: "here".into() },
+                Block::Table { rows: vec![vec!["<i>a</i>|<i>b</i>".into()], vec!["<tt>\\unknown{x}</tt>".into()]] },
+            ]
+        );
+        // Never half a tag in a label.
+        let bold = to_blocks("**so $\\unknown{x}$ it is**");
+        assert_eq!(bold, vec![Block::Paragraph { markup: "<b>so <tt>\\unknown{x}</tt> it is</b>".into() }]);
+    }
+
+    #[test]
+    fn a_diagram_is_drawn_once_all_of_it_is_there() {
+        let source = "flowchart TD\n A --> B";
+        let diagram = Block::Diagram { source: source.into() };
+        assert_eq!(to_blocks(&format!("```mermaid\n{source}\n```")), vec![diagram.clone()]);
+        assert_eq!(to_blocks("- x\n\n  ```mermaid\n  flowchart TD\n   A --> B\n  ```\n")[1], diagram);
+        assert_eq!(to_blocks(&format!("```mermaid\n{source}\n")), vec![Block::Code { lang: "mermaid".into(), code: source.into() }]);
+        assert_eq!(to_blocks("```math\nx^2\n```"), vec![Block::Formula { tex: "x^2".into() }]);
     }
 
     #[test]

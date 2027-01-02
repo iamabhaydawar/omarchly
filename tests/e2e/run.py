@@ -82,7 +82,7 @@ def wait_for(what, check, seconds=10):
 class World:
     """One invisible desktop with the app on it."""
 
-    def __init__(self, app, folder, small_disk=False, secrets=None, transcriber="openai-compatible", fallback=False, **service_options):
+    def __init__(self, app, folder, small_disk=False, secrets=None, transcriber="openai-compatible", fallback=False, call=False, **service_options):
         self.app, self.dir, self.procs = app, Path(folder).resolve(), []
         self.small_disk = small_disk
         self.ai = service(**service_options)
@@ -113,7 +113,7 @@ interview_practice = true
         if secrets is not None:
             (self.dir / "cfg/omarchly/secrets.toml").write_text(secrets)
         keep = {k: v for k, v in os.environ.items() if k in ("LANG", "USER", "LOGNAME", "TZ")}
-        self.env = keep | {
+        self.env = keep | ({"E2E_CALL": "1"} if call else {}) | {
             "PATH": f"{HERE}/bin:/usr/bin:/bin", "HOME": f"{self.dir}/home", "E2E_DIR": str(self.dir),
             "XDG_RUNTIME_DIR": str(self.run), "XDG_CONFIG_HOME": f"{self.dir}/cfg",
             "XDG_DATA_HOME": f"{self.dir}/data", "XDG_STATE_HOME": f"{self.dir}/state",
@@ -379,6 +379,55 @@ def questions_are_listed(world):
         wait_for("new ones joining it", lambda: listed() > first, 15)
         w.ui("click", "Questions")
         wait_for("the answer again", lambda: not listed() and "[main reason]" in w.ui("tree"))
+
+
+def live_answers_come_by_themselves(world):
+    with world(call=True, says="Let's move on. How would you explain the {} point? Take your time.") as w:
+        asked = lambda: [c for c in w.ai.chats if "Someone in my meeting just asked" in json.dumps(c)]
+        status = lambda: json.loads(w.do("status"))
+        w.do("show")
+        assert not status()["live_answers"]
+        w.listen()
+        wait_for("a question", lambda: status()["transcript_lines"] >= 1)
+        time.sleep(1)
+        assert not asked(), "off until you turn it on"
+        w.do("live", "on")
+        wait_for("the setting", lambda: status()["live_answers"])
+        wait_for("a live answer", asked, 15)
+        wait_for("it in the overlay", lambda: "[main reason]" in w.ui("tree"))
+        time.sleep(3)
+        assert len(asked()) == 1, "not one after another"
+
+
+def notes_are_written_when_a_session_ends(world):
+    with world(says="We agreed that the {} point needs a new budget before the end of March this year.") as w:
+        w.listen()
+        w.until(LAST_WORD + 1)
+        w.do("listen", "off")
+        written = lambda: [s for s in w.sessions() if "[main reason]" in (s.get("notes") or "")]
+        wait_for("the notes", written, 15)
+
+
+def avoiding_focus_changes_the_window(world):
+    with world() as w:
+        status = lambda: json.loads(w.do("status"))
+        config = w.dir / "cfg/omarchly/config.toml"
+        w.do("show")
+        w.do("detectable", "on")
+        wait_for("a normal window", lambda: not status()["private"] and not status()["avoid_focus"])
+        config.write_text(config.read_text().replace("[ui]\n", "[ui]\navoid_focus = true\n"))
+        w.do("reload")
+        wait_for("the option", lambda: status()["avoid_focus"])
+        assert status()["visible"] and not status()["private"], "still detectable"
+        assert not status()["has_keyboard"]
+        w.do("ask", "Why did sales fall?")
+        wait_for("the answer", lambda: "[main reason]" in w.ui("tree"))
+        for to, private in (("off", True), ("on", False)):
+            w.do("detectable", to)
+            wait_for("the switch", lambda: status()["private"] == private)
+            assert status()["avoid_focus"] and "[main reason]" in w.ui("tree")
+        problems = [l for l in (w.dir / "app.log").read_text().splitlines() if re.search(r"CRITICAL|panicked", l)]
+        assert not problems, "\n".join(problems[:5])
 
 
 def deleted_session_stays_deleted(world):

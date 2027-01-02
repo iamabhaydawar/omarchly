@@ -60,8 +60,10 @@ pub enum Command {
     Resume(Option<String>),
     /// The overlay's full live transcript (on) or the last few lines (off).
     Transcript(Switch),
-    /// What the interviewer asked so far, in the overlay.
+    /// What the others asked so far, in the overlay.
     Questions(Switch),
+    /// Suggest a reply by itself when someone in the meeting asks something.
+    Live(Switch),
     /// The command palette: search for anything Omarchly can do.
     Palette,
     /// Ask the last request again (after a failed answer).
@@ -118,7 +120,9 @@ Commands:
   pause [on|off]       Pause listening without ending the session; toggles
   resume [id]          Continue a saved session (the newest without an id)
   transcript [on|off]  Show the whole live transcript in the overlay; toggles
-  questions [on|off]   Show what the interviewer asked so far; toggles
+  questions [on|off]   Show what the others asked so far; toggles
+  live [on|off]        Live answers: suggest a reply when someone in the meeting
+                       asks something; toggles
   palette              Search for a command, a mode, a setting or a session
   retry                Ask the last request again
   voice [start|stop]   Dictate a question (Omarchy dictation, e.g. Superwhisper)
@@ -230,6 +234,7 @@ pub fn parse(args: &[String]) -> Result<Result<Invocation, Local>, String> {
         "resume" => Command::Resume(rest.first().cloned().filter(|a| a != "last")),
         "transcript" => Command::Transcript(switch(rest.first(), "on", "off")?),
         "questions" => Command::Questions(switch(rest.first(), "on", "off")?),
+        "live" | "live-answers" => Command::Live(switch(rest.first(), "on", "off")?),
         "palette" | "commands" => Command::Palette,
         "retry" => Command::Retry,
         "say" => Command::Say,
@@ -330,6 +335,7 @@ mod tests {
         assert_eq!(p(&["resume", "last"]).unwrap().unwrap().command, Command::Resume(None));
         assert_eq!(p(&["resume", "2026-12-01_10-00-00"]).unwrap().unwrap().command, Command::Resume(Some("2026-12-01_10-00-00".into())));
         assert_eq!(p(&["transcript", "on"]).unwrap().unwrap().command, Command::Transcript(Switch::On));
+        assert_eq!(p(&["live", "on"]).unwrap().unwrap().command, Command::Live(Switch::On));
         assert_eq!(p(&["questions"]).unwrap().unwrap().command, Command::Questions(Switch::Toggle));
         assert_eq!(p(&["palette"]).unwrap().unwrap().command, Command::Palette);
         assert_eq!(p(&["retry"]).unwrap().unwrap().command, Command::Retry);

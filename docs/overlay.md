@@ -17,10 +17,26 @@ The panel is laid out like Cluely's:
 - A row of quick actions: **Assist · What should I say? · Follow-up questions · Recap**.
 - The question box, always there: "Ask about your screen or conversation, or Ctrl ↵ for Assist". Enter sends; Ctrl+Enter runs Assist instead.
 - **Viewed screen:** an answer that used a screenshot shows it above the text. Click it to see it larger. It isn't saved.
-- Under it: **Smart**, the **answer style** menu, **⋯**, then the detectable eye, the screenshot toggle, dictation and the round send button.
+- Under it: **Smart**, **Live** (see below), the **answer style** menu, **⋯**, then the detectable eye, the screenshot toggle, dictation and the round send button.
 - **⋯** opens a tools row with the model, the mode, attach files, Screen (right-click for a region), meeting notes, a new session and settings.
 
 **In the bar:** Omarchly's icon sits in the tray. Click it for the dashboard; right-click to show or hide the overlay, switch detectable, or start, pause and stop a session.
+
+## Live answers
+
+With **Live** on (the button, `omarchly live`, or Settings > General), a reply you can say appears by itself when someone in the meeting asks something. It uses your notes, your attached files, the calendar invite and what was said earlier. When none of those has the answer, it gives you an honest line for now instead of a guess.
+
+- It listens for questions from the call ("Them") while a session is running. Small checks like "Right?" or "Can you hear me?" don't count.
+- A question asked while another answer is being written waits its turn. If you've started answering, or 25 seconds have passed, it's left alone. There are at least 10 seconds between two (`auto_assist_cooldown_secs`).
+- Each one sends the recent conversation to your model, like **What should I say?**, but never a screenshot.
+- It doesn't bring back an overlay you've hidden; the answer is there when you open it.
+- It's for meetings. The model is told not to answer when you're the one being assessed, such as a job interview you're the candidate in, or an exam. To prepare for those there's [interview practice](experimental.md).
+
+## Avoid stealing focus
+
+Settings > General > **Avoid stealing focus**, or the command palette. Clicking Omarchly then leaves the keyboard with the window you're in, so you can press a button here and keep typing in your call. It takes the keyboard only while you type in it: in the question box, the command palette or the model menu. Sending, Esc, or 8 seconds without typing with the mouse elsewhere gives it back; what you typed stays in the box.
+
+It works detectable and undetectable. While it's on, the overlay is a layer surface, like Omarchy's bar, so it isn't in the window switcher even when it's detectable, and Ctrl+C doesn't copy text you selected in it (use **Copy**). Dashboard windows take the keyboard as usual.
 
 ## Detectable and undetectable
 

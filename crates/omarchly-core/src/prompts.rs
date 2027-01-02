@@ -2,6 +2,7 @@
 //! wording of each action.
 
 use crate::config::{CustomMode, NoteSection, Personality};
+use crate::retrieve::{self, Query};
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mode {
@@ -269,6 +270,17 @@ pub fn about_user(name: &str, about: &str) -> String {
     s.trim().to_string()
 }
 
+/// Notes longer than fit together, cut to the parts that matter for a query.
+pub fn fit_docs(docs: Vec<ContextDoc>, query: &Query) -> Vec<ContextDoc> {
+    let lengths: Vec<usize> = docs.iter().map(|d| d.text.len()).collect();
+    // A little less, for the lines that say what's left out.
+    let shares = retrieve::shares(&lengths, MAX_CONTEXT_CHARS - 4_000);
+    docs.into_iter()
+        .zip(shares)
+        .map(|(d, share)| if d.text.len() <= share { d } else { ContextDoc { text: retrieve::excerpts(&d.text, query, share), name: d.name } })
+        .collect()
+}
+
 pub fn system_prompt(mode: &Mode, personality: &Personality, context: &[ContextDoc], answer_language: &str, about: &str) -> String {
     let mut s = String::from(BASE);
     if !about.trim().is_empty() {
@@ -316,6 +328,8 @@ pub enum Action {
     Notes,
     /// Words to say next, ready to read aloud.
     Say,
+    /// A reply to what someone in the meeting just asked, suggested by itself.
+    Live(String),
     /// Good questions to ask next.
     FollowUps,
     /// A catch-up on the conversation so far.
@@ -330,6 +344,7 @@ impl Action {
             Action::Screen(_) => "Screen",
             Action::Notes => "Notes",
             Action::Say => "What to say",
+            Action::Live(_) => "Live answer",
             Action::FollowUps => "Follow-up questions",
             Action::Recap => "Recap",
         }
@@ -344,6 +359,7 @@ impl Action {
             Action::Screen(None) => "[Asked about the screen]".into(),
             Action::Notes => "[Asked for meeting notes]".into(),
             Action::Say => "[Asked what to say next]".into(),
+            Action::Live(q) => format!("[They asked] {q}"),
             Action::FollowUps => "[Asked for follow-up questions]".into(),
             Action::Recap => "[Asked for a recap]".into(),
         }
@@ -426,6 +442,14 @@ pub fn user_message(action: &Action, transcript: &str, has_screen: bool, notes: 
         Action::Say => "Give me exactly what to say next, in the first person, ready to read aloud: two to four natural \
              sentences that respond to the last thing said. If a fact or number would help, include it. No preamble."
             .to_string(),
+        Action::Live(q) => format!(
+            "Someone in my meeting just asked: \"{}\"\nGive me a reply I can say now: one to three natural sentences in the first person, \
+             the answer first. Take facts from my notes, my files and what was said earlier. If none of them has the answer, give me an honest \
+             line for now, such as who will check and by when, instead of a guess. If it was asked to someone else, give me only the one fact that would help, in a few words. \
+             This is for meetings: if I'm plainly being assessed myself (a job interview I'm the candidate in, an exam, a test), \
+             reply only \"Live answers are for meetings, so this one is yours.\" No preamble.",
+            q.trim().replace('"', "'")
+        ),
         Action::FollowUps => "Suggest three to five sharp follow-up questions I could ask now, based on what was just said. \
              One line each, most useful first."
             .to_string(),
@@ -452,6 +476,28 @@ mod tests {
         assert_eq!(find_mode("sales", &custom).prompt, "mine");
         assert_eq!(find_mode("standup", &custom).label, "Standup");
         assert_eq!(find_mode("nope", &custom).name, "general");
+    }
+
+    #[test]
+    fn live_answers_are_for_meetings() {
+        let live = Action::Live("When does the \"new\" pricing start?".into());
+        let m = user_message(&live, "[00:01] Them: When does the new pricing start?", false, &[]);
+        assert!(m.contains("just asked: \"When does the 'new' pricing start?\""));
+        assert!(m.contains("instead of a guess") && m.contains("I'm the candidate in"));
+        assert_eq!(live.history_text(), "[They asked] When does the \"new\" pricing start?");
+    }
+
+    #[test]
+    fn long_notes_keep_what_the_question_needs() {
+        let filler = "Nothing of note is on this line.\n".repeat(4_000);
+        let docs = vec![
+            ContextDoc { name: "me.md".into(), text: "I lead the infra team.".into() },
+            ContextDoc { name: "all.md".into(), text: format!("{filler}The Hermes project ended in May.\n{filler}") },
+        ];
+        let fit = fit_docs(docs, &Query::new("When did Hermes end?", ""));
+        assert_eq!(fit[0].text, "I lead the infra team.");
+        assert!(fit[1].text.contains("The Hermes project ended in May."));
+        assert!(fit.iter().map(|d| d.text.len()).sum::<usize>() < MAX_CONTEXT_CHARS);
     }
 
     #[test]

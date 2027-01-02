@@ -51,6 +51,10 @@ o.window({ class = "^dev\\.omarchly\\.Omarchly$", title = "^Omarchly Dashboard$"
 -- Hyprland covers them with black there. Blur matches the overlay's glass.
 hl.layer_rule({ match = { namespace = "^omarchly-private$" }, no_screen_share = true, blur = true, ignore_alpha = 0.2, no_anim = true })
 
+-- "Avoid stealing focus" while detectable: the overlay is a layer surface
+-- too, which can leave the keyboard alone when clicked. It shows in shares.
+hl.layer_rule({ match = { namespace = "^omarchly$" }, blur = true, ignore_alpha = 0.2, no_anim = true })
+
 -- The capture plugin (built by install.sh): whole-screen shares, recordings
 -- and screenshots draw what's behind no_screen_share windows instead of a
 -- black box. Window, tab and workspace shares leave them out either way.
@@ -77,6 +81,7 @@ local keys = {
   -- No default key: pick one in Settings > Keybinds.
   { "palette", "none", "Omarchly: command palette", "palette" },
   { "pause", "none", "Omarchly: pause or resume the session", "pause toggle" },
+  { "live", "none", "Omarchly: live answers on or off", "live toggle" },
   { "detectable", "none", "Omarchly: detectable / undetectable", "detectable toggle" },
   { "clickthrough", "none", "Omarchly: click-through on or off", "clickthrough toggle" },
   { "panic", "none", "Omarchly: hide everything now", "panic" },

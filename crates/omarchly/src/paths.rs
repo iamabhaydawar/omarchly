@@ -58,6 +58,40 @@ pub fn save_brief(id: &str, key: &str, text: &str) {
     }
 }
 
+/// What was found about people you're meeting, by email address. It stays on
+/// this computer, and old entries are dropped.
+fn people_file() -> PathBuf {
+    config_dir().join("people.json")
+}
+
+pub type People = std::collections::HashMap<String, omarchly_core::people::Person>;
+
+pub fn load_people() -> People {
+    let now = jiff::Timestamp::now().as_second();
+    let mut all: People = fs::read_to_string(people_file()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    all.retain(|_, p| p.fresh(now));
+    all
+}
+
+/// Adds people to the file; two meetings can be looked up at once.
+pub fn save_people(found: People) {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _lock = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let mut all = load_people();
+    all.extend(found);
+    if let Ok(text) = serde_json::to_string(&all) {
+        let _ = fs::create_dir_all(config_dir());
+        let _ = write_private(&people_file(), text.as_bytes());
+    }
+}
+
+pub fn forget_people() -> std::io::Result<()> {
+    match fs::remove_file(people_file()) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 /// Your own answer styles.
 pub fn personalities_file() -> PathBuf {
     config_dir().join("personalities.toml")

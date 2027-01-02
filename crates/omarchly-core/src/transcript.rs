@@ -123,7 +123,7 @@ const LEAD_INS: &[&str] = &["so", "okay", "ok", "and", "now", "great", "alright"
 
 /// Whether a line asks something anywhere in it, such as "How would you
 /// scale this? Take your time."
-fn asks(text: &str) -> bool {
+pub fn asks(text: &str) -> bool {
     let mut from = 0;
     let mut chars = text.char_indices().peekable();
     while let Some((i, c)) = chars.next() {

@@ -219,6 +219,16 @@ pub fn parse_colors_toml(text: &str) -> Palette {
     p
 }
 
+/// The body text's size in pixels. A font size in the config pins it, in
+/// points; 0 follows Omarchy's text size.
+pub fn text_px(ui: &UiConfig, shell: &Shell) -> f64 {
+    if ui.font_size > 0.0 {
+        ui.font_size.clamp(7.0, 24.0) * 96.0 / 72.0
+    } else {
+        shell.base_size.clamp(6.0, 48.0)
+    }
+}
+
 /// The overlay stylesheet for a palette and the shell's tokens.
 ///
 /// GTK's Adwaita paints controls with `background-image`, which covers a
@@ -230,9 +240,7 @@ pub fn parse_colors_toml(text: &str) -> Palette {
 /// pieces capped at 4px as Omarchy's apps do.
 pub fn css(p: &Palette, ui: &UiConfig, shell: &Shell) -> String {
     let opacity = ui.opacity.clamp(0.3, 1.0);
-    // A font size in the config pins the body size in points; 0 follows
-    // Omarchy's text size.
-    let base = if ui.font_size > 0.0 { ui.font_size.clamp(7.0, 24.0) * 96.0 / 72.0 } else { shell.base_size.clamp(6.0, 48.0) };
+    let base = text_px(ui, shell);
     let px = |mult: f64| (base * mult).round().max(1.0) as i32;
     let (caption, small, body, subtitle, title, heading) = (px(0.833), px(0.917), px(1.0), px(1.083), px(1.167), px(1.333));
     let scale = (base / 12.0).max(1.0 / 12.0);

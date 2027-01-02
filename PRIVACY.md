@@ -34,6 +34,7 @@ Always, in either mode:
 ## Focus and windows
 
 - The overlay opens without taking keyboard focus (`no_initial_focus`), so you can keep typing in the app you're in, and a screen reader stays where it was. It takes focus only when you type to it, and hands it back afterwards.
+- **Avoid stealing focus** (Settings > General, `[ui] avoid_focus`) also leaves the keyboard where it is when you click the overlay, for pressing a button here while you type in a call. It uses the layer-shell protocol's keyboard setting. It's a convenience, not a disguise: Omarchly still shows in `ps`, and in shares while detectable.
 - Every shortcut can be changed in Settings > Keybinds, including show/hide, panic, click-through and detectable.
 
 ## Experimental privacy controls
@@ -51,6 +52,15 @@ The log says what Omarchly did (settings loaded, listening started, session save
 ## What stays on this computer, and what doesn't
 
 Sessions, notes, mock interviews, settings, keys and logs are files in your home folder, and Omarchly has no server or telemetry. What you ask, and the context it needs, goes to the AI model you picked; speech goes to the transcription service you picked. Choose a local model (Ollama, LM Studio) and local transcription (whisper.cpp or the [offline helper](docs/offline.md)) to keep those here too, and turn web search off. With the offline helper only as a fallback, speech still goes to the online service whenever that works.
+
+Besides meeting briefs (below), two things are sent without a click:
+
+- **Notes when a session ends** (on by default): the session's transcript goes to your model, the same as clicking Write notes. Turn it off in Settings > General or with `[assistant] auto_notes = false`.
+- **Live answers** (off by default): each question someone asks in a session sends the recent conversation, your notes and attached files to your model. No screenshot.
+
+**Looking people up** is off by default. When you click **Look them up**, or turn it on for every next meeting, a person's name and their company's web domain go to [Exa](https://exa.ai) (or [Parallel](https://parallel.ai), or your own search server), and the pages found go to your fast model, which is told to keep to their work and to say nothing unless it's clearly them. Their email address isn't sent for this. Personal addresses, first names alone, rooms and shared mailboxes are skipped. The result is kept in `people.json` next to your config, readable only by you, for 30 days; **Forget them** in Settings > Calendar deletes it. These are other people's details: use them only for the meeting.
+
+Formulas, diagrams, coloured code and the search inside long files are all done on this computer.
 
 Web search is on by default, for local models too. When a model decides to look something up, the words it searches for go to [Exa](https://exa.ai), or to [Parallel](https://parallel.ai) when Exa fails, without an account or anything else from Omarchly; like any website, they see your internet address. The model writes those words. It is told to leave out names of people in the conversation and anything private, but nothing can guarantee that. The transcript, the screenshot and your notes are not sent. Switch it off on Home, in Settings > General or with `omarchly websearch off`, or use a search server of your own (`[assistant] web_search_url`).
 
@@ -137,8 +147,6 @@ be read there directly.
 - **Notification history** depends on the notification program. Hidden
   reminders ask not to be kept (`transient`), and mako honours that; others
   may not.
-- **A private dashboard can't be dragged.** It opens in the middle of the
-  screen, and Escape closes it.
 - **The tray icon stays in the bar in undetectable mode**, so sharing a whole
   screen that shows the bar shows the icon (and its menu, if you open it). The
   bar draws it, so Omarchly can't leave it out. Turn it off in Settings >

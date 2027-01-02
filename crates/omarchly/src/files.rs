@@ -24,8 +24,9 @@ pub async fn load(id: u64, path: &Path) -> Result<Attachment, String> {
         // Text for models that can't read PDFs themselves. Claude doesn't need it.
         if let Some(text) = pdftotext(path).await {
             let pages = text.matches('\u{c}').count().max(1);
+            a.pages = Some(pages);
             a.summary = format!("PDF · {pages} pages · {}", attach::human_bytes(a.size));
-            a.text = Arc::from(text.replace('\u{c}', "\n"));
+            a.text = Arc::from(attach::number_pages(&text));
         }
     }
     Ok(a)

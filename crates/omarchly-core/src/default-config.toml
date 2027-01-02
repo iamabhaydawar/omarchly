@@ -89,7 +89,9 @@ sensitivity = 1.0
 [assistant]
 # general | meeting | sales | lecture | coding, or a [[modes]] name below
 mode = "meeting"
-# Suggest an answer by itself when the other side asks a question.
+# Live answers: when someone in the meeting asks something, suggest a reply
+# by itself, and wait at least this many seconds between two of them. Each
+# sends the recent conversation to your model; never a screenshot.
 auto_assist = false
 auto_assist_cooldown_secs = 10
 # Attach a screenshot to Assist and Ask.
@@ -105,6 +107,9 @@ chat_outside_sessions = true
 # End a session after this many minutes with no speech or questions (0: never).
 # "Are you still there?" counts down 60 seconds first. A paused session stays.
 end_after_idle_mins = 5
+# Write a session's notes when it ends, with its mode's template. Notes you
+# have edited are never written over.
+auto_notes = true
 # How answers sound: default | concise | detailed | friendly | professional |
 # technical | confident, or your own from personalities.toml (Settings >
 # Profile, or the style menu on the overlay).
@@ -181,6 +186,9 @@ hide_everything = true
 # An icon with a menu in the bar's tray. It stays there in undetectable
 # mode, so a whole-screen share that includes the bar shows it.
 tray = true
+# Clicking Omarchly leaves the keyboard with the window you're in, such as
+# your call. It takes the keyboard only while you type in it.
+avoid_focus = false
 
 [profile]
 # Who you are. Added to every prompt so answers fit you.
@@ -196,6 +204,10 @@ days_ahead = 7
 refresh_minutes = 10
 # Write a short AI brief for the next meeting by itself (with your fast model).
 briefs = true
+# Look up who is in your next meeting on the web by itself: their role, city
+# and a line about their work, from public pages. Their name and company go to
+# the search service and your fast model, never their email address.
+look_people_up = false
 
 [experimental]
 # Features still being tried out. Also in the dashboard: Settings > Experimental.

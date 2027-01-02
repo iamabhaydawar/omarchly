@@ -18,6 +18,7 @@ mod model_picker;
 mod offline;
 mod palette;
 mod paths;
+mod pictures;
 mod screenshot;
 mod stt;
 mod tray;

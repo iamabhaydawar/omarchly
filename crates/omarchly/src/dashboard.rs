@@ -20,6 +20,7 @@ use omarchly_core::mail;
 use omarchly_core::models::{self, Profile, Provider, ProviderInfo, ALL_PROVIDERS};
 use omarchly_core::prompts::{self, Mode};
 use omarchly_core::session::{duration_badge, SessionRecord};
+use omarchly_core::people::Lookup;
 use omarchly_core::theme::{self, Palette};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -127,6 +128,8 @@ struct DashState {
     /// Briefs by meeting id (as they're written), and which are being written.
     briefs: std::collections::HashMap<String, String>,
     briefs_writing: std::collections::HashSet<String>,
+    /// Meetings whose people are being looked up.
+    looking_up: std::collections::HashSet<String>,
     brief_errors: std::collections::HashMap<String, String>,
     /// The meeting page's meeting.
     open_meeting: Option<String>,
@@ -153,6 +156,12 @@ struct Tuned {
     sign: String,
     efforts: Vec<(gtk::DropDown, Provider, Use, Vec<String>)>,
     fast: Vec<(gtk::Switch, Provider)>,
+}
+
+/// Notes open for editing, and the save that's coming up.
+struct NotesEdit {
+    id: String,
+    timer: Option<glib::SourceId>,
 }
 
 pub struct Dashboard {
@@ -194,6 +203,10 @@ pub struct Dashboard {
     sv_overview: gtk::Label,
     sv_tabs: gtk::Stack,
     sv_notes: gtk::Box,
+    /// The notes being edited, in `notes_edit`.
+    sv_notes_text: gtk::TextView,
+    sv_notes_state: gtk::Label,
+    notes_edit: RefCell<Option<NotesEdit>>,
     sv_transcript: gtk::Label,
     sv_assistant: gtk::Box,
     sv_my_notes: gtk::TextView,
@@ -230,6 +243,8 @@ pub struct Dashboard {
     g_login: gtk::Switch,
     g_auto: gtk::Switch,
     g_humanize: gtk::Switch,
+    g_notes: gtk::Switch,
+    g_focus: gtk::Switch,
     g_web: gtk::Switch,
     g_idle: gtk::SpinButton,
 
@@ -244,6 +259,7 @@ pub struct Dashboard {
     c_g_secret: gtk::PasswordEntry,
     c_status: gtk::Label,
     c_remind: gtk::SpinButton,
+    c_people: gtk::Switch,
     c_days: gtk::SpinButton,
     c_list: gtk::Box,
 
@@ -498,7 +514,7 @@ impl Dashboard {
             .build();
         window.set_hide_on_close(true);
         if private {
-            crate::layer_shell::init(&window, crate::layer_shell::Layer::Top, crate::layer_shell::Keyboard::OnDemand);
+            crate::layer_shell::init(&window, crate::layer_shell::PRIVATE_NAMESPACE, crate::layer_shell::Layer::Top, crate::layer_shell::Keyboard::OnDemand);
             crate::layer_shell::ignore_bars(&window);
             // A layer surface has no title bar to close it from.
             let keys = gtk::EventControllerKey::new();
@@ -551,6 +567,9 @@ impl Dashboard {
             sv_overview: wrapped("", &[]),
             sv_tabs: gtk::Stack::builder().vexpand(true).build(),
             sv_notes: gtk::Box::new(gtk::Orientation::Vertical, 6),
+            sv_notes_text: editor(320),
+            sv_notes_state: label("", &["muted", "small"]),
+            notes_edit: RefCell::new(None),
             sv_transcript: wrapped("", &[]),
             sv_assistant: gtk::Box::new(gtk::Orientation::Vertical, 10),
             sv_my_notes: editor(220),
@@ -582,6 +601,8 @@ impl Dashboard {
             g_login: switch(),
             g_auto: switch(),
             g_humanize: switch(),
+            g_notes: switch(),
+            g_focus: switch(),
             g_web: switch(),
             g_idle: spin(0.0, 240.0),
             c_url: key(),
@@ -593,6 +614,7 @@ impl Dashboard {
             c_g_secret: key(),
             c_status: wrapped("", &["muted"]),
             c_remind: spin(0.0, 60.0),
+            c_people: switch(),
             c_days: spin(1.0, 60.0),
             c_list: gtk::Box::new(gtk::Orientation::Vertical, 6),
             k_rows: RefCell::new(Vec::new()),
@@ -642,6 +664,7 @@ impl Dashboard {
                 past: Vec::new(),
                 briefs: Default::default(),
                 briefs_writing: Default::default(),
+                looking_up: Default::default(),
                 brief_errors: Default::default(),
                 open_meeting: None,
                 linked: false,
@@ -734,6 +757,7 @@ impl Dashboard {
     /// Closes the window for good and drops its stylesheet.
     pub fn destroy(&self) {
         self.stash_practice();
+        self.save_notes_now();
         if let Some(display) = gtk::gdk::Display::default() {
             gtk::style_context_remove_provider_for_display(&display, &self.css);
         }
@@ -741,6 +765,9 @@ impl Dashboard {
     }
 
     fn go(self: &Rc<Self>, id: &str) {
+        if id != "session" {
+            self.stop_editing_notes();
+        }
         let settings_page = PAGES.iter().any(|(p, _)| *p == id);
         if settings_page {
             self.settings_stack.set_visible_child_name(id);
@@ -1048,6 +1075,7 @@ impl Dashboard {
         self.sv_title_entry.connect_activate(move |_| d.save_title());
         let d = self.clone();
         copy_sum.connect_clicked(move |b| {
+            d.save_notes_now();
             let notes = d.state.borrow().current.as_ref().and_then(|r| r.notes.clone());
             match notes {
                 Some(n) => {
@@ -1076,6 +1104,7 @@ impl Dashboard {
             let Some(id) = d.state.borrow().current.as_ref().map(|r| r.id.clone()) else { return };
             let d2 = d.clone();
             d.confirm("Delete this session?", "Its transcript, notes and answers are deleted from this computer. This can't be undone.", "Delete", move || {
+                d2.notes_edit.take();
                 paths::delete_session(&id);
                 d2.send(EngineCmd::SessionsDeleted(vec![id.clone()]));
                 d2.state.borrow_mut().current = None;
@@ -1089,6 +1118,8 @@ impl Dashboard {
             d.update_current(|r| r.my_notes = text.trim().to_string());
             d.toast("Notes saved.");
         });
+        let d = self.clone();
+        self.sv_notes_text.buffer().connect_changed(move |_| d.notes_typed());
         let d = self.clone();
         self.sv_ask.connect_activate(move |_| d.ask_current());
         let d = self.clone();
@@ -1258,9 +1289,11 @@ impl Dashboard {
         c.append(&setting_row("\u{f019}", &format!("Omarchly {}", updates::version()), "Looks for a newer version on GitHub and installs it.", &version));
         c.append(&self.g_update);
         c.append(&setting_row("\u{f06e}", "Detectable", "On: Omarchly shows in screenshots, recordings and screen shares. Off (undetectable): it's drawn as a black box there, like a banking app.", &self.g_visible));
+        c.append(&setting_row("\u{f11c}", "Avoid stealing focus", "Clicking Omarchly leaves the keyboard with your call or document. It takes the keyboard only while you type a question, and gives it back after.", &self.g_focus));
         c.append(&setting_row("\u{f075}", "Chat outside sessions", "Ask and Assist work even when no session is running.", &self.g_chat));
         c.append(&setting_row("\u{f0ac}", "Web search", "Every model looks things up on the internet when a question needs it. Only the search words leave your computer, to Exa (or Parallel when Exa fails).", &self.g_web));
         c.append(&setting_row("\u{f007}", "Humanize answers", "Every model's answers sound like a person talking: plain words, no em dashes, no stock AI phrases. Code, links and quotes stay exact.", &self.g_humanize));
+        c.append(&setting_row("\u{f15c}", "Write notes when a session ends", "The transcript goes to your model once the session is over. Notes you've edited are never written over.", &self.g_notes));
         c.append(&setting_row("\u{f042}", "Color theme", "Follow your Omarchy theme, or always dark or light.", &self.g_theme));
 
         c.append(&label("Audio", &["section-title"]));
@@ -1274,6 +1307,8 @@ impl Dashboard {
         test.append(&self.g_test);
         c.append(&setting_row("\u{f012}", "Test microphone", "Speak and watch the level for up to 30 seconds.", &test));
 
+        c.append(&setting_row("\u{f0e7}", "Live answers", "When someone in your meeting asks something, a reply appears by itself, from your notes, files and the conversation so far. Each one sends the recent conversation to your model, never your screen. For meetings, not for interviews or tests you're taking.", &self.g_auto));
+
         let adv = gtk::Box::new(gtk::Orientation::Vertical, 8);
         adv.set_margin_top(8);
         adv.append(&setting_row("\u{f108}", "Use the screen", "Attach a screenshot to Assist and questions (slower, but sees what you see).", &self.g_screen));
@@ -1281,7 +1316,6 @@ impl Dashboard {
         adv.append(&setting_row("\u{f0c9}", "Icon in the bar's tray", "Click it for this window, right-click for a menu. It stays in the bar when you're undetectable, so sharing your whole screen shows it.", &self.g_tray));
         adv.append(&setting_row("\u{f130}", "AI speech detection", "A small model on this computer tells voices from typing, fans and hum. Off: anything louder than the room counts as speech. Applies from the next session.", &self.g_ai_speech));
         adv.append(&setting_row("\u{f011}", "Open Omarchly when you log in", "Starts hidden, so the first shortcut is instant.", &self.g_login));
-        adv.append(&setting_row("\u{f0d0}", "Suggest answers by itself", "When the other side asks a question, suggest what to say.", &self.g_auto));
         adv.append(&setting_row("\u{f017}", "End idle sessions after (minutes)", "No speech and no questions for this long ends the session. 0 never ends it.", &self.g_idle));
         let expander = gtk::Expander::builder().label("Advanced").child(&adv).build();
         expander.set_margin_top(12);
@@ -1295,6 +1329,10 @@ impl Dashboard {
         self.g_chat.connect_active_notify(move |s| d.save(vec![("assistant", "chat_outside_sessions", s.is_active().to_string())]));
         let d = self.clone();
         self.g_humanize.connect_active_notify(move |s| d.save(vec![("assistant", "humanize", s.is_active().to_string())]));
+        let d = self.clone();
+        self.g_notes.connect_active_notify(move |s| d.save(vec![("assistant", "auto_notes", s.is_active().to_string())]));
+        let d = self.clone();
+        self.g_focus.connect_active_notify(move |s| d.save(vec![("ui", "avoid_focus", s.is_active().to_string())]));
         let d = self.clone();
         self.g_web.connect_active_notify(move |s| d.save(vec![("assistant", "web_search", s.is_active().to_string())]));
         let d = self.clone();
@@ -1487,6 +1525,19 @@ impl Dashboard {
         row.append(&unlink);
         c.append(&row);
         c.append(&setting_row("\u{f0f3}", "Reminder (minutes before)", "A notification with a button to start Omarchly. 0 turns reminders off.", &self.c_remind));
+        let people = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let forget_people = gtk::Button::with_label("Forget them");
+        forget_people.set_tooltip_text(Some("Deletes what was found about everyone. It's also deleted by itself after 30 days."));
+        people.append(&forget_people);
+        people.append(&self.c_people);
+        c.append(&setting_row("\u{f0c0}", "Look up who you're meeting", "Before your next meeting, searches the web for the people in it and adds their role, city and a line about their work to the brief. Their name and company go to the search service (Exa, or Parallel) and your fast model; their email address doesn't. Only people with a work address.", &people));
+        let d = self.clone();
+        self.c_people.connect_active_notify(move |s| d.save(vec![("calendar", "look_people_up", s.is_active().to_string())]));
+        let d = self.clone();
+        forget_people.connect_clicked(move |_| match paths::forget_people() {
+            Ok(()) => d.toast("What was found about people is deleted."),
+            Err(e) => d.toast(&format!("Couldn't delete it: {e}")),
+        });
         c.append(&setting_row("\u{f133}", "Days ahead", "How far ahead to look for meetings.", &self.c_days));
         c.append(&label("Next meetings", &["section-title"]));
         c.append(&self.c_list);
@@ -1886,10 +1937,13 @@ impl Dashboard {
         self.g_login.set_active(!paths::no_autostart_file().exists());
         self.g_auto.set_active(cfg.assistant.auto_assist);
         self.g_humanize.set_active(cfg.assistant.humanize);
+        self.g_notes.set_active(cfg.assistant.auto_notes);
+        self.g_focus.set_active(cfg.ui.avoid_focus);
         self.g_web.set_active(cfg.assistant.web_search);
         self.home_web.set_active(cfg.assistant.web_search);
         self.g_idle.set_value(cfg.assistant.end_after_idle_mins as f64);
         self.c_remind.set_value(cfg.calendar.remind_minutes as f64);
+        self.c_people.set_active(cfg.calendar.look_people_up);
         self.c_days.set_value(cfg.calendar.days_ahead.max(1) as f64);
         self.x_save.set_active(cfg.privacy.save_sessions);
         self.x_keep.set_selected(KEEP.iter().position(|k| k.0 == cfg.privacy.keep_days).unwrap_or(0) as u32);
@@ -2377,12 +2431,23 @@ impl Dashboard {
         // People in this call.
         self.mv_box.append(&label("People in this call", &["section-title"]));
         // iCal feeds don't mark you; your Profile name finds you there.
-        let people: Vec<_> = omarchly_core::meetings::others(&m, &me)
-            .into_iter()
-            .filter(|a| my_name.trim().is_empty() || !a.name.trim().eq_ignore_ascii_case(my_name.trim()))
-            .collect();
+        let people = omarchly_core::meetings::guests(&m, &me, &my_name);
         if people.is_empty() {
             self.mv_box.append(&label("Nobody else is on the invite.", &["muted"]));
+        }
+        let found = paths::load_people();
+        if st.looking_up.contains(&id) {
+            self.mv_box.append(&label("Looking them up on the web\u{2026}", &["muted"]));
+        } else if people.iter().any(|a| !found.contains_key(&a.email.to_lowercase()) && Lookup::new(a).is_some()) {
+            let look = gtk::Button::with_label("\u{f002}  Look them up");
+            look.set_halign(gtk::Align::Start);
+            look.set_tooltip_text(Some("Searches the web for their name and company, and your fast model reads the pages. Their email address isn't sent."));
+            let (d, id) = (self.clone(), id.clone());
+            look.connect_clicked(move |b| {
+                b.set_sensitive(false);
+                d.send(EngineCmd::LookUpPeople(id.clone()));
+            });
+            self.mv_box.append(&look);
         }
         for a in people {
             let name = omarchly_core::meetings::display_name(a);
@@ -2409,6 +2474,28 @@ impl Dashboard {
             let l = label(&line, &["muted", "small"]);
             l.set_selectable(true);
             info.append(&l);
+            match found.get(&a.email.to_lowercase()) {
+                Some(p) if p.known() => {
+                    for (text, classes) in [(p.line(), &[][..]), (p.about.clone(), &["muted"][..])] {
+                        if !text.is_empty() {
+                            info.append(&wrapped(&text, classes));
+                        }
+                    }
+                    let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                    row.append(&label("From the web, so check it:", &["muted", "small"]));
+                    for (n, url) in p.pages.iter().enumerate() {
+                        let b = gtk::Button::with_label(&format!("page {}", n + 1));
+                        b.add_css_class("link");
+                        b.set_tooltip_text(Some(url));
+                        let url = url.clone();
+                        b.connect_clicked(move |_| open_uri(&url));
+                        row.append(&b);
+                    }
+                    info.append(&row);
+                }
+                Some(_) => info.append(&label("The web has nothing certain about them.", &["muted", "small"])),
+                None => {}
+            }
             // Earlier meetings with them: Omarchly sessions, then calendar events.
             let sessions: Vec<&SessionRecord> = st.sessions.iter().filter(|r| r.with_person(&a.email)).collect();
             let calendar_only: Vec<&Meeting> = omarchly_core::meetings::previous_with(&a.email, &st.past)
@@ -2465,6 +2552,23 @@ impl Dashboard {
     }
 
     /// A meeting brief arrived (or is arriving) from the engine.
+    pub fn set_looking_up(self: &Rc<Self>, id: &str, done: bool, error: Option<&str>) {
+        {
+            let mut st = self.state.borrow_mut();
+            if done {
+                st.looking_up.remove(id);
+            } else {
+                st.looking_up.insert(id.to_string());
+            }
+        }
+        if let Some(e) = error {
+            self.toast(e);
+        }
+        if self.state.borrow().open_meeting.as_deref() == Some(id) && self.stack.visible_child_name().as_deref() == Some("meeting") {
+            self.render_meeting_page();
+        }
+    }
+
     pub fn set_brief(self: &Rc<Self>, id: &str, text: &str, done: bool, error: Option<&str>) {
         {
             let mut st = self.state.borrow_mut();
@@ -2767,6 +2871,7 @@ impl Dashboard {
     }
 
     pub fn open_session(self: &Rc<Self>, id: &str) {
+        self.stop_editing_notes();
         let Some(rec) = paths::load_session(id) else {
             self.toast("That session is gone.");
             self.refresh_sessions();
@@ -2820,11 +2925,24 @@ impl Dashboard {
             Some(n) if streaming => self.sv_notes.append(&wrapped(n, &[])),
             Some(n) => {
                 self.sv_notes.append(&markdown_box(n));
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                let edit = gtk::Button::with_label("Edit");
                 let again = gtk::Button::with_label("Write the notes again");
-                again.set_halign(gtk::Align::Start);
                 let d = self.clone();
-                again.connect_clicked(move |_| d.write_notes());
-                self.sv_notes.append(&again);
+                edit.connect_clicked(move |_| d.edit_notes());
+                let d = self.clone();
+                again.connect_clicked(move |_| {
+                    let edited = d.state.borrow().current.as_ref().is_some_and(|r| r.notes_edited);
+                    if edited {
+                        let d2 = d.clone();
+                        d.confirm("Write the notes again?", "You've edited these notes. New ones replace them, with your changes.", "Write again", move || d2.write_notes());
+                    } else {
+                        d.write_notes();
+                    }
+                });
+                row.append(&edit);
+                row.append(&again);
+                self.sv_notes.append(&row);
             }
             None => {
                 self.sv_notes.append(&wrapped("No notes yet. Omarchly can write them from the transcript, using this session's mode template.", &["muted"]));
@@ -2838,9 +2956,93 @@ impl Dashboard {
         }
     }
 
-    fn write_notes(self: &Rc<Self>) {
+    /// Shows the notes' Markdown to change. It's saved as you type.
+    fn edit_notes(self: &Rc<Self>) {
+        let Some(id) = self.state.borrow().current.as_ref().map(|r| r.id.clone()) else { return };
+        // As they are now: they may have been written again meanwhile.
+        let Some(rec) = paths::load_session(&id) else { return self.toast("That session is gone.") };
+        self.notes_edit.take();
+        self.sv_notes_text.buffer().set_text(rec.notes.as_deref().unwrap_or_default());
+        self.state.borrow_mut().current = Some(rec);
         clear(&self.sv_notes);
-        self.sv_notes.append(&label("Writing notes…", &["muted"]));
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let done = gtk::Button::with_label("Done");
+        done.add_css_class("primary");
+        let d = self.clone();
+        done.connect_clicked(move |_| d.stop_editing_notes());
+        row.append(&done);
+        self.sv_notes_state.set_text("Saved as you type. Markdown works: **bold**, # heading, - list.");
+        row.append(&self.sv_notes_state);
+        self.sv_notes.append(&row);
+        self.sv_notes.append(&self.sv_notes_text);
+        *self.notes_edit.borrow_mut() = Some(NotesEdit { id, timer: None });
+        self.sv_notes_text.grab_focus();
+    }
+
+    /// Saves a moment after the last key, not with every one.
+    fn notes_typed(self: &Rc<Self>) {
+        let mut edit = self.notes_edit.borrow_mut();
+        let Some(e) = edit.as_mut() else { return };
+        if let Some(t) = e.timer.take() {
+            t.remove();
+        }
+        let d = self.clone();
+        e.timer = Some(glib::timeout_add_local_once(std::time::Duration::from_millis(700), move || {
+            // It has run, so it can't be removed any more.
+            if let Some(e) = d.notes_edit.borrow_mut().as_mut() {
+                e.timer = None;
+            }
+            d.save_notes();
+        }));
+        self.sv_notes_state.set_text("Saving…");
+    }
+
+    /// Saves what was typed in the last moment, if anything was.
+    pub fn save_notes_now(&self) {
+        let timer = self.notes_edit.borrow_mut().as_mut().and_then(|e| e.timer.take());
+        if let Some(t) = timer {
+            t.remove();
+            self.save_notes();
+        }
+    }
+
+    fn save_notes(&self) {
+        let Some(id) = self.notes_edit.borrow().as_ref().map(|e| e.id.clone()) else { return };
+        let text = text_of(&self.sv_notes_text);
+        let saved = {
+            let _lock = paths::sessions_lock();
+            match paths::load_session(&id) {
+                Some(mut rec) => {
+                    rec.edit_notes(&text);
+                    paths::write_session(&rec).map(|_| rec).map_err(|e| e.to_string())
+                }
+                None => Err("the session is gone".into()),
+            }
+        };
+        match saved {
+            Ok(rec) => {
+                let mut st = self.state.borrow_mut();
+                if st.current.as_ref().is_some_and(|r| r.id == id) {
+                    st.current = Some(rec);
+                }
+                self.sv_notes_state.set_text("Saved");
+            }
+            Err(e) => self.sv_notes_state.set_text(&format!("\u{f071} Not saved: {e}")),
+        }
+    }
+
+    /// Back to the notes as they read.
+    fn stop_editing_notes(self: &Rc<Self>) {
+        self.save_notes_now();
+        let Some(edit) = self.notes_edit.take() else { return };
+        let rec = paths::load_session(&edit.id);
+        self.render_notes(rec.as_ref().and_then(|r| r.notes.as_deref()), false);
+        if let Some(rec) = rec {
+            self.state.borrow_mut().current = Some(rec);
+        }
+    }
+
+    fn write_notes(self: &Rc<Self>) {
         self.session_ask(SessionAsk::Notes);
     }
 
@@ -2877,9 +3079,12 @@ impl Dashboard {
     /// Changes the open session and saves it.
     fn update_current(self: &Rc<Self>, f: impl FnOnce(&mut SessionRecord)) {
         let Some(id) = self.state.borrow().current.as_ref().map(|r| r.id.clone()) else { return };
+        let lock = paths::sessions_lock();
         let Some(mut rec) = paths::load_session(&id) else { return };
         f(&mut rec);
-        match paths::write_session(&rec) {
+        let written = paths::write_session(&rec);
+        drop(lock);
+        match written {
             Ok(_) => {
                 self.state.borrow_mut().current = Some(rec);
                 self.refresh_sessions();
@@ -2894,9 +3099,16 @@ impl Dashboard {
             return;
         }
         if let Some(e) = error {
-            let target = if kind == "notes" { &self.sv_notes } else { &self.sv_reply };
-            clear(target);
-            target.append(&wrapped(&format!("\u{f071} {e}"), &["error"]));
+            let problem = wrapped(&format!("\u{f071} {e}"), &["error"]);
+            if kind != "notes" {
+                clear(&self.sv_reply);
+                self.sv_reply.append(&problem);
+            } else if self.notes_edit.borrow().is_none() {
+                // With what there was before, and the button to try again.
+                let notes = self.state.borrow().current.as_ref().and_then(|r| r.notes.clone());
+                self.render_notes(notes.as_deref(), false);
+                self.sv_notes.prepend(&problem);
+            }
             return;
         }
         match kind {
@@ -2906,7 +3118,14 @@ impl Dashboard {
                         self.state.borrow_mut().current = Some(rec);
                     }
                 }
-                self.render_notes(Some(text), !done);
+                if self.notes_edit.borrow().is_some() {
+                    // What you're typing stays; it's what gets saved.
+                } else if text.is_empty() && !done {
+                    clear(&self.sv_notes);
+                    self.sv_notes.append(&label("Writing notes…", &["muted"]));
+                } else {
+                    self.render_notes(Some(text), !done);
+                }
             }
             "title" if done => {
                 if let Some(rec) = paths::load_session(id) {
@@ -3373,7 +3592,7 @@ impl Movable for Dashboard {
         self.window.clone()
     }
 
-    fn is_private(&self) -> bool {
+    fn is_layer(&self) -> bool {
         self.private
     }
 

@@ -211,11 +211,13 @@ pub struct CalendarConfig {
     pub refresh_minutes: u32,
     /// Write a short AI brief for the next meeting by itself.
     pub briefs: bool,
+    /// Look up the people in the next meeting on the web by itself.
+    pub look_people_up: bool,
 }
 
 impl Default for CalendarConfig {
     fn default() -> Self {
-        CalendarConfig { remind_minutes: 2, days_ahead: 7, refresh_minutes: 10, briefs: true }
+        CalendarConfig { remind_minutes: 2, days_ahead: 7, refresh_minutes: 10, briefs: true, look_people_up: false }
     }
 }
 
@@ -353,6 +355,7 @@ impl Default for AudioConfig {
 #[serde(default)]
 pub struct AssistantConfig {
     pub mode: String,
+    /// Live answers: suggest a reply when someone in the meeting asks something.
     pub auto_assist: bool,
     pub auto_assist_cooldown_secs: u32,
     pub include_screen: bool,
@@ -364,6 +367,8 @@ pub struct AssistantConfig {
     /// End a session after this many minutes with no speech and no
     /// questions (0: never).
     pub end_after_idle_mins: u32,
+    /// Write a session's notes when it ends.
+    pub auto_notes: bool,
     /// How answers sound (a personality): "default", "concise", "friendly",
     /// ... or one of your own from personalities.toml.
     pub personality: String,
@@ -387,6 +392,7 @@ impl Default for AssistantConfig {
             history_turns: 8,
             chat_outside_sessions: true,
             end_after_idle_mins: 5,
+            auto_notes: true,
             personality: "default".into(),
             humanize: true,
             web_search: true,
@@ -567,6 +573,8 @@ pub struct UiConfig {
     pub hide_everything: bool,
     /// An icon with a menu in the bar's tray.
     pub tray: bool,
+    /// The overlay takes the keyboard only while you type in it.
+    pub avoid_focus: bool,
 }
 
 impl Default for UiConfig {
@@ -580,6 +588,7 @@ impl Default for UiConfig {
             theme: "omarchy".into(),
             hide_everything: true,
             tray: true,
+            avoid_focus: false,
         }
     }
 }

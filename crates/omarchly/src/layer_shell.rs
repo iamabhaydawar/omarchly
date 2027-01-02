@@ -4,7 +4,9 @@
 //! A layer surface is not an app window, so it isn't in the dock, the
 //! workspace indicators, the window switcher or a screen-share picker's
 //! window list. Omarchly uses one for the overlay and the dashboard while
-//! undetectable mode is on, and normal windows otherwise. The process
+//! undetectable mode is on, and for the overlay with "Avoid stealing focus",
+//! since a layer surface can be clicked without taking the keyboard. They
+//! are normal windows otherwise. The process
 //! itself stays visible to `ps`, system monitors and security tools.
 //!
 //! This binds the few functions it needs from libgtk4-layer-shell (the
@@ -13,11 +15,13 @@
 
 use gtk::glib::translate::ToGlibPtr;
 use gtk::prelude::*;
-use std::ffi::{c_char, c_int, CString};
+use std::ffi::{c_char, c_int, CStr, CString};
 
 /// The namespace Hyprland's layer rule in omarchly.lua blacks out of
 /// whole-screen shares and leaves out of workspace and window shares.
 pub const PRIVATE_NAMESPACE: &str = "omarchly-private";
+/// An overlay that shows in shares and only leaves the keyboard alone.
+pub const NAMESPACE: &str = "omarchly";
 
 #[allow(non_camel_case_types)]
 type gboolean = c_int;
@@ -27,6 +31,7 @@ extern "C" {
     fn gtk_layer_is_supported() -> gboolean;
     fn gtk_layer_init_for_window(window: *mut gtk::ffi::GtkWindow);
     fn gtk_layer_set_namespace(window: *mut gtk::ffi::GtkWindow, name_space: *const c_char);
+    fn gtk_layer_get_namespace(window: *mut gtk::ffi::GtkWindow) -> *const c_char;
     fn gtk_layer_set_layer(window: *mut gtk::ffi::GtkWindow, layer: c_int);
     fn gtk_layer_set_anchor(window: *mut gtk::ffi::GtkWindow, edge: c_int, anchor_to_edge: gboolean);
     fn gtk_layer_set_margin(window: *mut gtk::ffi::GtkWindow, edge: c_int, margin_size: c_int);
@@ -66,15 +71,25 @@ pub fn supported() -> bool {
     gtk::gdk::Display::default().is_some_and(|d| d.backend().is_wayland()) && unsafe { gtk_layer_is_supported() != 0 }
 }
 
-/// Turns a window that hasn't been shown yet into a private layer surface.
-pub fn init(w: &impl IsA<gtk::Window>, layer: Layer, keyboard: Keyboard) {
-    let ns = CString::new(PRIVATE_NAMESPACE).expect("no NUL");
+/// Turns a window that hasn't been shown yet into a layer surface.
+pub fn init(w: &impl IsA<gtk::Window>, namespace: &str, layer: Layer, keyboard: Keyboard) {
+    let ns = CString::new(namespace).expect("no NUL");
     unsafe {
         gtk_layer_init_for_window(ptr(w));
         gtk_layer_set_namespace(ptr(w), ns.as_ptr());
         gtk_layer_set_layer(ptr(w), layer as c_int);
         gtk_layer_set_keyboard_mode(ptr(w), keyboard as c_int);
     }
+}
+
+/// A layer surface's namespace, so a copy of it is treated the same.
+pub fn namespace(w: &impl IsA<gtk::Window>) -> String {
+    // Safety: a string the library keeps for as long as the window lives.
+    let ns = unsafe { gtk_layer_get_namespace(ptr(w)) };
+    if ns.is_null() {
+        return PRIVATE_NAMESPACE.into();
+    }
+    unsafe { CStr::from_ptr(ns) }.to_string_lossy().into_owned()
 }
 
 pub fn set_anchor(w: &impl IsA<gtk::Window>, edge: Edge, on: bool) {
