@@ -1,5 +1,7 @@
 //! Markdown to display blocks whose inline text is Pango markup, ready for
-//! GTK labels.
+//! GTK labels. Links are underlined in the text and listed in a block of
+//! their own after it: GTK 4.24 crashes when a label with links in it goes
+//! away while a screen reader is looking (buttons are fine).
 
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
@@ -12,6 +14,9 @@ pub enum Block {
     Code { lang: String, code: String },
     Table { rows: Vec<Vec<String>> },
     Rule,
+    /// The links in the block before (text, address), or the sites a web
+    /// search used when it has a label.
+    Links { label: String, links: Vec<(String, String)> },
 }
 
 /// Escapes text for Pango markup.
@@ -44,7 +49,9 @@ struct Builder {
     item_marker: Option<String>,
     code: Option<(String, String)>,
     table: Option<Vec<Vec<String>>>,
-    link_stack: Vec<String>,
+    /// Where an open link's text starts in `inline`, and its address.
+    link_stack: Vec<Option<(usize, String)>>,
+    links: Vec<(String, String)>,
 }
 
 impl Builder {
@@ -65,6 +72,13 @@ impl Builder {
             self.blocks.push(Block::Quote { markup });
         } else {
             self.blocks.push(Block::Paragraph { markup });
+        }
+        self.flush_links("");
+    }
+
+    fn flush_links(&mut self, label: &str) {
+        if !self.links.is_empty() {
+            self.blocks.push(Block::Links { label: label.into(), links: std::mem::take(&mut self.links) });
         }
     }
 
@@ -131,10 +145,10 @@ pub fn to_blocks(md: &str) -> Vec<Block> {
                 Tag::Link { dest_url, .. } => {
                     let url = dest_url.to_string();
                     if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("mailto:") {
-                        b.inline.push_str(&format!("<a href=\"{}\">", escape(&url)));
-                        b.link_stack.push("</a>".into());
+                        b.inline.push_str("<u>");
+                        b.link_stack.push(Some((b.inline.len(), url)));
                     } else {
-                        b.link_stack.push(String::new());
+                        b.link_stack.push(None);
                     }
                 }
                 Tag::Image { .. } => b.inline.push_str("[image: "),
@@ -178,8 +192,12 @@ pub fn to_blocks(md: &str) -> Vec<Block> {
                 TagEnd::Strong => b.inline.push_str("</b>"),
                 TagEnd::Strikethrough => b.inline.push_str("</s>"),
                 TagEnd::Link => {
-                    let close = b.link_stack.pop().unwrap_or_default();
-                    b.inline.push_str(&close);
+                    if let Some((start, url)) = b.link_stack.pop().flatten() {
+                        // Empty when a table cell or paragraph ended inside it.
+                        let text = b.inline.get(start..).unwrap_or("").to_string();
+                        b.inline.push_str("</u>");
+                        b.links.push((text, url));
+                    }
                 }
                 TagEnd::Image => b.inline.push(']'),
                 TagEnd::TableCell => {
@@ -192,6 +210,7 @@ pub fn to_blocks(md: &str) -> Vec<Block> {
                 TagEnd::Table => {
                     if let Some(rows) = b.table.take() {
                         b.blocks.push(Block::Table { rows: rows.into_iter().filter(|r| !r.is_empty()).collect() });
+                        b.flush_links("");
                     }
                 }
                 _ => {}
@@ -237,8 +256,8 @@ mod tests {
         assert_eq!(
             blocks,
             vec![Block::Paragraph {
-                markup: "Use <b>bold</b>, <i>it</i> and <tt>x&lt;y</tt> &amp; <a href=\"https://example.com\">docs</a>.".into()
-            }]
+                markup: "Use <b>bold</b>, <i>it</i> and <tt>x&lt;y</tt> &amp; <u>docs</u>.".into()
+            }, Block::Links { label: String::new(), links: vec![("docs".into(), "https://example.com".into())] }]
         );
     }
 

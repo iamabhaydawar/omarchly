@@ -2905,6 +2905,30 @@ fn block_widget(block: &Block) -> gtk::Widget {
             scroll.upcast()
         }
         Block::Rule => gtk::Separator::new(gtk::Orientation::Horizontal).upcast(),
+        Block::Links { label: what, links } => {
+            let row = gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).column_spacing(2).max_children_per_line(4).halign(gtk::Align::Start).build();
+            row.add_css_class("md-links");
+            if !what.is_empty() {
+                row.append(&label(what, &["muted"]));
+            }
+            for (text, url) in links {
+                // The text is markup already.
+                let l = gtk::Label::new(None);
+                l.set_markup(text);
+                l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                l.set_max_width_chars(32);
+                let b = gtk::LinkButton::builder().uri(url).child(&l).tooltip_text(url).build();
+                b.set_focus_on_click(false);
+                row.append(&b);
+            }
+            // The buttons take the keyboard focus, not the boxes around them.
+            let mut child = row.first_child();
+            while let Some(c) = child {
+                c.set_focusable(false);
+                child = c.next_sibling();
+            }
+            row.upcast()
+        }
     }
 }
 

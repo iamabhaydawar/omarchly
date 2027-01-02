@@ -374,6 +374,7 @@ window.omarchly-window, window.omarchly-across {{ background: transparent; box-s
 .md-quote {{ border-left: 2px solid {accent}; padding-left: {pad_x}px; color: {muted}; }}
 .md-code {{ background-image: none; background-color: {code_bg}; border: 1px solid {line}; border-radius: {small_radius}px; padding: {pad_y}px {pad_x}px; }}
 .md-code-lang {{ color: {muted}; font-size: {caption}px; }}
+.md-links button {{ padding: 0 6px; min-height: 0; }}
 .md-code .code {{ color: {bright}; font-size: {small}px; }}
 .md-code button {{ min-height: {small_h}px; padding: 0 {pad_y}px; font-size: {caption}px; }}
 .md-table {{ border: 1px solid {line}; border-radius: {small_radius}px; padding: 2px; }}
