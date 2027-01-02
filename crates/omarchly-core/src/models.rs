@@ -220,7 +220,7 @@ pub fn guess_vision(provider: Provider, model: &str) -> bool {
     match provider {
         Provider::Anthropic | Provider::Gemini => true,
         Provider::Openai => !(m.starts_with("gpt-3.5") || m.contains("instruct") || m.starts_with("o1-mini") || m.starts_with("o3-mini")),
-        _ => ["vision", "llava", "-vl", "vl:", "gemma3", "gemma-3", "llama4", "llama-4", "grok-4", "mistral-medium", "mistral-small", "minicpm-v", "moondream", "pixtral", "qwen2.5vl", "qwen3-vl", "mistral-small3", "granite3.2-vision", "bakllava"]
+        _ => ["vision", "llava", "-vl", "vl:", "gemma3", "gemma-3", "llama4", "llama-4", "grok-4", "mistral-medium", "mistral-small", "minicpm-v", "moondream", "pixtral", "qwen2.5vl", "qwen3-vl", "qwen3.5", "mistral-small3", "granite3.2-vision", "bakllava"]
             .iter()
             .any(|k| m.contains(k)),
     }
@@ -681,6 +681,8 @@ mod tests {
         assert_eq!(o.base_url(&cfg.providers), "http://localhost:11434/v1");
         assert!(!o.vision);
         assert!(resolve(&cfg, "ollama:gemma3:12b").unwrap().vision);
+        assert!(resolve(&cfg, "ollama:qwen3.5:4b").unwrap().vision);
+        assert!(!resolve(&cfg, "ollama:qwen3:4b").unwrap().vision);
         assert_eq!(resolve(&cfg, "claude-sonnet-5-5").unwrap().reference, "anthropic:claude-sonnet-5-5");
         assert!(resolve(&cfg, "nope").is_err());
     }
