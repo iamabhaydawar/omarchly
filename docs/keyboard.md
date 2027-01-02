@@ -14,6 +14,8 @@
 
 Detectable / undetectable, click-through, panic, the command palette and pause have no default key; give it one in the dashboard (Settings > Keybinds), where you change the others too. They're saved in `~/.config/omarchly/keybinds.conf`.
 
+With the mouse, drag the overlay by its bar: the logo, the buttons or the space between them. A click still does what it did. The dashboard drags by any empty space in it.
+
 Inside the overlay: Esc closes or hides it, Ctrl+Enter assists, Ctrl+R starts a new session, Ctrl+K opens the command palette, Ctrl+P pauses or resumes, Ctrl+T shows the whole transcript, Ctrl+Shift+\ toggles listening, Ctrl+arrows move it (also while you type, and on to the next monitor), Ctrl+Shift+Up/Down scroll the answer. Right-click **Screen** (in **⋯**) to pick a region. Drop files on the overlay to attach them. **⋯** shows the model, mode, files, Screen, notes, new session and settings.
 
 Everything is also a command, so you can bind your own keys or script it:

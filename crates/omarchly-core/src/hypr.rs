@@ -156,6 +156,21 @@ pub fn monitor_span(monitors_json: &str, id: i64) -> Option<Span> {
     Some(Span { y: m["y"].as_i64().unwrap_or(0) as i32, height: (physical as f64 / scale).round() as i32 })
 }
 
+/// The space bars take up along the left and top of a monitor, from
+/// `hyprctl -j monitors`. Layer surfaces are placed from inside it.
+pub fn bars(monitors_json: &str, name: &str) -> (i32, i32) {
+    let v: Value = serde_json::from_str(monitors_json).unwrap_or_default();
+    let m = v.as_array().into_iter().flatten().find(|m| m["name"] == name);
+    let edge = |i: usize| m.and_then(|m| m["reserved"][i].as_i64()).unwrap_or(0) as i32;
+    (edge(0), edge(1))
+}
+
+/// Reads `hyprctl cursorpos`: "412, 96".
+pub fn parse_pointer(answer: &str) -> Option<(i32, i32)> {
+    let (x, y) = answer.trim().split_once(',')?;
+    Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
+}
+
 /// The nearest place to `at` that keeps a window `win_w` wide on the screens
 /// in `hyprctl -j monitors`: its whole width, and at least its bar. It can
 /// still move from one monitor to the next.
@@ -316,6 +331,22 @@ mod tests {
         assert_eq!(monitor_span(mons, 1), Some(Span { y: 0, height: 864 }));
         assert_eq!(monitor_span(mons, 2), Some(Span { y: -900, height: 1080 }));
         assert_eq!(monitor_span(mons, 3), None);
+    }
+
+    #[test]
+    fn knows_how_much_room_bars_take() {
+        let two = r#"[{"name":"eDP-2","reserved":[0,26,0,0]},{"name":"HDMI-A-1","reserved":[40,0,0,30]}]"#;
+        assert_eq!(bars(two, "eDP-2"), (0, 26));
+        assert_eq!(bars(two, "HDMI-A-1"), (40, 0));
+        assert_eq!(bars(two, "DP-9"), (0, 0));
+        assert_eq!(bars("", "eDP-2"), (0, 0));
+    }
+
+    #[test]
+    fn reads_where_the_pointer_is() {
+        assert_eq!(parse_pointer("412, 96"), Some((412, 96)));
+        assert_eq!(parse_pointer("-1080, 20\n"), Some((-1080, 20)));
+        assert_eq!(parse_pointer("unknown request"), None);
     }
 
     #[test]

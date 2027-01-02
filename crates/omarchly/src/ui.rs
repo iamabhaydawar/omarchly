@@ -3,9 +3,10 @@
 //! saved sessions and modes live in the dashboard window.
 
 use crate::dashboard::Dashboard;
+use crate::drag::{screen_of, Movable};
 use crate::engine::{AttachInfo, Detach, EngineCmd, ScreenUse, UiEvent};
 use crate::palette::{CommandPalette, Focus, Item};
-use crate::{hyprland, layer_shell, paths};
+use crate::{drag, hyprland, layer_shell, paths};
 use gtk::glib;
 use gtk::prelude::*;
 use omarchly_core::cli::{Command, Direction, Switch};
@@ -383,7 +384,7 @@ impl Ui {
         mark.add_css_class("mark");
         let colors = mark_colors.clone();
         mark.set_draw_func(move |_, cr, w, h| draw_mark(cr, w, h, colors.get()));
-        let logo_btn = gtk::Button::builder().child(&mark).tooltip_text("Open the dashboard (SUPER+ALT+D)").focus_on_click(false).valign(gtk::Align::Center).build();
+        let logo_btn = gtk::Button::builder().child(&mark).tooltip_text("Open the dashboard (SUPER+ALT+D). Drag to move Omarchly.").focus_on_click(false).valign(gtk::Align::Center).build();
         logo_btn.add_css_class("logo");
         let pill_hide_btn = button(&format!("{ICON_CLOSE}  Hide"), "Fold the panel away; the bar stays (SUPER+ALT+\\ hides both)");
         let listen_btn = button(ICON_MIC, "Start a session: transcribe the mic and the call (SUPER+ALT+M)");
@@ -831,6 +832,7 @@ impl Ui {
         settings_btn.connect_clicked(move |_| u.open_dashboard(Some("settings")));
         let u = ui.clone();
         logo_btn.connect_clicked(move |_| u.open_dashboard(None));
+        drag::wire(&ui, &pill, true);
         let u = ui.clone();
         ui.pill_hide_btn.connect_clicked(move |_| {
             let hide = !u.panel_hidden.get();
@@ -949,10 +951,18 @@ impl Ui {
         let u = self.clone();
         w.connect_realize(move |w| {
             if let Some(surface) = w.surface() {
-                let u = u.clone();
+                let (u, on_enter) = (u.clone(), u.clone());
                 surface.connect_layout(move |_, _, _| {
                     u.schedule_keep_top();
                     u.apply_input_region();
+                });
+                // Which monitor it is on is only known a moment after it
+                // appears, and that decides where on it the overlay goes.
+                surface.connect_enter_monitor(move |_, _| {
+                    if on_enter.private.get() && on_enter.private_screen.borrow().is_none() {
+                        on_enter.place_private();
+                        on_enter.win().queue_draw();
+                    }
                 });
             }
             u.apply_input_region();
@@ -1197,13 +1207,10 @@ impl Ui {
         let w = self.win();
         let Some(mon) = self.private_monitor() else { return };
         let g = mon.geometry();
-        let width = w.width().max(self.state.borrow().config.ui.width);
+        let width = self.overlay_width();
         let (left, top) = layer_shell::overlay_margins(g.width(), g.height(), width, self.private_offset.get());
         self.private_offset.set(layer_shell::offset_of(g.width(), g.height(), width, (left, top)));
-        layer_shell::set_anchor(&w, layer_shell::Edge::Top, true);
-        layer_shell::set_anchor(&w, layer_shell::Edge::Left, true);
-        layer_shell::set_margin(&w, layer_shell::Edge::Left, left);
-        layer_shell::set_margin(&w, layer_shell::Edge::Top, top);
+        layer_shell::place(&w, (left, top));
     }
 
     /// Moves the overlay by (dx, dy).
@@ -1220,20 +1227,20 @@ impl Ui {
         }
     }
 
+    fn overlay_width(&self) -> i32 {
+        self.win().width().max(self.state.borrow().config.ui.width)
+    }
+
     /// Moves a private overlay that is at the edge of its monitor on to the
     /// next one, if there is one that way.
     fn next_private_screen(&self, dx: i32, dy: i32) {
         let w = self.win();
         let Some(from) = self.private_monitor() else { return };
-        let all: Vec<gtk::gdk::Monitor> = WidgetExt::display(&w).monitors().iter::<gtk::gdk::Monitor>().flatten().collect();
-        let place = |m: &gtk::gdk::Monitor| {
-            let g = m.geometry();
-            (g.x(), g.y(), g.width(), g.height())
-        };
-        let old = place(&from);
-        let Some(i) = layer_shell::next_screen(&all.iter().map(place).collect::<Vec<_>>(), old, (dx, dy)) else { return };
-        let new = place(&all[i]);
-        let width = w.width().max(self.state.borrow().config.ui.width);
+        let all = drag::monitors(&w);
+        let old = screen_of(&from);
+        let Some(i) = layer_shell::next_screen(&all.iter().map(screen_of).collect::<Vec<_>>(), old, (dx, dy)) else { return };
+        let new = screen_of(&all[i]);
+        let width = self.overlay_width();
         let (left, top) = layer_shell::overlay_margins(old.2, old.3, width, self.private_offset.get());
         // In at the near edge, level with where it was.
         let margins = match (dx.signum(), dy.signum()) {
@@ -1242,24 +1249,7 @@ impl Ui {
             (_, 1) => (old.0 + left - new.0, 0),
             _ => (old.0 + left - new.0, new.3 - w.height()),
         };
-        self.private_offset.set(layer_shell::offset_of(new.2, new.3, width, margins));
-        self.private_screen.replace(Some(all[i].clone()));
-        self.place_private();
-        // Hyprland gives the keyboard to a layer surface that appears. Keep
-        // it if the overlay had it (the key may be held down), and leave it
-        // with the app that has it otherwise.
-        let typing = w.is_active();
-        if !typing {
-            layer_shell::set_keyboard(&w, layer_shell::Keyboard::Never);
-        }
-        layer_shell::set_monitor(&w, Some(&all[i]));
-        glib::timeout_add_local_once(Duration::from_millis(300), move || {
-            if !typing {
-                layer_shell::set_keyboard(&w, layer_shell::Keyboard::OnDemand);
-            } else if w.is_visible() && !w.is_active() {
-                layer_shell::set_keyboard(&w, layer_shell::Keyboard::Exclusive);
-            }
-        });
+        self.put_on_screen(&all[i], margins);
     }
 
     /// Checks the window's position shortly after its size changes,
@@ -2779,6 +2769,67 @@ fn shrink(texture: &gtk::gdk::Texture, max_w: f32, max_h: f32) -> Option<gtk::gd
     let snapshot = gtk::Snapshot::new();
     snapshot.append_scaled_texture(texture, gtk::gsk::ScalingFilter::Trilinear, &gtk::graphene::Rect::new(0.0, 0.0, w, h));
     snapshot.to_paintable(Some(&gtk::graphene::Size::new(w, h)))
+}
+
+impl Movable for Ui {
+    fn window(&self) -> gtk::ApplicationWindow {
+        self.win()
+    }
+
+    fn is_private(&self) -> bool {
+        self.private.get()
+    }
+
+    fn monitor(&self) -> Option<gtk::gdk::Monitor> {
+        self.private_monitor()
+    }
+
+    fn stay_on(&self, monitor: &gtk::gdk::Monitor) {
+        self.private_screen.replace(Some(monitor.clone()));
+    }
+
+    fn margins(&self) -> Option<(i32, i32)> {
+        let (_, _, w, h) = screen_of(&self.private_monitor()?);
+        Some(layer_shell::overlay_margins(w, h, self.overlay_width(), self.private_offset.get()))
+    }
+
+    fn set_margins(&self, margins: (i32, i32)) {
+        let Some(mon) = self.private_monitor() else { return };
+        let (_, _, w, h) = screen_of(&mon);
+        self.private_offset.set(layer_shell::offset_of(w, h, self.overlay_width(), margins));
+        self.place_private();
+        self.win().queue_draw();
+    }
+
+    fn origin(&self, monitor: &gtk::gdk::Monitor) -> (i32, i32) {
+        let (x, y, ..) = screen_of(monitor);
+        let (left, top) = monitor.connector().map(|name| hyprland::bars(&name)).unwrap_or_default();
+        (x + left, y + top)
+    }
+
+    fn put_on_screen(&self, monitor: &gtk::gdk::Monitor, margins: (i32, i32)) {
+        let w = self.win();
+        let new = screen_of(monitor);
+        let width = self.overlay_width();
+        self.private_offset.set(layer_shell::offset_of(new.2, new.3, width, margins));
+        self.private_screen.replace(Some(monitor.clone()));
+        self.place_private();
+        // Hyprland gives the keyboard to a layer surface that appears. Keep
+        // it if the overlay had it (the key may be held down), and leave it
+        // with the app that has it otherwise.
+        let typing = w.is_active();
+        if !typing {
+            layer_shell::set_keyboard(&w, layer_shell::Keyboard::Never);
+        }
+        layer_shell::set_monitor(&w, Some(monitor));
+        glib::timeout_add_local_once(Duration::from_millis(300), move || {
+            if !typing {
+                layer_shell::set_keyboard(&w, layer_shell::Keyboard::OnDemand);
+            } else if w.is_visible() && !w.is_active() {
+                layer_shell::set_keyboard(&w, layer_shell::Keyboard::Exclusive);
+            }
+        });
+    }
 }
 
 fn markup_label(markup: &str, classes: &[&str]) -> gtk::Label {

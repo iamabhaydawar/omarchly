@@ -30,6 +30,7 @@ extern "C" {
     fn gtk_layer_set_layer(window: *mut gtk::ffi::GtkWindow, layer: c_int);
     fn gtk_layer_set_anchor(window: *mut gtk::ffi::GtkWindow, edge: c_int, anchor_to_edge: gboolean);
     fn gtk_layer_set_margin(window: *mut gtk::ffi::GtkWindow, edge: c_int, margin_size: c_int);
+    fn gtk_layer_set_exclusive_zone(window: *mut gtk::ffi::GtkWindow, zone: c_int);
     fn gtk_layer_set_keyboard_mode(window: *mut gtk::ffi::GtkWindow, mode: c_int);
     fn gtk_layer_set_monitor(window: *mut gtk::ffi::GtkWindow, monitor: *mut gtk::gdk::ffi::GdkMonitor);
 }
@@ -84,6 +85,20 @@ pub fn set_margin(w: &impl IsA<gtk::Window>, edge: Edge, px: i32) {
     unsafe { gtk_layer_set_margin(ptr(w), edge as c_int, px) }
 }
 
+/// Puts a layer surface this far from the left and top of its monitor.
+pub fn place(w: &impl IsA<gtk::Window>, (left, top): (i32, i32)) {
+    set_anchor(w, Edge::Top, true);
+    set_anchor(w, Edge::Left, true);
+    set_margin(w, Edge::Left, left);
+    set_margin(w, Edge::Top, top);
+}
+
+/// Measures from the edges of the monitor, not from a bar that takes up
+/// space along one.
+pub fn ignore_bars(w: &impl IsA<gtk::Window>) {
+    unsafe { gtk_layer_set_exclusive_zone(ptr(w), -1) }
+}
+
 pub fn set_keyboard(w: &impl IsA<gtk::Window>, mode: Keyboard) {
     unsafe { gtk_layer_set_keyboard_mode(ptr(w), mode as c_int) }
 }
@@ -112,6 +127,44 @@ pub fn next_screen(screens: &[Screen], from: Screen, (dx, dy): (i32, i32)) -> Op
         _ => -1,
     };
     screens.iter().enumerate().map(|(i, s)| (distance(s), i)).filter(|(d, _)| *d >= 0).min().map(|(_, i)| i)
+}
+
+/// The screen that has this point, if any.
+pub fn screen_at(screens: &[Screen], (px, py): (i32, i32)) -> Option<usize> {
+    screens.iter().position(|(x, y, w, h)| (*x..x + w).contains(&px) && (*y..y + h).contains(&py))
+}
+
+/// How much of a window at `at` is on a screen, in square pixels.
+pub fn overlap(s: Screen, at: (i32, i32), size: (i32, i32)) -> i64 {
+    let w = (s.0 + s.2).min(at.0 + size.0) - s.0.max(at.0);
+    let h = (s.1 + s.3).min(at.1 + size.1) - s.1.max(at.1);
+    w.max(0) as i64 * h.max(0) as i64
+}
+
+/// The nearest place to `at` for a window being dragged: anywhere on the
+/// screens, its whole width and at least its bar.
+pub fn keep_on_desktop(screens: &[Screen], at: (i32, i32), width: i32) -> (i32, i32) {
+    let left = screens.iter().map(|s| s.0).min().unwrap_or(0);
+    let top = screens.iter().map(|s| s.1).min().unwrap_or(0);
+    let right = screens.iter().map(|s| s.0 + s.2).max().unwrap_or(0);
+    let bottom = screens.iter().map(|s| s.1 + s.3).max().unwrap_or(0);
+    (at.0.min(right - width).max(left), at.1.min(bottom - 40).max(top))
+}
+
+/// The screen a dragged window goes to when it's let go at `at`: the one
+/// the pointer went to, or else the one most of the window is on.
+pub fn landing(screens: &[Screen], from: Screen, pointer: (i32, i32), at: (i32, i32), size: (i32, i32)) -> Screen {
+    if let Some(i) = screen_at(screens, pointer).filter(|i| screens[*i] != from) {
+        return screens[i];
+    }
+    let most = screens.iter().copied().max_by_key(|s| (overlap(*s, at, size), *s == from));
+    most.filter(|s| overlap(*s, at, size) > 0).unwrap_or(from)
+}
+
+/// The nearest place to `at` where the whole window is on the screen, or
+/// its top left corner if it's too big for that.
+pub fn keep_whole(s: Screen, at: (i32, i32), size: (i32, i32)) -> (i32, i32) {
+    (at.0.min(s.0 + s.2 - size.0).max(s.0), at.1.min(s.1 + s.3 - size.1).max(s.1))
 }
 
 /// Where a private overlay sits: `offset` from top-centre of a monitor
@@ -158,6 +211,54 @@ mod tests {
         // The nearest of two in a row.
         assert_eq!(next_screen(&[(3072, 0, 1536, 864), right, laptop], laptop, (40, 0)), Some(1));
         assert_eq!(next_screen(&[laptop], laptop, (40, 0)), None);
+    }
+
+    #[test]
+    fn finds_the_screen_under_the_pointer() {
+        let all = [(0, 0, 1536, 864), (1536, 0, 1536, 864)];
+        assert_eq!(screen_at(&all, (1535, 863)), Some(0));
+        assert_eq!(screen_at(&all, (1536, 0)), Some(1));
+        assert_eq!(screen_at(&all, (-1, 5)), None);
+    }
+
+    #[test]
+    fn a_dragged_window_lands_where_it_was_taken() {
+        // A laptop, a bigger screen to its right, and one above the laptop.
+        let (laptop, big, above) = ((0, 0, 1536, 864), (1536, -200, 2560, 1440), (0, -1080, 1920, 1080));
+        let all = [laptop, big, above];
+        let size = (660, 450);
+        let land = |from, pointer, at| landing(&all, from, pointer, at, size);
+        // The pointer crossed, whichever part of the window it holds.
+        assert_eq!(land(laptop, (1600, 300), (1400, 280)), big);
+        assert_eq!(land(big, (1500, 300), (1480, 280)), laptop);
+        // It didn't, but most of the window did.
+        assert_eq!(land(laptop, (1500, 300), (1300, 280)), big);
+        assert_eq!(land(laptop, (1100, 300), (1000, 280)), laptop);
+        assert_eq!(land(laptop, (500, 5), (400, -300)), above);
+        // Exactly half: it stays.
+        assert_eq!(land(laptop, (1300, 300), (1206, 280)), laptop);
+        // Nowhere at all: it stays.
+        assert_eq!(land(laptop, (9000, 9000), (9000, 9000)), laptop);
+        assert_eq!(landing(&[laptop], laptop, (1535, 300), (1400, 280), size), laptop);
+    }
+
+    #[test]
+    fn a_window_arrives_whole() {
+        let above = (160, -900, 1600, 900);
+        assert_eq!(keep_whole(above, (300, -493), (1104, 740)), (300, -740));
+        assert_eq!(keep_whole(above, (100, -950), (1104, 740)), (160, -900));
+        assert_eq!(keep_whole(above, (1500, -800), (1104, 740)), (656, -800));
+        assert_eq!(keep_whole(above, (1500, -100), (2000, 1000)), (160, -900));
+    }
+
+    #[test]
+    fn a_dragged_window_can_be_across_screens_but_not_off_them() {
+        let two = [(0, 0, 1536, 864), (1536, 0, 1536, 864)];
+        assert_eq!(keep_on_desktop(&two, (1200, 300), 660), (1200, 300));
+        assert_eq!(keep_on_desktop(&two, (-50, -50), 660), (0, 0));
+        assert_eq!(keep_on_desktop(&two, (5000, 5000), 660), (3072 - 660, 824));
+        assert_eq!(keep_on_desktop(&two[..1], (1200, 300), 660), (1536 - 660, 300));
+        assert_eq!(keep_on_desktop(&[(-1080, -900, 1080, 1920), (0, 0, 1920, 1080)], (-2000, -2000), 660), (-1080, -900));
     }
 
     #[test]

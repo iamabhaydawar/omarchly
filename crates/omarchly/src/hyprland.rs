@@ -108,6 +108,25 @@ pub fn nudge(dx: i32, dy: i32) {
     }
 }
 
+/// The space bars take up along the left and top of a monitor.
+pub fn bars(monitor: &str) -> (i32, i32) {
+    hyprctl_output(&["-j", "monitors"]).map(|json| hypr::bars(&json, monitor)).unwrap_or_default()
+}
+
+/// Where the mouse pointer is on the whole desktop. Asked over the socket,
+/// which is quick enough to do on every frame of a drag.
+pub fn pointer() -> Option<(i32, i32)> {
+    use std::io::{Read, Write};
+    let (runtime, sig) = (std::env::var_os("XDG_RUNTIME_DIR")?, std::env::var_os("HYPRLAND_INSTANCE_SIGNATURE")?);
+    let path = std::path::Path::new(&runtime).join("hypr").join(sig).join(".socket.sock");
+    let mut socket = std::os::unix::net::UnixStream::connect(path).ok()?;
+    socket.set_read_timeout(Some(std::time::Duration::from_millis(50))).ok()?;
+    socket.write_all(b"cursorpos").ok()?;
+    let mut answer = String::new();
+    socket.read_to_string(&mut answer).ok()?;
+    hypr::parse_pointer(&answer)
+}
+
 /// Follows Hyprland's event socket and sends every capture starting or
 /// stopping (`screencastv2`), on a thread of its own. Reconnects if
 /// Hyprland restarts; ends when the receiver goes away.

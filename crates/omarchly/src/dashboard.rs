@@ -4,9 +4,11 @@
 mod practice;
 
 use crate::engine::{EngineCmd, SessionAsk};
+use crate::drag::{screen_of, Movable};
+use crate::layer_shell::Edge;
 use crate::ui::{markdown_box, open_path};
 use crate::updates::{self, Found};
-use crate::{hyprland, paths};
+use crate::{hyprland, layer_shell, paths};
 use gtk::glib;
 use gtk::prelude::*;
 use omarchly_core::calendar::{self, Meeting};
@@ -143,10 +145,15 @@ struct DashState {
     person: Option<(String, String)>,
 }
 
+type Dragged = ((i32, i32), Option<gtk::gdk::Monitor>);
+
 pub struct Dashboard {
     pub window: gtk::ApplicationWindow,
     /// A private layer surface (undetectable mode) rather than a window.
     pub private: bool,
+    /// Where a private one was dragged to, until it is hidden: its margins,
+    /// and its monitor if that changed.
+    dragged: RefCell<Option<Dragged>>,
     cmd: async_channel::Sender<EngineCmd>,
     css: gtk::CssProvider,
     mark: gtk::DrawingArea,
@@ -470,16 +477,20 @@ impl Dashboard {
     /// `private`: open as a layer surface in the middle of the screen, out
     /// of the dock and window lists (see `layer_shell`). Escape closes it.
     pub fn new(app: &gtk::Application, cmd: async_channel::Sender<EngineCmd>, private: bool) -> Rc<Dashboard> {
+        // No taller than fits on the smallest screen, with its bar.
+        let screens = gtk::gdk::Display::default().map(|d| d.monitors().iter::<gtk::gdk::Monitor>().flatten().map(|m| m.geometry().height()).min());
+        let height = screens.flatten().map_or(740, |h| (h - 60).clamp(400, 740));
         let window = gtk::ApplicationWindow::builder()
             .application(app)
             .title(omarchly_core::DASHBOARD_TITLE)
             .default_width(1060)
-            .default_height(740)
+            .default_height(height)
             .css_classes(["omarchly-dashboard"])
             .build();
         window.set_hide_on_close(true);
         if private {
             crate::layer_shell::init(&window, crate::layer_shell::Layer::Top, crate::layer_shell::Keyboard::OnDemand);
+            crate::layer_shell::ignore_bars(&window);
             // A layer surface has no title bar to close it from.
             let keys = gtk::EventControllerKey::new();
             let w = window.clone();
@@ -505,6 +516,7 @@ impl Dashboard {
         let d = Rc::new(Dashboard {
             window,
             private,
+            dragged: RefCell::new(None),
             cmd,
             css,
             nav: RefCell::new(Vec::new()),
@@ -823,6 +835,20 @@ impl Dashboard {
         root.append(&sidebar);
         root.append(&overlay);
         self.window.set_child(Some(&root));
+        crate::drag::wire(self, &root, false);
+        if self.private {
+            // Opens in the middle again, where it is sure to be seen.
+            let d = self.clone();
+            self.window.connect_hide(move |w| {
+                if d.dragged.take().is_some() {
+                    layer_shell::set_anchor(w, Edge::Top, false);
+                    layer_shell::set_anchor(w, Edge::Left, false);
+                    layer_shell::set_margin(w, Edge::Top, 0);
+                    layer_shell::set_margin(w, Edge::Left, 0);
+                    layer_shell::set_monitor(w, None);
+                }
+            });
+        }
 
         // Recording a shortcut takes the next key press.
         let keys = gtk::EventControllerKey::new();
@@ -3238,5 +3264,54 @@ impl Dashboard {
             };
             d.g_update.set_text(&text);
         });
+    }
+}
+
+impl Movable for Dashboard {
+    fn window(&self) -> gtk::ApplicationWindow {
+        self.window.clone()
+    }
+
+    fn is_private(&self) -> bool {
+        self.private
+    }
+
+    fn monitor(&self) -> Option<gtk::gdk::Monitor> {
+        let moved_to = self.dragged.borrow().as_ref().and_then(|(_, m)| m.clone()).filter(|m| m.is_valid());
+        moved_to.or_else(|| self.window.surface().and_then(|s| WidgetExt::display(&self.window).monitor_at_surface(&s)))
+    }
+
+    fn stay_on(&self, monitor: &gtk::gdk::Monitor) {
+        if let Some(at) = self.margins() {
+            self.dragged.replace(Some((at, Some(monitor.clone()))));
+        }
+    }
+
+    fn margins(&self) -> Option<(i32, i32)> {
+        let (_, _, w, h) = screen_of(&self.monitor()?);
+        // In the middle until it's dragged.
+        Some(self.dragged.borrow().as_ref().map_or(((w - self.window.width()) / 2, (h - self.window.height()) / 2), |(at, _)| *at))
+    }
+
+    fn set_margins(&self, (left, top): (i32, i32)) {
+        let Some(mon) = self.monitor() else { return };
+        let (_, _, w, h) = screen_of(&mon);
+        let at = (left.clamp(0, (w - self.window.width()).max(0)), top.clamp(0, (h - 40).max(0)));
+        let moved_to = self.dragged.borrow().as_ref().and_then(|(_, m)| m.clone());
+        self.dragged.replace(Some((at, moved_to)));
+        layer_shell::place(&self.window, at);
+        self.window.queue_draw();
+    }
+
+    fn origin(&self, monitor: &gtk::gdk::Monitor) -> (i32, i32) {
+        // It is placed from the edge of the monitor: see `ignore_bars`.
+        let (x, y, ..) = screen_of(monitor);
+        (x, y)
+    }
+
+    fn put_on_screen(&self, monitor: &gtk::gdk::Monitor, margins: (i32, i32)) {
+        self.dragged.replace(Some((margins, Some(monitor.clone()))));
+        self.set_margins(margins);
+        layer_shell::set_monitor(&self.window, Some(monitor));
     }
 }

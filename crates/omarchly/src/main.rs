@@ -9,6 +9,7 @@ mod capture;
 mod creds;
 mod dashboard;
 mod doctor;
+mod drag;
 mod engine;
 mod files;
 mod hyprland;

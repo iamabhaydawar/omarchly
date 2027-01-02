@@ -88,6 +88,8 @@ Paste a Groq key in Settings (⚙ → Keys → Groq → Save), or `export GROQ_A
 | speak a sentence and pause | a "You:" line appears after about 1-2 s |
 | play a YouTube talk or join a test call | "Them:" lines appear; the call meter moves |
 | without headphones | your mic hears the speakers, and Omarchly drops lines that repeat a recent "Them" line |
+| drag the overlay by its logo, in detectable and in undetectable mode, also to a second monitor | it follows the mouse across the screens, shown in part on each, and stays on the one the mouse or most of it went to. Clicking the logo still opens the dashboard |
+| drag the dashboard by an empty space, in both modes | the same; selecting text, sliders and scroll bars still work, and it opens in the middle again next time |
 | **What should I say?** | first-person words to say next |
 | **Follow-up questions** / **Recap** | quick lists from the conversation |
 | type in the question box, press Ctrl+Enter | Assist runs (the typed text stays); Enter sends it as a question |

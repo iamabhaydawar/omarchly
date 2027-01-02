@@ -244,7 +244,7 @@ pub fn css(p: &Palette, ui: &UiConfig, shell: &Shell) -> String {
     let frame_w = shell.popup_border_width.max(0);
     format!(
         r#"
-window.omarchly-window {{ background: transparent; box-shadow: none; }}
+window.omarchly-window, window.omarchly-across {{ background: transparent; box-shadow: none; }}
 .omarchly-panel {{
   background-image: none; background-color: {bg};
   color: {fg};
