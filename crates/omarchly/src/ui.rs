@@ -3,9 +3,10 @@
 //! saved sessions and modes live in the dashboard window.
 
 use crate::dashboard::Dashboard;
+use crate::drag::{screen_of, Movable};
 use crate::engine::{AttachInfo, Detach, EngineCmd, ScreenUse, UiEvent};
 use crate::palette::{CommandPalette, Focus, Item};
-use crate::{hyprland, layer_shell, paths};
+use crate::{drag, hyprland, layer_shell, paths};
 use gtk::glib;
 use gtk::prelude::*;
 use omarchly_core::cli::{Command, Direction, Switch};
@@ -14,12 +15,15 @@ use omarchly_core::markdown::{self, Block};
 use omarchly_core::models::Profile;
 use omarchly_core::prompts::{Action, Mode};
 use omarchly_core::theme;
-use omarchly_core::transcript::{format_clock, Speaker, Utterance};
+use omarchly_core::transcript::{questions as questions_in, format_clock, Speaker, Utterance};
 use omarchly_core::tray::TrayState;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
+
+mod answers;
+use answers::{Answers, Asked};
 
 const TRANSCRIPT_LINES: usize = 3;
 
@@ -37,6 +41,7 @@ const ICON_ASSIST: &str = "\u{f0d0}";
 const ICON_SAY: &str = "\u{f075}";
 const ICON_FOLLOWUPS: &str = "\u{f0e6}";
 const ICON_RECAP: &str = "\u{f021}";
+const ICON_QUESTIONS: &str = "\u{f059}";
 const ICON_SEND: &str = "\u{f1d8}";
 const ICON_SCREEN: &str = "\u{f108}";
 const ICON_NOTES: &str = "\u{f15c}";
@@ -50,6 +55,15 @@ const ICON_PAUSE: &str = "\u{f04c}";
 const ICON_RESUME: &str = "\u{f04b}";
 const ICON_TRANSCRIPT: &str = "\u{f039}";
 const ICON_PALETTE: &str = "\u{f002}";
+
+/// What the transcript card shows: the last lines above the answer, or in
+/// its place the whole transcript or only the questions asked.
+#[derive(Clone, Copy, PartialEq)]
+enum Lines {
+    Last,
+    All,
+    Questions,
+}
 
 struct State {
     config: Config,
@@ -150,9 +164,9 @@ pub struct Ui {
     transcript_head: gtk::Box,
     transcript_title: gtk::Label,
     transcript_btn: gtk::Button,
-    /// The whole transcript is showing, not just the last lines, and
-    /// whether an answer was open when it took over.
-    full_transcript: Cell<bool>,
+    /// Which lines show, and whether an answer was open when more than
+    /// the last ones took over.
+    showing: Cell<Lines>,
     answer_behind: Cell<bool>,
     pause_btn: gtk::Button,
     /// "Are you still there?"
@@ -163,7 +177,9 @@ pub struct Ui {
     answer_rev: gtk::Revealer,
     answer_title: gtk::Label,
     answer_meta: gtk::Label,
+    /// The newest answer. The ones before it are in `answers`.
     answer_body: gtk::Box,
+    answers: Answers,
     /// "Viewed screen": the screenshot the answer looked at, small, and
     /// large under it once clicked. Kept in memory only.
     shot_btn: gtk::Button,
@@ -277,6 +293,18 @@ fn line_widget(u: &Utterance, clock: bool) -> gtk::Label {
     l
 }
 
+/// A question with its time; who asked is in the list's title.
+fn question_widget(u: &Utterance) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let at = label(&format_clock(u.start_ms), &[]);
+    at.set_valign(gtk::Align::Start);
+    row.append(&at);
+    let q = label(&u.text, &["them", "question"]);
+    wrap(&q);
+    row.append(&q);
+    row
+}
+
 fn level_bar(rms: f32) -> char {
     const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
     let idx = ((rms.max(1.0).log10() - 1.8) / 0.3).clamp(0.0, 7.0) as usize;
@@ -383,7 +411,7 @@ impl Ui {
         mark.add_css_class("mark");
         let colors = mark_colors.clone();
         mark.set_draw_func(move |_, cr, w, h| draw_mark(cr, w, h, colors.get()));
-        let logo_btn = gtk::Button::builder().child(&mark).tooltip_text("Open the dashboard (SUPER+ALT+D)").focus_on_click(false).valign(gtk::Align::Center).build();
+        let logo_btn = gtk::Button::builder().child(&mark).tooltip_text("Open the dashboard (SUPER+ALT+D). Drag to move Omarchly.").focus_on_click(false).valign(gtk::Align::Center).build();
         logo_btn.add_css_class("logo");
         let pill_hide_btn = button(&format!("{ICON_CLOSE}  Hide"), "Fold the panel away; the bar stays (SUPER+ALT+\\ hides both)");
         let listen_btn = button(ICON_MIC, "Start a session: transcribe the mic and the call (SUPER+ALT+M)");
@@ -468,6 +496,10 @@ impl Ui {
             }
             bar.append(b);
         }
+        // Apart from the others: it looks back instead of asking the AI.
+        let questions_btn = action_btn(ICON_QUESTIONS, "Questions", "What the interviewer has asked so far");
+        questions_btn.set_margin_start(18);
+        bar.append(&questions_btn);
         panel.append(&bar);
 
         // --- tools row, behind "⋯": the model, mode, files, screen, notes ---
@@ -519,7 +551,7 @@ impl Ui {
         transcript_head.set_visible(false);
         let transcript_title = label("", &["answer-title"]);
         transcript_title.set_hexpand(true);
-        let transcript_copy = button("Copy", "Copy the transcript");
+        let transcript_copy = button("Copy", "Copy these lines");
         let transcript_close = button("✕", "Back to the last lines (Ctrl+T)");
         transcript_close.add_css_class("icon");
         transcript_head.append(&transcript_title);
@@ -546,20 +578,20 @@ impl Ui {
         answer_meta.set_hexpand(true);
         answer_meta.set_ellipsize(gtk::pango::EllipsizeMode::End);
         let stop_btn = button("Stop", "Stop this answer");
+        stop_btn.set_visible(false);
         let copy_btn = button("Copy", "Copy the answer as Markdown");
         let close_btn = button("✕", "Close the answer");
         close_btn.add_css_class("icon");
         header.append(&answer_title);
         header.append(&answer_meta);
         header.append(&stop_btn);
-        header.append(&copy_btn);
-        header.append(&close_btn);
         let answer_body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let answer_list = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let answer_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
             .max_content_height(config.ui.max_answer_height)
-            .child(&answer_body)
+            .child(&answer_list)
             .build();
         let shot_thumb = gtk::Picture::new();
         let shot_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -576,6 +608,10 @@ impl Ui {
         shot_box.add_css_class("shot");
         shot_box.append(&shot_btn);
         shot_box.append(&shot_rev);
+        let answers = Answers::new(&answer_list, &answer_body, &copy_btn, &shot_box);
+        header.append(answers.latest_button());
+        header.append(&copy_btn);
+        header.append(&close_btn);
         answer_box.append(&header);
         answer_box.append(&shot_box);
         answer_box.append(&answer_scroll);
@@ -668,7 +704,7 @@ impl Ui {
             transcript_head,
             transcript_title,
             transcript_btn,
-            full_transcript: Cell::new(false),
+            showing: Cell::new(Lines::Last),
             answer_behind: Cell::new(false),
             pause_btn,
             idle_rev,
@@ -678,6 +714,7 @@ impl Ui {
             answer_title,
             answer_meta,
             answer_body,
+            answers,
             shot_btn,
             shot_thumb,
             shot_rev,
@@ -739,14 +776,18 @@ impl Ui {
         let u = ui.clone();
         ui.pause_btn.connect_clicked(move |_| u.send(EngineCmd::Pause(Switch::Toggle)));
         let u = ui.clone();
-        ui.transcript_btn.connect_clicked(move |_| u.set_full_transcript(!u.full_transcript.get()));
+        ui.transcript_btn.connect_clicked(move |_| u.show_lines(u.other(Lines::All)));
         let u = ui.clone();
-        transcript_close.connect_clicked(move |_| u.set_full_transcript(false));
+        questions_btn.connect_clicked(move |_| u.show_lines(u.other(Lines::Questions)));
+        let u = ui.clone();
+        transcript_close.connect_clicked(move |_| u.show_lines(Lines::Last));
         let u = ui.clone();
         transcript_copy.connect_clicked(move |b| {
-            let text = u.state.borrow().lines.iter().map(|l| format!("[{}] {}: {}", format_clock(l.start_ms), l.speaker.label(), l.text)).collect::<Vec<_>>().join("\n");
+            let questions = u.showing.get() == Lines::Questions;
+            let lines = if questions { questions_in(&u.state.borrow().lines) } else { u.state.borrow().lines.clone() };
+            let text = lines.iter().map(|l| format!("[{}] {}: {}", format_clock(l.start_ms), l.speaker.label(), l.text)).collect::<Vec<_>>().join("\n");
             b.clipboard().set_text(&text);
-            u.notify("Transcript copied.", false);
+            u.notify(if questions { "Questions copied." } else { "Transcript copied." }, false);
         });
         let u = ui.clone();
         idle_keep.connect_clicked(move |_| u.send(EngineCmd::KeepAlive));
@@ -831,6 +872,7 @@ impl Ui {
         settings_btn.connect_clicked(move |_| u.open_dashboard(Some("settings")));
         let u = ui.clone();
         logo_btn.connect_clicked(move |_| u.open_dashboard(None));
+        drag::wire(&ui, &pill, true);
         let u = ui.clone();
         ui.pill_hide_btn.connect_clicked(move |_| {
             let hide = !u.panel_hidden.get();
@@ -862,7 +904,9 @@ impl Ui {
         close_btn.connect_clicked(move |_| {
             u.answer_rev.set_reveal_child(false);
             u.clear_shot();
+            u.newest_only();
         });
+        ui.wire_answers();
         let u = ui.clone();
         ui.shot_btn.connect_clicked(move |_| u.shot_rev.set_reveal_child(!u.shot_rev.reveals_child()));
 
@@ -949,10 +993,18 @@ impl Ui {
         let u = self.clone();
         w.connect_realize(move |w| {
             if let Some(surface) = w.surface() {
-                let u = u.clone();
+                let (u, on_enter) = (u.clone(), u.clone());
                 surface.connect_layout(move |_, _, _| {
                     u.schedule_keep_top();
                     u.apply_input_region();
+                });
+                // Which monitor it is on is only known a moment after it
+                // appears, and that decides where on it the overlay goes.
+                surface.connect_enter_monitor(move |_, _| {
+                    if on_enter.private.get() && on_enter.private_screen.borrow().is_none() {
+                        on_enter.place_private();
+                        on_enter.win().queue_draw();
+                    }
                 });
             }
             u.apply_input_region();
@@ -1197,13 +1249,10 @@ impl Ui {
         let w = self.win();
         let Some(mon) = self.private_monitor() else { return };
         let g = mon.geometry();
-        let width = w.width().max(self.state.borrow().config.ui.width);
+        let width = self.overlay_width();
         let (left, top) = layer_shell::overlay_margins(g.width(), g.height(), width, self.private_offset.get());
         self.private_offset.set(layer_shell::offset_of(g.width(), g.height(), width, (left, top)));
-        layer_shell::set_anchor(&w, layer_shell::Edge::Top, true);
-        layer_shell::set_anchor(&w, layer_shell::Edge::Left, true);
-        layer_shell::set_margin(&w, layer_shell::Edge::Left, left);
-        layer_shell::set_margin(&w, layer_shell::Edge::Top, top);
+        layer_shell::place(&w, (left, top));
     }
 
     /// Moves the overlay by (dx, dy).
@@ -1220,20 +1269,20 @@ impl Ui {
         }
     }
 
+    fn overlay_width(&self) -> i32 {
+        self.win().width().max(self.state.borrow().config.ui.width)
+    }
+
     /// Moves a private overlay that is at the edge of its monitor on to the
     /// next one, if there is one that way.
     fn next_private_screen(&self, dx: i32, dy: i32) {
         let w = self.win();
         let Some(from) = self.private_monitor() else { return };
-        let all: Vec<gtk::gdk::Monitor> = WidgetExt::display(&w).monitors().iter::<gtk::gdk::Monitor>().flatten().collect();
-        let place = |m: &gtk::gdk::Monitor| {
-            let g = m.geometry();
-            (g.x(), g.y(), g.width(), g.height())
-        };
-        let old = place(&from);
-        let Some(i) = layer_shell::next_screen(&all.iter().map(place).collect::<Vec<_>>(), old, (dx, dy)) else { return };
-        let new = place(&all[i]);
-        let width = w.width().max(self.state.borrow().config.ui.width);
+        let all = drag::monitors(&w);
+        let old = screen_of(&from);
+        let Some(i) = layer_shell::next_screen(&all.iter().map(screen_of).collect::<Vec<_>>(), old, (dx, dy)) else { return };
+        let new = screen_of(&all[i]);
+        let width = self.overlay_width();
         let (left, top) = layer_shell::overlay_margins(old.2, old.3, width, self.private_offset.get());
         // In at the near edge, level with where it was.
         let margins = match (dx.signum(), dy.signum()) {
@@ -1242,24 +1291,7 @@ impl Ui {
             (_, 1) => (old.0 + left - new.0, 0),
             _ => (old.0 + left - new.0, new.3 - w.height()),
         };
-        self.private_offset.set(layer_shell::offset_of(new.2, new.3, width, margins));
-        self.private_screen.replace(Some(all[i].clone()));
-        self.place_private();
-        // Hyprland gives the keyboard to a layer surface that appears. Keep
-        // it if the overlay had it (the key may be held down), and leave it
-        // with the app that has it otherwise.
-        let typing = w.is_active();
-        if !typing {
-            layer_shell::set_keyboard(&w, layer_shell::Keyboard::Never);
-        }
-        layer_shell::set_monitor(&w, Some(&all[i]));
-        glib::timeout_add_local_once(Duration::from_millis(300), move || {
-            if !typing {
-                layer_shell::set_keyboard(&w, layer_shell::Keyboard::OnDemand);
-            } else if w.is_visible() && !w.is_active() {
-                layer_shell::set_keyboard(&w, layer_shell::Keyboard::Exclusive);
-            }
-        });
+        self.put_on_screen(&all[i], margins);
     }
 
     /// Checks the window's position shortly after its size changes,
@@ -1342,6 +1374,17 @@ impl Ui {
         self.notify(if on { "Humanize on: answers sound like a person." } else { "Humanize off: answers come as the model writes them." }, false);
     }
 
+    fn set_web_search(&self, sw: Switch) {
+        let on = match sw {
+            Switch::On => true,
+            Switch::Off => false,
+            Switch::Toggle => !self.state.borrow().config.assistant.web_search,
+        };
+        self.state.borrow_mut().config.assistant.web_search = on;
+        self.send(EngineCmd::SaveConfig(vec![("assistant".into(), "web_search".into(), on.to_string())]));
+        self.notify(if on { "Web search on: models look things up when they need to." } else { "Web search off: models answer from what they know." }, false);
+    }
+
     /// Folds the panel away with only the pill left (Hide), or brings it
     /// back (Show).
     fn set_panel_hidden(&self, hidden: bool) {
@@ -1417,6 +1460,7 @@ impl Ui {
                     d.set_config(&st.config, &st.modes);
                     d.set_mode(&st.mode);
                     d.set_models(&st.menu, &st.fast_ref, &st.reasoning_ref, &st.providers);
+                    d.set_reasoning(st.reasoning);
                     d.set_listening(st.listening || st.paused);
                 }
                 d.set_credentials(&self.credentials.borrow());
@@ -1643,9 +1687,10 @@ impl Ui {
         add("New session".into(), "Ctrl+R", "clear reset", Focus::Return, Box::new(|u| u.send(EngineCmd::Clear)));
         add("Resume the last session".into(), "Session", "continue previous", Focus::Return, Box::new(|u| u.send(EngineCmd::Resume(None))));
         if !st.lines.is_empty() {
-            let full = self.full_transcript.get();
+            let full = self.showing.get() == Lines::All;
             let label = if full { "Show only the last lines" } else { "Show the whole transcript" };
-            add(label.into(), "Ctrl+T", "transcript lines", Focus::Return, Box::new(move |u| u.set_full_transcript(!full)));
+            add(label.into(), "Ctrl+T", "transcript lines", Focus::Return, Box::new(|u| u.show_lines(u.other(Lines::All))));
+            add("Questions asked so far".into(), "Session", "interviewer previous questions", Focus::Return, Box::new(|u| u.show_lines(Lines::Questions)));
         }
         for (label, hint, words, action, screen) in [
             ("Assist", "Ctrl+Enter", "help now", Action::Assist, ScreenUse::Auto),
@@ -1680,6 +1725,8 @@ impl Ui {
         add(format!("Turn Smart {smart}"), "Toggle", "reasoning think", Focus::Return, Box::new(|u| u.send(EngineCmd::SetReasoning(Switch::Toggle))));
         let human = if st.config.assistant.humanize { "off" } else { "on" };
         add(format!("Turn Humanize {human}"), "Toggle", "humanizer natural human tone ai wording", Focus::Return, Box::new(|u| u.set_humanize(Switch::Toggle)));
+        let web = if st.config.assistant.web_search { "off" } else { "on" };
+        add(format!("Turn web search {web}"), "Toggle", "internet online browse google look up", Focus::Return, Box::new(|u| u.set_web_search(Switch::Toggle)));
         add(
             if st.config.privacy.hide_from_screen_share { "Make Omarchly detectable" } else { "Make Omarchly undetectable" }.into(),
             "Toggle",
@@ -1782,31 +1829,66 @@ impl Ui {
         self.sync_tray();
     }
 
-    /// The whole transcript in place of the answer, or just the last lines.
-    fn set_full_transcript(&self, on: bool) {
-        if on && self.state.borrow().lines.is_empty() {
-            self.notify("Nothing has been transcribed yet.", false);
-            return;
+    fn switched(&self, lines: Lines, sw: Switch) -> Lines {
+        match sw {
+            Switch::On => lines,
+            Switch::Off => Lines::Last,
+            Switch::Toggle => self.other(lines),
         }
-        if on {
+    }
+
+    /// `lines`, or the last lines if those are showing already.
+    fn other(&self, lines: Lines) -> Lines {
+        if self.showing.get() == lines {
+            Lines::Last
+        } else {
+            lines
+        }
+    }
+
+    /// The whole transcript or the questions in place of the answer, or just
+    /// the last lines above it.
+    fn show_lines(&self, lines: Lines) {
+        let nothing = match lines {
+            Lines::Last => None,
+            Lines::Questions if questions_in(&self.state.borrow().lines).is_empty() => Some("No questions heard yet. They're listed here as the interviewer asks them."),
+            Lines::All if self.state.borrow().lines.is_empty() => Some("Nothing has been transcribed yet."),
+            _ => None,
+        };
+        if lines != Lines::Last {
             self.show();
         }
-        if self.full_transcript.replace(on) == on {
+        if let Some(why) = nothing {
+            return self.notify(why, false);
+        }
+        let before = self.showing.replace(lines);
+        if before == lines {
             return;
         }
-        self.transcript_head.set_visible(on);
+        let more = lines != Lines::Last;
+        self.transcript_head.set_visible(more);
         let height = self.state.borrow().config.ui.max_answer_height.max(120);
-        self.transcript_scroll.set_policy(gtk::PolicyType::Never, if on { gtk::PolicyType::Automatic } else { gtk::PolicyType::Never });
-        self.transcript_scroll.set_max_content_height(if on { height } else { -1 });
-        self.transcript_btn.set_tooltip_text(Some(if on { "Back to the last lines (Ctrl+T)" } else { "Show the whole transcript (Ctrl+T)" }));
+        self.transcript_scroll.set_policy(gtk::PolicyType::Never, if more { gtk::PolicyType::Automatic } else { gtk::PolicyType::Never });
+        self.transcript_scroll.set_max_content_height(if more { height } else { -1 });
+        self.transcript_btn.set_tooltip_text(Some(if lines == Lines::All { "Back to the last lines (Ctrl+T)" } else { "Show the whole transcript (Ctrl+T)" }));
         self.render_lines();
-        if on {
-            self.answer_behind.set(self.answer_rev.reveals_child());
+        // At once: one list sliding out as another slides in can leave bits
+        // of text behind.
+        for r in [&self.answer_rev, &self.transcript_rev] {
+            r.set_transition_duration(0);
+        }
+        if more {
+            if before == Lines::Last {
+                self.answer_behind.set(self.answer_rev.reveals_child());
+            }
             self.answer_rev.set_reveal_child(false);
             self.transcript_rev.set_reveal_child(true);
             self.scroll_transcript_down();
         } else if !self.collapsed.get() {
             self.answer_rev.set_reveal_child(self.answer_behind.get());
+        }
+        for r in [&self.answer_rev, &self.transcript_rev] {
+            r.set_transition_duration(120);
         }
     }
 
@@ -1963,8 +2045,12 @@ impl Ui {
         }
     }
 
-    fn scroll(&self, dir: Direction) {
-        let adj = if self.full_transcript.get() { self.transcript_scroll.vadjustment() } else { self.answer_scroll.vadjustment() };
+    fn scroll(self: &Rc<Self>, dir: Direction) {
+        let full = self.showing.get() != Lines::Last;
+        if !full && dir == Direction::Up && self.scroll_back((self.answer_scroll.vadjustment().page_size() * 0.8).max(200.0)) {
+            return;
+        }
+        let adj = if full { self.transcript_scroll.vadjustment() } else { self.answer_scroll.vadjustment() };
         let step = adj.page_size() * 0.8;
         let v = match dir {
             Direction::Up => adj.value() - step,
@@ -1991,7 +2077,7 @@ impl Ui {
             Key::r | Key::R if ctrl => self.send(EngineCmd::Clear),
             Key::k | Key::K if ctrl => self.toggle_palette(),
             Key::p | Key::P if ctrl => self.send(EngineCmd::Pause(Switch::Toggle)),
-            Key::t | Key::T if ctrl => self.set_full_transcript(!self.full_transcript.get()),
+            Key::t | Key::T if ctrl => self.show_lines(self.other(Lines::All)),
             Key::backslash | Key::bar if ctrl && shift => self.send(EngineCmd::Listen(Switch::Toggle)),
             Key::Up | Key::Down if ctrl && shift => self.scroll(if key == Key::Up { Direction::Up } else { Direction::Down }),
             _ => return glib::Propagation::Proceed,
@@ -2206,6 +2292,9 @@ impl Ui {
             UiEvent::Reasoning(on) => {
                 self.state.borrow_mut().reasoning = on;
                 self.render_models();
+                if let Some(d) = self.dash() {
+                    d.set_reasoning(on);
+                }
             }
             UiEvent::Models { menu, fast, reasoning, providers } => {
                 {
@@ -2306,8 +2395,9 @@ impl Ui {
                 }
                 self.idle_rev.set_reveal_child(left.is_some() && !self.collapsed.get());
             }
-            UiEvent::SessionLoaded { lines, elapsed_ms, title } => {
+            UiEvent::SessionLoaded { lines, exchanges, elapsed_ms, title } => {
                 self.reset_session(lines);
+                self.load_answers(exchanges);
                 {
                     let mut st = self.state.borrow_mut();
                     st.session_start = Instant::now().checked_sub(Duration::from_millis(elapsed_ms)).unwrap_or_else(Instant::now);
@@ -2351,11 +2441,12 @@ impl Ui {
                     st.lines.insert(at, u.clone());
                     (at, st.lines.len() - 1)
                 };
-                if self.full_transcript.get() {
+                let showing = self.showing.get();
+                if showing != Lines::Last {
                     let adj = self.transcript_scroll.vadjustment();
                     // Follow the conversation unless you've scrolled up.
                     let following = adj.value() + adj.page_size() >= adj.upper() - 40.0;
-                    if at == last {
+                    if showing == Lines::All && at == last {
                         self.transcript_box.append(&line_widget(&u, true));
                         self.transcript_title.set_text(&format!("Transcript · {} lines", last + 1));
                     } else {
@@ -2375,7 +2466,7 @@ impl Ui {
                 self.refresh_status();
             }
             UiEvent::AnswerStart { title, request } => {
-                self.set_full_transcript(false);
+                self.show_lines(Lines::Last);
                 // Asking again (Try again): the question leaves the box again.
                 let again = self.state.borrow().draft.clone().filter(|d| *d == request);
                 if self.ask_entry.text().trim() == request {
@@ -2385,15 +2476,13 @@ impl Ui {
                     let mut st = self.state.borrow_mut();
                     st.draft = again;
                     st.answering = true;
-                    st.answer_text.clear();
                     st.rendered.clear();
                 }
+                self.next_answer(Asked { title, question: request, model: String::new() });
                 while let Some(child) = self.answer_body.first_child() {
                     self.answer_body.remove(&child);
                 }
                 self.clear_shot();
-                self.answer_title.set_text(&title);
-                self.answer_meta.set_text(&request.replace('\n', " "));
                 self.stop_btn.set_visible(true);
                 let placeholder = label("…", &["answer-meta"]);
                 self.answer_body.append(&placeholder);
@@ -2401,11 +2490,7 @@ impl Ui {
                 self.show();
             }
             UiEvent::AnswerScreen(jpeg) => self.set_shot(jpeg),
-            UiEvent::AnswerModel(m) => {
-                let base = self.answer_meta.text().to_string();
-                let base = base.split("  ·  ").next().unwrap_or("").to_string();
-                self.answer_meta.set_text(&format!("{base}  ·  {m}"));
-            }
+            UiEvent::AnswerModel(m) => self.answered_by(m),
             UiEvent::AnswerFallback { from, to } => {
                 self.notify(&format!("Switched from {from} to {to} for this answer."), false);
             }
@@ -2424,6 +2509,7 @@ impl Ui {
                 let note = match stop.as_str() {
                     "refusal" => Some("Claude declined this request. Try rephrasing it."),
                     "max_tokens" => Some("The answer hit max_tokens and was cut off."),
+                    "plan_limit" => Some("Cut off: this model allows only short answers on your plan. Pick another model for longer ones."),
                     "stopped" => Some("Stopped."),
                     "cancelled" => Some("Cancelled."),
                     _ => None,
@@ -2532,8 +2618,8 @@ impl Ui {
     }
 
     /// Empties the overlay for another session, with its lines if it has any.
-    fn reset_session(&self, lines: Vec<Utterance>) {
-        self.set_full_transcript(false);
+    fn reset_session(self: &Rc<Self>, lines: Vec<Utterance>) {
+        self.show_lines(Lines::Last);
         let show = !lines.is_empty();
         let listening = {
             let mut st = self.state.borrow_mut();
@@ -2550,6 +2636,7 @@ impl Ui {
             self.answer_body.remove(&child);
         }
         self.clear_shot();
+        self.forget_answers();
         self.answer_rev.set_reveal_child(false);
         self.transcript_btn.set_visible(show);
         self.transcript_rev.set_reveal_child(show || listening);
@@ -2561,7 +2648,17 @@ impl Ui {
             self.transcript_box.remove(&child);
         }
         let st = self.state.borrow();
-        let full = self.full_transcript.get();
+        let showing = self.showing.get();
+        self.transcript_box.set_spacing(if showing == Lines::Questions { 8 } else { 1 });
+        if showing == Lines::Questions {
+            let asked = questions_in(&st.lines);
+            for q in &asked {
+                self.transcript_box.append(&question_widget(q));
+            }
+            self.transcript_title.set_text(&format!("Questions asked · {}", asked.len()));
+            return;
+        }
+        let full = showing == Lines::All;
         let from = if full { 0 } else { st.lines.len().saturating_sub(TRANSCRIPT_LINES) };
         for u in &st.lines[from..] {
             self.transcript_box.append(&line_widget(u, full));
@@ -2647,11 +2744,8 @@ impl Ui {
             Command::Voice(sw) => self.voice(sw),
             Command::Pause(sw) => self.send(EngineCmd::Pause(sw)),
             Command::Resume(id) => self.send(EngineCmd::Resume(id)),
-            Command::Transcript(sw) => self.set_full_transcript(match sw {
-                Switch::On => true,
-                Switch::Off => false,
-                Switch::Toggle => !self.full_transcript.get(),
-            }),
+            Command::Transcript(sw) => self.show_lines(self.switched(Lines::All, sw)),
+            Command::Questions(sw) => self.show_lines(self.switched(Lines::Questions, sw)),
             Command::Palette => self.toggle_palette(),
             Command::Retry => {
                 self.show();
@@ -2718,6 +2812,7 @@ impl Ui {
                 }
             }
             Command::Humanize(sw) => self.set_humanize(sw),
+            Command::WebSearch(sw) => self.set_web_search(sw),
             Command::Dashboard(page) => self.open_dashboard(page.as_deref()),
             Command::Reload => {
                 self.send(EngineCmd::Reload);
@@ -2725,6 +2820,7 @@ impl Ui {
             }
             Command::Status => {
                 let st = self.state.borrow();
+                let (answers, answers_showing) = self.answer_count(!st.answer_text.trim().is_empty());
                 let status = serde_json::json!({
                     "running": true,
                     "visible": self.win().is_visible(),
@@ -2735,10 +2831,13 @@ impl Ui {
                     "listening": st.listening,
                     "paused": st.paused,
                     "answering": st.answering,
+                    "answers": answers,
+                    "answers_showing": answers_showing,
                     "dictating": self.voice_active.get(),
                     "mode": st.mode,
                     "reasoning": st.reasoning,
                     "humanize": st.config.assistant.humanize,
+                    "web_search": st.config.assistant.web_search,
                     "model": if st.reasoning { &st.reasoning_ref } else { &st.fast_ref },
                     "attachments": st.attachments.iter().map(|a| a.name.clone()).collect::<Vec<_>>(),
                     "transcript_lines": st.lines.len(),
@@ -2779,6 +2878,67 @@ fn shrink(texture: &gtk::gdk::Texture, max_w: f32, max_h: f32) -> Option<gtk::gd
     let snapshot = gtk::Snapshot::new();
     snapshot.append_scaled_texture(texture, gtk::gsk::ScalingFilter::Trilinear, &gtk::graphene::Rect::new(0.0, 0.0, w, h));
     snapshot.to_paintable(Some(&gtk::graphene::Size::new(w, h)))
+}
+
+impl Movable for Ui {
+    fn window(&self) -> gtk::ApplicationWindow {
+        self.win()
+    }
+
+    fn is_private(&self) -> bool {
+        self.private.get()
+    }
+
+    fn monitor(&self) -> Option<gtk::gdk::Monitor> {
+        self.private_monitor()
+    }
+
+    fn stay_on(&self, monitor: &gtk::gdk::Monitor) {
+        self.private_screen.replace(Some(monitor.clone()));
+    }
+
+    fn margins(&self) -> Option<(i32, i32)> {
+        let (_, _, w, h) = screen_of(&self.private_monitor()?);
+        Some(layer_shell::overlay_margins(w, h, self.overlay_width(), self.private_offset.get()))
+    }
+
+    fn set_margins(&self, margins: (i32, i32)) {
+        let Some(mon) = self.private_monitor() else { return };
+        let (_, _, w, h) = screen_of(&mon);
+        self.private_offset.set(layer_shell::offset_of(w, h, self.overlay_width(), margins));
+        self.place_private();
+        self.win().queue_draw();
+    }
+
+    fn origin(&self, monitor: &gtk::gdk::Monitor) -> (i32, i32) {
+        let (x, y, ..) = screen_of(monitor);
+        let (left, top) = monitor.connector().map(|name| hyprland::bars(&name)).unwrap_or_default();
+        (x + left, y + top)
+    }
+
+    fn put_on_screen(&self, monitor: &gtk::gdk::Monitor, margins: (i32, i32)) {
+        let w = self.win();
+        let new = screen_of(monitor);
+        let width = self.overlay_width();
+        self.private_offset.set(layer_shell::offset_of(new.2, new.3, width, margins));
+        self.private_screen.replace(Some(monitor.clone()));
+        self.place_private();
+        // Hyprland gives the keyboard to a layer surface that appears. Keep
+        // it if the overlay had it (the key may be held down), and leave it
+        // with the app that has it otherwise.
+        let typing = w.is_active();
+        if !typing {
+            layer_shell::set_keyboard(&w, layer_shell::Keyboard::Never);
+        }
+        layer_shell::set_monitor(&w, Some(monitor));
+        glib::timeout_add_local_once(Duration::from_millis(300), move || {
+            if !typing {
+                layer_shell::set_keyboard(&w, layer_shell::Keyboard::OnDemand);
+            } else if w.is_visible() && !w.is_active() {
+                layer_shell::set_keyboard(&w, layer_shell::Keyboard::Exclusive);
+            }
+        });
+    }
 }
 
 fn markup_label(markup: &str, classes: &[&str]) -> gtk::Label {
@@ -2854,6 +3014,30 @@ fn block_widget(block: &Block) -> gtk::Widget {
             scroll.upcast()
         }
         Block::Rule => gtk::Separator::new(gtk::Orientation::Horizontal).upcast(),
+        Block::Links { label: what, links } => {
+            let row = gtk::FlowBox::builder().selection_mode(gtk::SelectionMode::None).column_spacing(2).max_children_per_line(4).halign(gtk::Align::Start).build();
+            row.add_css_class("md-links");
+            if !what.is_empty() {
+                row.append(&label(what, &["muted"]));
+            }
+            for (text, url) in links {
+                // The text is markup already.
+                let l = gtk::Label::new(None);
+                l.set_markup(text);
+                l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                l.set_max_width_chars(32);
+                let b = gtk::LinkButton::builder().uri(url).child(&l).tooltip_text(url).build();
+                b.set_focus_on_click(false);
+                row.append(&b);
+            }
+            // The buttons take the keyboard focus, not the boxes around them.
+            let mut child = row.first_child();
+            while let Some(c) = child {
+                c.set_focusable(false);
+                child = c.next_sibling();
+            }
+            row.upcast()
+        }
     }
 }
 

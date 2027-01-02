@@ -5,6 +5,7 @@
 //! sends it.
 
 use crate::attach::Part;
+use crate::websearch;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 
@@ -49,6 +50,10 @@ pub struct Request<'a> {
     pub files: &'a [Part],
     pub files_intro: &'a str,
     pub code_execution: bool,
+    /// Offer the `web_search` tool.
+    pub offer_search: bool,
+    /// What searches for this question found, if any (`websearch`).
+    pub web_results: &'a str,
     /// Assistant content from earlier paused responses, replayed unchanged.
     pub resumed: &'a [Value],
     pub container: Option<&'a str>,
@@ -111,7 +116,7 @@ pub fn request_body(r: &Request) -> Value {
             "source": { "type": "base64", "media_type": img.media_type, "data": img.base64 },
         }));
     }
-    content.push(json!({ "type": "text", "text": r.user_text }));
+    content.push(json!({ "type": "text", "text": format!("{}{}", r.user_text, r.web_results) }));
     messages.push(json!({ "role": "user", "content": content }));
 
     // Files go at the very start of the first user message, so they sit in
@@ -139,8 +144,15 @@ pub fn request_body(r: &Request) -> Value {
         "thinking": { "type": "adaptive" },
         "output_config": { "effort": normalize_effort(r.effort) },
     });
+    let mut tools = Vec::new();
     if r.code_execution {
-        body["tools"] = json!([{ "type": CODE_EXECUTION_TOOL, "name": "code_execution" }]);
+        tools.push(json!({ "type": CODE_EXECUTION_TOOL, "name": "code_execution" }));
+    }
+    if r.offer_search {
+        tools.push(websearch::claude_tool());
+    }
+    if !tools.is_empty() {
+        body["tools"] = Value::Array(tools);
     }
     if let Some(c) = r.container {
         body["container"] = json!(c);
@@ -213,6 +225,11 @@ impl Accumulator {
         if let Some(id) = c["id"].as_str().or_else(|| c.as_str()) {
             self.container = Some(id.to_string());
         }
+    }
+
+    /// What the model asked to look up (`websearch`).
+    pub fn searches(&self) -> Vec<String> {
+        websearch::queries(self.blocks.iter().filter(|b| b["type"] == "tool_use").map(|b| (b["name"].as_str().unwrap_or(""), &b["input"])))
     }
 
     /// The blocks to replay: fallback markers and empty slots left out.
@@ -334,9 +351,31 @@ mod tests {
             files,
             files_intro: "files intro",
             code_execution: false,
+            offer_search: false,
+            web_results: "",
             resumed: &[],
             container: None,
         }
+    }
+
+    #[test]
+    fn offers_search_and_reads_the_query() {
+        let mut r = req(&[], None, &[]);
+        r.offer_search = true;
+        r.web_results = "\n\nfound";
+        let b = request_body(&r);
+        assert_eq!(b["tools"][0]["name"], "web_search");
+        assert!(b["messages"][0]["content"][0]["text"].as_str().unwrap().ends_with("\n\nfound"));
+        let mut acc = Accumulator::default();
+        for d in [
+            r#"{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_1","name":"web_search","input":{}}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"query\":\"Airflow"}}"#,
+            r#"{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":" version\"}"}}"#,
+            r#"{"type":"content_block_stop","index":0}"#,
+        ] {
+            acc.push(d);
+        }
+        assert_eq!(acc.searches(), ["Airflow version"]);
     }
 
     #[test]

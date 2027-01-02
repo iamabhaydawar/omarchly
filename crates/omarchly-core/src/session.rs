@@ -14,6 +14,18 @@ pub struct Exchange {
     pub answer: String,
 }
 
+impl Exchange {
+    /// What the user asked in their own words; empty for a button such as
+    /// Assist. See [`crate::prompts::Action::history_text`].
+    pub fn question(&self) -> &str {
+        match self.title.as_str() {
+            "Answer" => &self.request,
+            "Screen" => self.request.strip_prefix("[About the screen] ").unwrap_or(""),
+            _ => "",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SessionLog {
     /// Local start time, e.g. "2026-12-12 14:03".
@@ -293,6 +305,17 @@ pub fn parse_title_reply(reply: &str) -> (String, String) {
 mod tests {
     use super::*;
     use crate::transcript::Speaker;
+
+    #[test]
+    fn a_saved_question_reads_as_it_was_asked() {
+        use crate::prompts::Action;
+        let saved = |a: Action| Exchange { title: a.title().into(), request: a.history_text(), ..Exchange::default() }.question().to_string();
+        assert_eq!(saved(Action::Ask("[1, 2] sorted?".into())), "[1, 2] sorted?");
+        assert_eq!(saved(Action::Screen(Some("what is this".into()))), "what is this");
+        for button in [Action::Assist, Action::Screen(None), Action::Notes, Action::Say, Action::FollowUps, Action::Recap] {
+            assert_eq!(saved(button), "");
+        }
+    }
 
     #[test]
     fn resumes_a_saved_session_and_counts_down_when_idle() {

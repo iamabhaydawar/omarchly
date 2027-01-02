@@ -88,10 +88,13 @@ Paste a Groq key in Settings (⚙ → Keys → Groq → Save), or `export GROQ_A
 | speak a sentence and pause | a "You:" line appears after about 1-2 s |
 | play a YouTube talk or join a test call | "Them:" lines appear; the call meter moves |
 | without headphones | your mic hears the speakers, and Omarchly drops lines that repeat a recent "Them" line |
+| drag the overlay by its logo, in detectable and in undetectable mode, also to a second monitor | it follows the mouse across the screens, shown in part on each, and stays on the one the mouse or most of it went to. Clicking the logo still opens the dashboard |
+| drag the dashboard by an empty space, in both modes | the same; selecting text, sliders and scroll bars still work, and it opens in the middle again next time |
 | **What should I say?** | first-person words to say next |
 | **Follow-up questions** / **Recap** | quick lists from the conversation |
 | type in the question box, press Ctrl+Enter | Assist runs (the typed text stays); Enter sends it as a question |
 | pick **Concise** in the style menu, ask something | a much shorter answer; `omarchly personality default` puts it back |
+| ask "what is the latest stable version of Apache Airflow?", then `omarchly websearch off` and ask again | on: "searching the web" shows, and the answer ends with the sites it used; off: an answer from what the model knows, with no sites |
 | ask something with Settings > General > Humanize answers on, then `omarchly humanize off` and ask again | on: plain, spoken wording with no em dashes or "Great question!"; off: the answer as the model wrote it. Code is the same either way |
 | Settings > Profile > ＋ Add style, name it, describe it, Save styles | it appears in the style menu and in `omarchly personality <name>` |
 | Settings → Suggest answers by itself, then have the video ask a question | a "What to say" answer appears by itself (at most every 10 s) |
@@ -101,6 +104,10 @@ Paste a Groq key in Settings (⚙ → Keys → Groq → Save), or `export GROQ_A
 | during a session, click pause on the pill (or Ctrl+P in the overlay), talk, then click it again | the status says paused and nothing is transcribed; afterwards new lines carry on in the same session and the clock doesn't start over |
 | click the transcript button (or Ctrl+T) after ten or more lines | every line with its time, scrolled to the end; new lines keep it at the end unless you scroll up; ✕ goes back to the last three and to the answer that was open |
 | set Settings > General > Advanced > end idle sessions to 1 minute, start a session in silence | after a minute "Are you still there?" counts down from 1:00; **Keep going** cancels it; left alone, the session ends and is saved |
+| ask three questions, then scroll up over the answer | the earlier questions and answers appear above it, without a jump; **↓ Latest** goes back, a new question shows only its answer, and it works while an answer is being written |
+| Settings > Models & keys, change the fast or reasoning model | the effort rows take the new provider's name and levels at once; a model without the setting says so; fast mode shows only where it's sold |
+| after the other side asked a few things, click **Questions** (after Recap) | only their questions, with times, the newest at the end; new ones join by themselves; click again or ✕ and the answer is back |
+| close the answer with ✕, then scroll up over the panel | the answer is back |
 | disconnect from the network, ask a question | the status says it's trying again (2 s, then 6 s), then an error with **Try again** and the question back in the box; reconnect and Try again answers it |
 | press **Stop** while it says it's trying again | the status clears |
 
@@ -223,7 +230,7 @@ Make a test folder with a CSV of a few thousand rows, an .xlsx with two sheets, 
 | Settings > Calendar and Profile when signed in | "Account connected: you@…" with Disconnect (the setup is hidden); Profile > Connected accounts lists "Google • you@…" |
 | Sign out | the account goes away, and Omarchly no longer appears at myaccount.google.com/permissions |
 | create a test event 3 minutes from now with a Meet link, wait | a "Meeting soon" notification with **Start Omarchly**; clicking it opens the overlay and starts listening |
-| Settings > General → Check for updates | "You're up to date" (or the number of new commits) |
+| Settings > General → Check for updates | "You're up to date", or the number of new changes on GitHub and Update now, which installs them in a terminal and restarts Omarchly |
 
 ## 11. Experimental: privacy controls
 

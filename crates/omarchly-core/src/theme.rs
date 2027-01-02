@@ -244,7 +244,7 @@ pub fn css(p: &Palette, ui: &UiConfig, shell: &Shell) -> String {
     let frame_w = shell.popup_border_width.max(0);
     format!(
         r#"
-window.omarchly-window {{ background: transparent; box-shadow: none; }}
+window.omarchly-window, window.omarchly-across {{ background: transparent; box-shadow: none; }}
 .omarchly-panel {{
   background-image: none; background-color: {bg};
   color: {fg};
@@ -338,6 +338,7 @@ window.omarchly-window {{ background: transparent; box-shadow: none; }}
 .transcript, .answer, .settings {{ margin-top: {gap}px; padding-top: {gap}px; border-top: 1px solid {line}; }}
 .transcript label {{ color: {muted}; font-size: {small}px; }}
 .transcript label.them {{ color: {fg}; }}
+.transcript label.question {{ font-size: {body}px; }}
 .transcript label.answer-title {{ color: {accent}; font-size: {title}px; }}
 .palette {{ margin-bottom: {gap}px; padding-bottom: {gap}px; border-bottom: 1px solid {line}; }}
 .palette list.palette-list {{ background-image: none; background-color: transparent; }}
@@ -349,6 +350,9 @@ window.omarchly-window {{ background: transparent; box-shadow: none; }}
 .idle .idle-title {{ font-weight: 700; color: {yellow}; }}
 .answer-title {{ font-weight: 700; color: {accent}; font-size: {title}px; }}
 .answer-meta {{ color: {muted}; font-size: {small}px; }}
+.answer .turn {{ padding-bottom: {gap}px; margin-bottom: {gap}px; border-bottom: 1px solid {line}; }}
+.answer .turn-question {{ font-weight: 700; color: {accent}; }}
+.answer button.more {{ color: {muted}; font-size: {small}px; }}
 .answer .shot picture {{ border: 1px solid {line}; }}
 .answer .shot label {{ color: {muted}; font-size: {small}px; }}
 .ask {{
@@ -374,6 +378,7 @@ window.omarchly-window {{ background: transparent; box-shadow: none; }}
 .md-quote {{ border-left: 2px solid {accent}; padding-left: {pad_x}px; color: {muted}; }}
 .md-code {{ background-image: none; background-color: {code_bg}; border: 1px solid {line}; border-radius: {small_radius}px; padding: {pad_y}px {pad_x}px; }}
 .md-code-lang {{ color: {muted}; font-size: {caption}px; }}
+.md-links button {{ padding: 0 6px; min-height: 0; }}
 .md-code .code {{ color: {bright}; font-size: {small}px; }}
 .md-code button {{ min-height: {small_h}px; padding: 0 {pad_y}px; font-size: {caption}px; }}
 .md-table {{ border: 1px solid {line}; border-radius: {small_radius}px; padding: 2px; }}
@@ -420,6 +425,7 @@ popover > contents {{
 }}
 popover > contents button.flat {{ background-image: none; background-color: transparent; border-color: transparent; border-radius: {small_radius}px; }}
 popover > contents button.flat:hover {{ background-image: none; background-color: {h_fill}; }}
+popover listview {{ background: transparent; }}
 popover.menu listview > row {{ padding: {pad_y}px {pad_x}px; border-radius: {small_radius}px; color: {fg}; }}
 popover.menu listview > row:hover {{ background-image: none; background-color: {h_fill}; }}
 popover.menu listview > row:selected {{ background-image: none; background-color: {s_fill}; color: {accent}; font-weight: 700; }}

@@ -19,6 +19,7 @@ use omarchly_core::google;
 use omarchly_core::config::{Config, CustomMode, OverlayDuringCapture, Secrets, SttProvider};
 use omarchly_core::prompts::{self, Action, Mode};
 use omarchly_core::session::{self as sessions, Exchange, IdlePhase, SessionLog};
+use omarchly_core::effort::Use;
 use omarchly_core::transcript::{looks_like_question, Speaker, Transcript, Utterance};
 use omarchly_core::vad::Segment;
 use std::collections::{HashMap, HashSet};
@@ -166,8 +167,9 @@ pub enum UiEvent {
     /// "Are you still there?": the session ends in this many seconds.
     /// None: the warning is over.
     IdleWarning(Option<u64>),
-    /// A saved session was picked back up: its lines, and how long it ran.
-    SessionLoaded { lines: Vec<Utterance>, elapsed_ms: u64, title: String },
+    /// A saved session was picked back up: its lines and answers, and how
+    /// long it ran.
+    SessionLoaded { lines: Vec<Utterance>, exchanges: Vec<Exchange>, elapsed_ms: u64, title: String },
     /// The answer to a question across sessions; `sources` are (id, title)
     /// of the sessions it was given in full.
     HistoryReply { text: String, done: bool, error: Option<String>, sources: Vec<(String, String)> },
@@ -1030,7 +1032,7 @@ impl Engine {
             if self.cfg.assistant.answer_language.trim().is_empty() { String::new() } else { format!("\nWrite in {}.", self.cfg.assistant.answer_language.trim()) }
         );
         let user_text = omarchly_core::meetings::brief_request(&m, &when, &me, &history.join("\n"));
-        let req = AiRequest { system, history: Vec::new(), user_text, image: None, effort: "low".into(), files: Vec::new(), files_intro: String::new(), code_execution: false, humanize: self.cfg.assistant.humanize };
+        let req = AiRequest { system, history: Vec::new(), user_text, image: None, effort: self.cfg.effort(profile.provider, Use::Small), think: false, files: Vec::new(), files_intro: String::new(), code_execution: false, humanize: self.cfg.assistant.humanize, web: false };
         let (client, cfg, secrets, creds, ui, tx) = (self.client.clone(), self.cfg.clone(), self.secrets.clone(), self.creds.clone(), self.ui.clone(), self.side_tx.clone());
         tokio::spawn(async move {
             let mut text = String::new();
@@ -1332,13 +1334,14 @@ impl Engine {
         let notes_sections = mode.notes.clone();
         let max_chars = if matches!(action, Action::Notes) { 400_000 } else { self.cfg.assistant.transcript_chars.max(500) };
         let excerpt = self.transcript.excerpt(max_chars);
-        let effort = if self.reasoning {
-            self.cfg.ai.reasoning_effort.clone()
+        let what_for = if self.reasoning {
+            Use::Reasoning
         } else if matches!(action, Action::Notes) {
-            self.cfg.ai.notes_effort.clone()
+            Use::Notes
         } else {
-            self.cfg.ai.effort.clone()
+            Use::Quick
         };
+        let effort = self.cfg.effort(profile.provider, what_for);
         let history = if matches!(action, Action::Notes) {
             Vec::new()
         } else {
@@ -1364,6 +1367,7 @@ impl Engine {
             system,
             history,
             effort,
+            think: self.reasoning,
             at_ms: self.elapsed_ms(),
             cfg: self.cfg.clone(),
             secrets: self.secrets.clone(),
@@ -1560,7 +1564,7 @@ impl Engine {
             }
         }
         self.dirty = false;
-        self.send(UiEvent::SessionLoaded { lines: rec.transcript.clone(), elapsed_ms: ran.as_millis() as u64, title: rec.display_title() });
+        self.send(UiEvent::SessionLoaded { lines: rec.transcript.clone(), exchanges: rec.exchanges.clone(), elapsed_ms: ran.as_millis() as u64, title: rec.display_title() });
         self.start_listening();
     }
 
@@ -1591,17 +1595,19 @@ impl Engine {
             "You are Omarchly, a meeting assistant. You answer questions about the user's past meetings from their saved sessions, briefly and exactly.{about}{}",
             if lang.is_empty() { String::new() } else { format!("\nWrite in {lang}.") }
         );
-        let effort = if self.reasoning { self.cfg.ai.reasoning_effort.clone() } else { self.cfg.ai.effort.clone() };
+        let effort = self.cfg.effort(profile.provider, if self.reasoning { Use::Reasoning } else { Use::Quick });
         let req = AiRequest {
             system,
             history: Vec::new(),
             user_text: omarchly_core::history::request(&question, &context),
             image: None,
             effort,
+            think: self.reasoning,
             files: Vec::new(),
             files_intro: String::new(),
             code_execution: false,
             humanize: self.cfg.assistant.humanize,
+            web: false,
         };
         if let Some(h) = self.history_answer.take() {
             h.abort();
@@ -1894,15 +1900,17 @@ impl Engine {
             ),
             SessionAsk::Question(q) => format!("{wrapped}{log}About this past session: {}", q.trim()),
         };
-        let effort = match kind {
-            SessionAsk::Title => "low".to_string(),
-            SessionAsk::Notes => self.cfg.ai.notes_effort.clone(),
-            _ if self.reasoning => self.cfg.ai.reasoning_effort.clone(),
-            _ => self.cfg.ai.effort.clone(),
+        let what_for = match kind {
+            SessionAsk::Title => Use::Small,
+            SessionAsk::Notes => Use::Notes,
+            _ if self.reasoning => Use::Reasoning,
+            _ => Use::Quick,
         };
+        let effort = self.cfg.effort(profile.provider, what_for);
+        let think = self.reasoning && kind != SessionAsk::Title;
         // A title is a label with a set format, not something to say.
         let humanize = self.cfg.assistant.humanize && kind != SessionAsk::Title;
-        let req = AiRequest { system, history: Vec::new(), user_text, image: None, effort, files: Vec::new(), files_intro: String::new(), code_execution: false, humanize };
+        let req = AiRequest { system, history: Vec::new(), user_text, image: None, effort, think, files: Vec::new(), files_intro: String::new(), code_execution: false, humanize, web: false };
         let (client, cfg, secrets, creds, ui) = (self.client.clone(), self.cfg.clone(), self.secrets.clone(), self.creds.clone(), self.ui.clone());
         tokio::spawn(async move {
             let label = kind.label().to_string();
@@ -1977,6 +1985,7 @@ struct AnswerJob {
     system: String,
     history: Vec<ChatTurn>,
     effort: String,
+    think: bool,
     at_ms: u64,
     cfg: Config,
     secrets: Secrets,
@@ -2036,10 +2045,13 @@ impl AnswerJob {
             user_text,
             image,
             effort: self.effort.clone(),
+            think: self.think,
             files: self.files.clone(),
             files_intro: self.files_intro.clone(),
             code_execution: self.code_execution,
             humanize: self.cfg.assistant.humanize,
+            // Notes, recaps and follow-ups come from what was said.
+            web: self.cfg.assistant.web_search && matches!(self.action, Action::Assist | Action::Say | Action::Ask(_)),
         };
         // A dropped connection before any text arrived is tried again (twice,
         // a few seconds apart), as the network comes back.
@@ -2048,22 +2060,26 @@ impl AnswerJob {
             let got_text = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let ui = self.ui.clone();
             let got = got_text.clone();
-            let mut running_code = false;
+            let mut busy = false;
             let mut on_event = move |ev: AiEvent| {
                 let msg = match ev {
                     AiEvent::Model(m) => UiEvent::AnswerModel(m),
                     AiEvent::Text(t) => {
                         got.store(true, std::sync::atomic::Ordering::Relaxed);
-                        if running_code {
-                            running_code = false;
+                        if busy {
+                            busy = false;
                             let _ = ui.try_send(UiEvent::Busy(None));
                         }
                         UiEvent::AnswerText(t)
                     }
                     AiEvent::Fallback { from, to } => UiEvent::AnswerFallback { from, to },
                     AiEvent::Tool => {
-                        running_code = true;
+                        busy = true;
                         UiEvent::Busy(Some("running code on your data…".into()))
+                    }
+                    AiEvent::Search(q) => {
+                        busy = true;
+                        UiEvent::Busy(Some(format!("searching the web: {q}")))
                     }
                 };
                 let _ = ui.try_send(msg);

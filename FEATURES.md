@@ -41,10 +41,12 @@ Omarchly is an independent project and isn't affiliated with Cluely. It contains
 | Clear, Ctrl+R | ✅ | Ctrl+R inside, `SUPER+ALT+N` or ⋯ → ＋ (new session); the old session is saved first |
 | Start/stop session, Ctrl+Shift+\ | ✅ | `SUPER+ALT+M`, the session button on the pill above the panel (mic to start, ■ to stop), Ctrl+Shift+\ inside |
 | Control bar above the panel | ✅ | a pill like Cluely's: the logo opens the dashboard, Hide folds the panel away leaving the pill (then Show), and the session button starts or stops a session |
-| Move overlay, Ctrl+arrows | ✅ | Ctrl+arrows inside, `omarchly move up/down/left/right`, or drag with SUPER+mouse |
+| Move overlay, Ctrl+arrows | ✅ | Ctrl+arrows inside, `omarchly move up/down/left/right`, or drag it by its bar with the mouse (SUPER+mouse anywhere on it when detectable). The dashboard drags by any empty space |
 | Scroll answer, Ctrl+Shift+Up/Down | ✅ | the same keys inside, `omarchly scroll up/down` |
+| Scroll back to earlier answers | ✅ | scroll up past the top of an answer: every earlier question and answer of the session, each with its own Copy; **↓ Latest** goes back. A resumed session brings its answers along |
 | Mic + system-audio transcript | ✅ | PipeWire: mic as "You", default output monitor as "Them"; speech detection, Whisper (Groq, OpenAI, any compatible server, or local whisper.cpp), or the optional [offline helper](docs/offline.md), which can also take over when the online service fails |
 | Live transcript in the overlay | ✅ | the last three lines, with mic/call level meters; the transcript button or Ctrl+T shows all of it with times |
+| Questions asked so far | ✅ | the **Questions** button after Recap, or `omarchly questions`: only what the interviewer asked, with times. In person, where only the microphone hears, every question it heard |
 | Pause and resume audio | ✅ | the pause button on the pill, Ctrl+P, `omarchly pause`; the session stays open and never idles out |
 | Resume a finished session | ✅ | Resume session on its page, or `omarchly resume [id]`: transcript, answers, clock and meeting come back, and new lines are added to the same file |
 | Command palette | ✅ | the search button on the pill, Ctrl+K, `omarchly palette`: actions, modes, styles, models, settings and sessions, or ask what you typed |
@@ -59,6 +61,7 @@ Omarchly is an independent project and isn't affiliated with Cluely. It contains
 | Sessions named after the calendar meeting | ✅ | a session started during a meeting (or up to 10 minutes before) takes its name and its people; answers get the meeting, the attendees, the invite and the brief as context |
 | Connected accounts | ✅ | Settings > Calendar: "Account connected: you@…" with Disconnect; Profile > Connected accounts |
 | Personalities | ✅ | answer styles: Default, Concise, Detailed, Friendly, Professional, Technical, Confident, plus your own (Settings > Profile); the menu next to Smart, `omarchly personality <name>` |
+| Web search | ➕ new | every model, local ones included, looks things up on the internet when a question needs it, and the answer links the sites it used. No account or key. Switch on Home and in Settings > General, `omarchly websearch [on\|off]` |
 | Humanize | ➕ new | makes any model's answers sound like a person: plain, spoken wording, without em dashes or stock AI phrases. Code, links and quotes stay exact, and it adds no extra request. Settings > General > Humanize answers, `omarchly humanize [on\|off]` |
 | Meeting notes / summary / action items | ✅ | `SUPER+ALT+.`: summary, decisions, action items, open questions, a follow-up message draft |
 | Home dashboard and session history | ✅ | dashboard window: sessions grouped by day with AI titles and duration badges, search, and a session page with notes, transcript, answers, your own notes, copy, follow-up email, "ask about this meeting", rename and delete |
@@ -73,14 +76,15 @@ Omarchly is an independent project and isn't affiliated with Cluely. It contains
 | Microphone source, Test microphone | ✅ | Settings > General > Audio: PipeWire devices from `pactl`, a live level meter for up to 30 s |
 | Hide widget when hiding | ✅ | Settings > General > Advanced > Hide everything when hiding (off: the overlay collapses to its bar) |
 | Open when you log in | ✅ | Settings > General > Advanced; Hyprland's `launch_on_start` is skipped while `~/.config/omarchly/no-autostart` exists |
-| Restart to update | ✅ | Settings > General > Check for updates: `git fetch` on the checkout you installed from, then Update now runs `git pull && ./install.sh` in a terminal |
+| Restart to update | ✅ | Settings > General > Check for updates: compares the running build with the project's main version on GitHub, then Update now builds and installs it in a terminal. Works whatever branch your folder is on; a folder with work of your own is left alone and a temporary copy is built |
 | Inactivity auto-end | ✅ | "Are you still there?" counts down 60 seconds after 5 minutes with no speech and no questions, then the session ends (Settings > General > Advanced) |
 | Google Calendar, upcoming meetings, Join meeting | ✅ | Settings > Calendar: **Sign in with Google** (OAuth for desktop apps with PKCE and a loopback redirect, through your own "Desktop app" client, which the page walks you through once; `calendar.readonly` plus your email; every ticked calendar, without holidays, birthdays or declined meetings), or a private iCal address (Google, Outlook, Proton, Fastmail, Apple), or both; recurring events, exceptions and time zones handled; Join opens Meet/Zoom/Teams links; a reminder notification with **Start Omarchly** |
 | Keybinds tab | ✅ | Settings > Keybinds: every global shortcut, type or record it, reset; written to `keybinds.conf`, which `omarchly.lua` reads, then `hyprctl reload` |
 | Language (app, transcription, output) | ✅ | Settings > Language: transcription and answer language (the app's menus are English only) |
 | Profile, Security, Billing | ↔ local | no hosted account: Profile (name and "about you" for prompts), Privacy & data (retention, delete all, forget keys), Models & keys (your own keys instead of billing) |
 | Manage Modes: real-time prompt, notes template, reference files, Set active, templates | ✅ | dashboard > Manage modes: all of these; templates for sales, recruiting (interviewer side), team meetings, 1:1s, lectures and support. The notes template matches Cluely's: section cards (title over instructions), the default Action Items, Summary, Background, Questions and Overview, and Remove template (notes without fixed sections) |
-| Smart mode | ✅ | the Smart chip under the question box, `omarchly reasoning`: a second, deeper model (and higher Claude effort) |
+| Smart mode | ✅ | the Smart chip under the question box, `omarchly reasoning`: a second, deeper model with its own effort |
+| Effort and fast mode for every provider | ✅ | Settings > Models & keys: the rows follow the chosen models, with the levels each one takes; `[tuning.<provider>]` in config.toml |
 | Invisible to screen capture | ✅ with the plugin | window, tab and workspace shares leave Omarchly out entirely. Whole-screen shares, screenshots and recordings show what's behind it when the `omarchly-capture` Hyprland plugin is loaded; without it, Hyprland draws a black box there. Not yet tested in a real Google Meet or Teams share; recorders that read the display directly bypass it. Meeting reminders say only "Your next meeting starts in N min." and don't stay in the notification history. See [PRIVACY.md](PRIVACY.md) |
 | No focus when shown | ✅ | `no_initial_focus`; focus is taken only for typing and handed back afterwards |
 | Context notes | ✅ | Markdown or text files in `~/.config/omarchly/context/` are added to every prompt |

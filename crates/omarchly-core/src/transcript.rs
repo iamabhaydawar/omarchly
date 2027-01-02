@@ -115,6 +115,49 @@ pub fn looks_like_question(text: &str) -> bool {
     QUESTION_STARTS.iter().any(|q| norm.starts_with(q) && norm[q.len()..].starts_with(' '))
 }
 
+/// Said to check the other side is there, not to ask something.
+const CHECKS: &[&str] = &["right", "okay", "ok", "yeah", "yes", "no", "hello", "hi", "alright", "sorry", "huh", "hmm", "can you hear me", "can you see my screen"];
+
+/// Words people put in front of a question.
+const LEAD_INS: &[&str] = &["so", "okay", "ok", "and", "now", "great", "alright", "well", "but", "then", "right", "cool", "yeah", "um", "uh"];
+
+/// Whether a line asks something anywhere in it, such as "How would you
+/// scale this? Take your time."
+fn asks(text: &str) -> bool {
+    let mut from = 0;
+    let mut chars = text.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        // "3.5" and "Node.js" don't end a sentence; Chinese has no spaces.
+        let stop = matches!(c, '.' | '!' | '?' | '\u{61f}') && chars.peek().is_some_and(|(_, n)| n.is_whitespace());
+        if !stop && !matches!(c, '\u{ff1f}' | '\u{3002}') && chars.peek().is_some() {
+            continue;
+        }
+        let end = i + c.len_utf8();
+        let norm = normalize(&text[from..end]);
+        from = end;
+        let mut words = norm.as_str();
+        while let Some((_, rest)) = words.split_once(' ').filter(|(w, _)| LEAD_INS.contains(w)) {
+            words = rest;
+        }
+        if words.is_empty() || CHECKS.contains(&words) {
+            continue;
+        }
+        if matches!(c, '?' | '\u{ff1f}' | '\u{61f}') || looks_like_question(words) {
+            return true;
+        }
+    }
+    false
+}
+
+/// What the other side asked, in order: each line with a question in it,
+/// whole, since what comes before often says what it's about. When only the
+/// microphone heard anything (an interview in person, or on a phone's
+/// speaker), nobody can be told apart, so its questions count.
+pub fn questions(lines: &[Utterance]) -> Vec<Utterance> {
+    let call = lines.iter().any(|u| u.speaker == Speaker::Them);
+    lines.iter().filter(|u| (!call || u.speaker == Speaker::Them) && asks(&u.text)).cloned().collect()
+}
+
 impl Transcript {
     pub fn new() -> Self {
         Transcript::default()
@@ -239,6 +282,28 @@ mod tests {
         assert!(ex.len() <= 200);
         assert!(ex.ends_with("line number 49 with some words"));
         assert!(ex.contains("Them:"));
+    }
+
+    #[test]
+    fn lists_what_the_other_side_asked() {
+        let asked = |lines: &[Utterance]| questions(lines).into_iter().map(|u| u.text).collect::<Vec<_>>();
+        let call = [
+            u(Speaker::Them, "Okay, can you hear me?", 0),
+            u(Speaker::You, "Yes. How are you?", 2000),
+            u(Speaker::Them, "Good. We have an orders table with 3.5 million rows. How would you remove duplicates? Take your time.", 4000),
+            u(Speaker::You, "I'd use row_number.", 9000),
+            u(Speaker::Them, "Okay, so tell me about a hard bug you fixed.", 12_000),
+            u(Speaker::Them, "That sounds great. Right?", 15_000),
+            u(Speaker::Them, "\u{4e3a}\u{4ec0}\u{4e48}\u{ff1f}", 18_000),
+        ];
+        let got = asked(&call);
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert!(got[0].starts_with("Good. We have an orders table"));
+        assert!(got[1].contains("hard bug"));
+        // In person, only the microphone hears the interviewer.
+        let in_person = [u(Speaker::You, "Why did you leave your last job?", 0), u(Speaker::You, "I wanted to grow.", 3000)];
+        assert_eq!(asked(&in_person), ["Why did you leave your last job?"]);
+        assert!(questions(&[]).is_empty());
     }
 
     #[test]

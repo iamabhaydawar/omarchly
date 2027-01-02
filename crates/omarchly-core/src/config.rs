@@ -1,6 +1,9 @@
 //! `~/.config/omarchly/config.toml` and `secrets.toml`.
 
+use crate::effort::{self, Use};
+use crate::models::Provider;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 /// The commented template written on first run. Its values are the defaults.
 pub const DEFAULT_CONFIG_TOML: &str = include_str!("default-config.toml");
@@ -9,6 +12,8 @@ pub const DEFAULT_CONFIG_TOML: &str = include_str!("default-config.toml");
 #[serde(default)]
 pub struct Config {
     pub ai: AiConfig,
+    /// Effort and fast mode for each provider but Claude, by its id.
+    pub tuning: BTreeMap<String, Tuning>,
     pub transcription: SttConfig,
     pub audio: AudioConfig,
     pub assistant: AssistantConfig,
@@ -30,6 +35,28 @@ impl Config {
     /// partial file keeps working.
     pub fn from_toml(text: &str) -> Result<Config, String> {
         toml::from_str(text).map_err(|e| e.to_string())
+    }
+
+    /// How a provider's models are asked to work. Claude's settings are the
+    /// ones in `[ai]`.
+    pub fn tuning(&self, provider: Provider) -> Tuning {
+        if provider == Provider::Anthropic {
+            let ai = &self.ai;
+            return Tuning { effort: ai.effort.clone(), reasoning_effort: ai.reasoning_effort.clone(), notes_effort: ai.notes_effort.clone(), fast_mode: ai.fast_mode };
+        }
+        self.tuning.get(provider.id()).cloned().unwrap_or_default()
+    }
+
+    /// The effort chosen for a provider's answers of this kind.
+    pub fn effort(&self, provider: Provider, for_: Use) -> String {
+        let t = self.tuning(provider);
+        match for_ {
+            Use::Quick => t.effort,
+            Use::Reasoning => t.reasoning_effort,
+            Use::Notes => t.notes_effort,
+            Use::Small if provider == Provider::Anthropic => "low".into(),
+            Use::Small => effort::AUTO.into(),
+        }
     }
 
     /// What meeting reminders show. Without the experimental privacy
@@ -56,6 +83,25 @@ pub struct ExperimentalConfig {
     pub privacy_controls: bool,
     /// Mock interviews in the dashboard.
     pub interview_practice: bool,
+}
+
+/// `[tuning.openai]`, `[tuning.groq]`, ...
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tuning {
+    /// For quick answers, for reasoning, and for notes: "auto" or a level.
+    pub effort: String,
+    pub reasoning_effort: String,
+    pub notes_effort: String,
+    /// The provider's faster, dearer service.
+    pub fast_mode: bool,
+}
+
+impl Default for Tuning {
+    fn default() -> Self {
+        let auto = || effort::AUTO.to_string();
+        Tuning { effort: auto(), reasoning_effort: auto(), notes_effort: auto(), fast_mode: false }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -323,6 +369,10 @@ pub struct AssistantConfig {
     pub personality: String,
     /// Make answers from every model sound like a person (`humanize`).
     pub humanize: bool,
+    /// Let every model look things up on the web (`websearch`).
+    pub web_search: bool,
+    /// A search server of your own, in place of the built-in services.
+    pub web_search_url: String,
 }
 
 impl Default for AssistantConfig {
@@ -339,6 +389,8 @@ impl Default for AssistantConfig {
             end_after_idle_mins: 5,
             personality: "default".into(),
             humanize: true,
+            web_search: true,
+            web_search_url: String::new(),
         }
     }
 }
@@ -677,6 +729,17 @@ pub fn toml_string(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_provider_keeps_its_own_effort() {
+        let text = edit_toml_keys("[ai]\neffort = \"xhigh\"\nfast_mode = true\n", &[("tuning.openai", "effort", toml_string("low")), ("tuning.openai", "fast_mode", "true".into()), ("tuning.groq", "effort", toml_string("high"))]);
+        let c = Config::from_toml(&text).unwrap();
+        assert_eq!(c.effort(Provider::Anthropic, Use::Quick), "xhigh");
+        assert_eq!(c.effort(Provider::Openai, Use::Quick), "low");
+        assert_eq!(c.effort(Provider::Openai, Use::Notes), "auto");
+        assert_eq!(c.effort(Provider::Ollama, Use::Quick), "auto");
+        assert!(c.tuning(Provider::Openai).fast_mode && !c.tuning(Provider::Groq).fast_mode);
+    }
 
     #[test]
     fn template_matches_defaults() {

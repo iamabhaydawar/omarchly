@@ -2,7 +2,8 @@
 
 `~/.config/omarchly/config.toml` is written on first run, with every option commented. Highlights:
 
-- `[ai]`: `fast_model` and `reasoning_model` (both `anthropic:claude-opus-5-5` to start) and Claude's effort: `effort` (`low`) for quick answers, `reasoning_effort` (`high`) when Reasoning is on, `notes_effort` (`medium`) for notes. `fast_mode` switches on Claude Opus 5.5's fast output (it costs more). `fallbacks` lets the API retry a declined request on another Claude model.
+- `[ai]`: `fast_model` and `reasoning_model` (both `anthropic:claude-opus-5-5` to start) and Claude's effort: `effort` (`low`) for quick answers, `reasoning_effort` (`high`) when Reasoning is on, `notes_effort` (`medium`) for notes. `fast_mode` switches on Claude's fast output (it costs more). `fallbacks` lets the API retry a declined request on another Claude model.
+- `[tuning.openai]`, `[tuning.groq]`, `[tuning.ollama]` and so on: the same `effort`, `reasoning_effort`, `notes_effort` (all `auto` to start) and `fast_mode` for each other provider. Levels: `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max`, or `on` for a model that only thinks or doesn't; the nearest one the model takes is used.
 - `[providers]`: whether to list each provider's models, and the Ollama, LM Studio and custom server URLs.
 - `[files]`: how much attached text goes with each request, and Claude code execution for data files.
 - `[transcription]`: provider, model, language and a vocabulary hint. `offline_fallback` writes speech down on this computer when the provider fails ([offline transcription](offline.md)).

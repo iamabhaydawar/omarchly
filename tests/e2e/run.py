@@ -19,7 +19,7 @@ BURSTS = 5
 LAST_WORD = 1 + 2.5 * (BURSTS - 1) + 1.5  # when the last burst ends
 
 
-def service(limited=(), dropped=(), delay=0.5, broke=False):
+def service(limited=(), dropped=(), delay=0.5, broke=False, says="The {} point is about {} things."):
     """The AI: transcribes tones, answers questions, and fails on request."""
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -61,7 +61,7 @@ def service(limited=(), dropped=(), delay=0.5, broke=False):
                 return self.connection.close()
             time.sleep(delay)
             heard = word(body)
-            self.reply(200, json.dumps({"text": f"The {heard} point is about {heard} things."}).encode())
+            self.reply(200, json.dumps({"text": says.format(heard, heard)}).encode())
 
     s = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     s.daemon_threads, s.lock, s.calls, s.chats = True, threading.Lock(), 0, []
@@ -339,6 +339,48 @@ def switching_back_and_forth_loses_nothing(world):
         assert len(old["exchanges"]) == 1, "the answer is gone"
 
 
+def earlier_answers_scroll_back(world):
+    with world() as w:
+        status = lambda: json.loads(w.do("status"))
+        for n in range(1, 13):
+            w.do("ask", f"Question number {n}?")
+            wait_for("the answer", lambda: status()["answers"] == n and not status()["answering"])
+        assert status()["answers_showing"] == 1
+        assert "number 11?" not in w.ui("tree")
+        w.do("scroll", "up")
+        wait_for("earlier answers", lambda: "number 11?" in w.ui("tree"))
+        assert "number 1?" not in w.ui("tree"), "all drawn at once"
+        w.ui("click", "↑ 1 earlier answer")
+        wait_for("the first one", lambda: "number 1?" in w.ui("tree"))
+        assert status()["answers_showing"] == 12
+        w.ui("click", "↓ Latest")
+        wait_for("the newest alone", lambda: status()["answers_showing"] == 1)
+        w.do("clear")
+        wait_for("an empty session", lambda: status()["answers"] == 0)
+        w.do("resume")
+        wait_for("its answers back", lambda: status()["answers"] == 12)
+        assert "number 12?" in w.ui("tree")
+        problems = [l for l in (w.dir / "app.log").read_text().splitlines() if re.search(r"CRITICAL|panicked", l)]
+        assert not problems, "\n".join(problems[:5])
+
+
+def questions_are_listed(world):
+    with world(says="Let's move on. How would you explain the {} point? Take your time.") as w:
+        w.do("show")
+        w.do("ask", "Why did sales fall?")
+        wait_for("the answer", lambda: "[main reason]" in w.ui("tree"))
+        w.ui("click", "Questions")
+        wait_for("why there are none", lambda: "No questions heard yet" in w.ui("tree"))
+        w.listen()
+        wait_for("a line", lambda: json.loads(w.do("status"))["transcript_lines"] >= 1)
+        w.ui("click", "Questions")
+        listed = lambda: int((re.search(r"Questions asked · (\d+)", w.ui("tree")) or [0, 0])[1])
+        first = wait_for("the list", listed)
+        wait_for("new ones joining it", lambda: listed() > first, 15)
+        w.ui("click", "Questions")
+        wait_for("the answer again", lambda: not listed() and "[main reason]" in w.ui("tree"))
+
+
 def deleted_session_stays_deleted(world):
     with world(delay=2.5) as w:
         w.do("dashboard", "privacy")
@@ -427,6 +469,33 @@ def settings_turn_on_the_offline_fallback(world):
         for wanted in ("true", "false"):
             w.ui("click", FALLBACK_SWITCH)
             wait_for("the setting", lambda: f"offline_fallback = {wanted}" in config.read_text(), 3)
+
+
+def effort_follows_the_model(world):
+    with world() as w:
+        config = w.dir / "cfg/omarchly/config.toml"
+        page = lambda: w.ui("tree")
+        w.do("dashboard", "models")
+        wait_for("the settings of both models", lambda: "Custom effort: quick answers" in page() and "Claude effort: reasoning" in page())
+        assert "Claude effort: quick answers" not in page(), "Claude isn't the model for quick answers"
+        w.do("ask", "Why did sales fall?")
+        wait_for("a question", lambda: w.ai.chats)
+        assert "reasoning_effort" not in w.ai.chats[-1], "automatic leaves it to the model"
+        config.write_text(config.read_text() + '\n[tuning.custom]\neffort = "medium"\n')
+        w.do("reload")
+        wait_for("the level", lambda: "combo box: medium" in page(), 3)
+        asked = len(w.ai.chats)
+        w.do("ask", "And then?")
+        wait_for("another question", lambda: len(w.ai.chats) > asked)
+        assert w.ai.chats[-1]["reasoning_effort"] == "medium"
+        # Another provider: its name, its levels, its fast mode.
+        w.do("model", "openai:gpt-6.1-sol")
+        wait_for("OpenAI's settings", lambda: "OpenAI effort: quick answers" in page() and "OpenAI fast mode" in page(), 3)
+        assert "Custom effort" not in page()
+        w.ui("click", "OpenAI fast mode")
+        wait_for("the setting", lambda: "[tuning.openai]\nfast_mode = true" in config.read_text(), 3)
+        w.do("model", "openai:gpt-4o")
+        wait_for("why there is none", lambda: "gpt-4o has no effort setting" in page(), 3)
 
 
 def no_credit_is_said_plainly(world):

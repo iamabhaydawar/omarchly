@@ -53,12 +53,15 @@ pub enum Command {
     Personality(String),
     /// Make answers sound like a person.
     Humanize(Switch),
+    WebSearch(Switch),
     /// Pause listening without ending the session (on), or pick it up (off).
     Pause(Switch),
     /// Continue a saved session: its id, or the newest one.
     Resume(Option<String>),
     /// The overlay's full live transcript (on) or the last few lines (off).
     Transcript(Switch),
+    /// What the interviewer asked so far, in the overlay.
+    Questions(Switch),
     /// The command palette: search for anything Omarchly can do.
     Palette,
     /// Ask the last request again (after a failed answer).
@@ -115,6 +118,7 @@ Commands:
   pause [on|off]       Pause listening without ending the session; toggles
   resume [id]          Continue a saved session (the newest without an id)
   transcript [on|off]  Show the whole live transcript in the overlay; toggles
+  questions [on|off]   Show what the interviewer asked so far; toggles
   palette              Search for a command, a mode, a setting or a session
   retry                Ask the last request again
   voice [start|stop]   Dictate a question (Omarchy dictation, e.g. Superwhisper)
@@ -146,6 +150,7 @@ Commands:
   personality <name>   Answer style: default, concise, detailed, friendly,
                        professional, technical, confident, or your own
   humanize [on|off]    Make answers sound like a person; toggles
+  websearch [on|off]   Let models look things up on the web; toggles
   reload               Reload config.toml and the theme
   status               Print the overlay's state as JSON
   quit                 Save and quit
@@ -224,6 +229,7 @@ pub fn parse(args: &[String]) -> Result<Result<Invocation, Local>, String> {
         "unpause" => Command::Pause(Switch::Off),
         "resume" => Command::Resume(rest.first().cloned().filter(|a| a != "last")),
         "transcript" => Command::Transcript(switch(rest.first(), "on", "off")?),
+        "questions" => Command::Questions(switch(rest.first(), "on", "off")?),
         "palette" | "commands" => Command::Palette,
         "retry" => Command::Retry,
         "say" => Command::Say,
@@ -250,6 +256,7 @@ pub fn parse(args: &[String]) -> Result<Result<Invocation, Local>, String> {
         "clickthrough" | "click-through" => Command::ClickThrough(switch(rest.first(), "on", "off")?),
         "panic" => Command::Panic,
         "personality" | "style" => Command::Personality(rest_text(rest).ok_or("personality needs a name, e.g. `omarchly personality concise`")?),
+        "websearch" | "web-search" | "web" => Command::WebSearch(switch(rest.first(), "on", "off")?),
         "humanize" | "humanizer" => Command::Humanize(switch(rest.first(), "on", "off")?),
         "dashboard" | "home" => Command::Dashboard(rest.first().cloned()),
         "reload" => Command::Reload,
@@ -302,6 +309,7 @@ mod tests {
         assert_eq!(p(&["style", "concise"]).unwrap().unwrap().command, Command::Personality("concise".into()));
         assert!(p(&["personality"]).is_err());
         assert_eq!(p(&["humanize"]).unwrap().unwrap().command, Command::Humanize(Switch::Toggle));
+        assert_eq!(p(&["websearch", "off"]).unwrap().unwrap().command, Command::WebSearch(Switch::Off));
         assert_eq!(p(&["humanize", "off"]).unwrap().unwrap().command, Command::Humanize(Switch::Off));
         assert_eq!(p(&["undetectable"]).unwrap().unwrap().command, Command::Detectable(Switch::Off));
         assert_eq!(p(&["model", "ollama:llama3.2:3b"]).unwrap().unwrap().command, Command::Model("ollama:llama3.2:3b".into()));
@@ -322,6 +330,7 @@ mod tests {
         assert_eq!(p(&["resume", "last"]).unwrap().unwrap().command, Command::Resume(None));
         assert_eq!(p(&["resume", "2026-12-01_10-00-00"]).unwrap().unwrap().command, Command::Resume(Some("2026-12-01_10-00-00".into())));
         assert_eq!(p(&["transcript", "on"]).unwrap().unwrap().command, Command::Transcript(Switch::On));
+        assert_eq!(p(&["questions"]).unwrap().unwrap().command, Command::Questions(Switch::Toggle));
         assert_eq!(p(&["palette"]).unwrap().unwrap().command, Command::Palette);
         assert_eq!(p(&["retry"]).unwrap().unwrap().command, Command::Retry);
         assert!(p(&["fly"]).is_err());

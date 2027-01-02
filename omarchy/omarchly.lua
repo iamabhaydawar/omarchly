@@ -39,16 +39,17 @@ o.window({ class = "^dev\\.omarchly\\.Omarchly$", title = "^Omarchly Dashboard$"
   float = true,
   center = true,
   no_screen_share = true,
-  size = { 1060, 740 },
+  size = { 1060, "min(740, monitor_h-60)" },
 })
 
 -- Undetectable mode: the overlay and the dashboard become layer surfaces
 -- in this namespace, like Omarchy's own bar and menus, so they aren't in
 -- the dock, the workspace indicators, the window switcher or a share
 -- picker's window list. Window, tab and workspace shares leave them out
--- completely. A whole-screen share copies the screen as it looks, so
+-- completely. They don't glide, so a dragged overlay stays under the mouse.
+-- A whole-screen share copies the screen as it looks, so
 -- Hyprland covers them with black there. Blur matches the overlay's glass.
-hl.layer_rule({ match = { namespace = "^omarchly-private$" }, no_screen_share = true, blur = true, ignore_alpha = 0.2 })
+hl.layer_rule({ match = { namespace = "^omarchly-private$" }, no_screen_share = true, blur = true, ignore_alpha = 0.2, no_anim = true })
 
 -- The capture plugin (built by install.sh): whole-screen shares, recordings
 -- and screenshots draw what's behind no_screen_share windows instead of a
