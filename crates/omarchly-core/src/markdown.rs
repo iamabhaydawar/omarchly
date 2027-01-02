@@ -3,6 +3,7 @@
 //! their own after it: GTK 4.24 crashes when a label with links in it goes
 //! away while a screen reader is looking (buttons are fine).
 
+use crate::websearch;
 use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -60,6 +61,9 @@ impl Builder {
         self.inline.clear();
         if markup.is_empty() {
             return;
+        }
+        if let Some(label) = websearch::SOURCES.strip_suffix(": ").filter(|_| markup.starts_with(websearch::SOURCES) && !self.links.is_empty()) {
+            return self.flush_links(label);
         }
         if let Some(level) = self.heading {
             self.blocks.push(Block::Heading { level, markup });
@@ -259,6 +263,15 @@ mod tests {
                 markup: "Use <b>bold</b>, <i>it</i> and <tt>x&lt;y</tt> &amp; <u>docs</u>.".into()
             }, Block::Links { label: String::new(), links: vec![("docs".into(), "https://example.com".into())] }]
         );
+    }
+
+    #[test]
+    fn sites_a_search_used_are_one_row() {
+        let hit = websearch::Hit { url: "https://a.dev/x?y=1&z=2".into(), ..Default::default() };
+        let blocks = to_blocks(&format!("It's 3.{}", websearch::sources_line(&[hit])));
+        assert_eq!(blocks[1..], [Block::Links { label: "Searched the web".into(), links: vec![("a.dev".into(), "https://a.dev/x?y=1&z=2".into())] }]);
+        let table = to_blocks("| a |\n|---|\n| [x](https://x.dev) |\n\nEnd");
+        assert!(matches!((&table[0], &table[1], &table[2]), (Block::Table { .. }, Block::Links { .. }, Block::Paragraph { .. })));
     }
 
     #[test]

@@ -94,6 +94,7 @@ Paste a Groq key in Settings (⚙ → Keys → Groq → Save), or `export GROQ_A
 | **Follow-up questions** / **Recap** | quick lists from the conversation |
 | type in the question box, press Ctrl+Enter | Assist runs (the typed text stays); Enter sends it as a question |
 | pick **Concise** in the style menu, ask something | a much shorter answer; `omarchly personality default` puts it back |
+| ask "what is the latest stable version of Apache Airflow?", then `omarchly websearch off` and ask again | on: "searching the web" shows, and the answer ends with the sites it used; off: an answer from what the model knows, with no sites |
 | ask something with Settings > General > Humanize answers on, then `omarchly humanize off` and ask again | on: plain, spoken wording with no em dashes or "Great question!"; off: the answer as the model wrote it. Code is the same either way |
 | Settings > Profile > ＋ Add style, name it, describe it, Save styles | it appears in the style menu and in `omarchly personality <name>` |
 | Settings → Suggest answers by itself, then have the video ask a question | a "What to say" answer appears by itself (at most every 10 s) |

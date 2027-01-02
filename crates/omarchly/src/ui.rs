@@ -1333,6 +1333,17 @@ impl Ui {
         self.notify(if on { "Humanize on: answers sound like a person." } else { "Humanize off: answers come as the model writes them." }, false);
     }
 
+    fn set_web_search(&self, sw: Switch) {
+        let on = match sw {
+            Switch::On => true,
+            Switch::Off => false,
+            Switch::Toggle => !self.state.borrow().config.assistant.web_search,
+        };
+        self.state.borrow_mut().config.assistant.web_search = on;
+        self.send(EngineCmd::SaveConfig(vec![("assistant".into(), "web_search".into(), on.to_string())]));
+        self.notify(if on { "Web search on: models look things up when they need to." } else { "Web search off: models answer from what they know." }, false);
+    }
+
     /// Folds the panel away with only the pill left (Hide), or brings it
     /// back (Show).
     fn set_panel_hidden(&self, hidden: bool) {
@@ -1671,6 +1682,8 @@ impl Ui {
         add(format!("Turn Smart {smart}"), "Toggle", "reasoning think", Focus::Return, Box::new(|u| u.send(EngineCmd::SetReasoning(Switch::Toggle))));
         let human = if st.config.assistant.humanize { "off" } else { "on" };
         add(format!("Turn Humanize {human}"), "Toggle", "humanizer natural human tone ai wording", Focus::Return, Box::new(|u| u.set_humanize(Switch::Toggle)));
+        let web = if st.config.assistant.web_search { "off" } else { "on" };
+        add(format!("Turn web search {web}"), "Toggle", "internet online browse google look up", Focus::Return, Box::new(|u| u.set_web_search(Switch::Toggle)));
         add(
             if st.config.privacy.hide_from_screen_share { "Make Omarchly detectable" } else { "Make Omarchly undetectable" }.into(),
             "Toggle",
@@ -2710,6 +2723,7 @@ impl Ui {
                 }
             }
             Command::Humanize(sw) => self.set_humanize(sw),
+            Command::WebSearch(sw) => self.set_web_search(sw),
             Command::Dashboard(page) => self.open_dashboard(page.as_deref()),
             Command::Reload => {
                 self.send(EngineCmd::Reload);
@@ -2731,6 +2745,7 @@ impl Ui {
                     "mode": st.mode,
                     "reasoning": st.reasoning,
                     "humanize": st.config.assistant.humanize,
+                    "web_search": st.config.assistant.web_search,
                     "model": if st.reasoning { &st.reasoning_ref } else { &st.fast_ref },
                     "attachments": st.attachments.iter().map(|a| a.name.clone()).collect::<Vec<_>>(),
                     "transcript_lines": st.lines.len(),

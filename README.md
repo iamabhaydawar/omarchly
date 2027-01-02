@@ -25,6 +25,7 @@ Use any model you want: Claude, OpenAI, Gemini, Grok, DeepSeek, Mistral, OpenRou
 <tr><td><b>Hears both sides</b></td><td>A live two-speaker transcript from your mic and the call, through PipeWire. A small model on your computer tells voices from typing, fans and hum.</td></tr>
 <tr><td><b>Sees your screen</b></td><td>Answers can use a screenshot of the monitor or a region you drag, and show you exactly what they looked at.</td></tr>
 <tr><td><b>Knows what to say next</b></td><td>Assist, What should I say?, Follow-up questions and Recap, one click or one key away. Two model slots: a quick one for live help, a deeper one for hard questions.</td></tr>
+<tr><td><b>Looks things up</b></td><td>Any model, even a local one, can search the web when a question needs it, and the answer links the sites it used. One switch on Home turns it off.</td></tr>
 <tr><td><b>Reads your files</b></td><td>Drop in CSV, Excel, PDF, Word, JSON, SQL or code. With Claude, data files are analyzed over every row, not estimated from a sample.</td></tr>
 <tr><td><b>Remembers every meeting</b></td><td>Sessions are saved on your computer with AI titles and notes. Search them, resume them, or ask one question across all of them.</td></tr>
 <tr><td><b>Prepares you</b></td><td>Google Calendar or any iCal feed, a brief before each meeting, the people in it, and your history with them.</td></tr>

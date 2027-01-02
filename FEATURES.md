@@ -59,6 +59,7 @@ Omarchly is an independent project and isn't affiliated with Cluely. It contains
 | Sessions named after the calendar meeting | ✅ | a session started during a meeting (or up to 10 minutes before) takes its name and its people; answers get the meeting, the attendees, the invite and the brief as context |
 | Connected accounts | ✅ | Settings > Calendar: "Account connected: you@…" with Disconnect; Profile > Connected accounts |
 | Personalities | ✅ | answer styles: Default, Concise, Detailed, Friendly, Professional, Technical, Confident, plus your own (Settings > Profile); the menu next to Smart, `omarchly personality <name>` |
+| Web search | ➕ new | every model, local ones included, looks things up on the internet when a question needs it, and the answer links the sites it used. No account or key. Switch on Home and in Settings > General, `omarchly websearch [on\|off]` |
 | Humanize | ➕ new | makes any model's answers sound like a person: plain, spoken wording, without em dashes or stock AI phrases. Code, links and quotes stay exact, and it adds no extra request. Settings > General > Humanize answers, `omarchly humanize [on\|off]` |
 | Meeting notes / summary / action items | ✅ | `SUPER+ALT+.`: summary, decisions, action items, open questions, a follow-up message draft |
 | Home dashboard and session history | ✅ | dashboard window: sessions grouped by day with AI titles and duration badges, search, and a session page with notes, transcript, answers, your own notes, copy, follow-up email, "ask about this meeting", rename and delete |

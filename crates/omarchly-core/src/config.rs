@@ -323,6 +323,10 @@ pub struct AssistantConfig {
     pub personality: String,
     /// Make answers from every model sound like a person (`humanize`).
     pub humanize: bool,
+    /// Let every model look things up on the web (`websearch`).
+    pub web_search: bool,
+    /// A search server of your own, in place of the built-in services.
+    pub web_search_url: String,
 }
 
 impl Default for AssistantConfig {
@@ -339,6 +343,8 @@ impl Default for AssistantConfig {
             end_after_idle_mins: 5,
             personality: "default".into(),
             humanize: true,
+            web_search: true,
+            web_search_url: String::new(),
         }
     }
 }

@@ -3,6 +3,7 @@
 
 use crate::attach::Part;
 use crate::claude::{ChatTurn, ImageData, Role};
+use crate::websearch;
 use serde_json::{json, Value};
 
 pub fn chat_url(base_url: &str) -> String {
@@ -13,12 +14,17 @@ pub fn models_url(base_url: &str) -> String {
     format!("{}/models", base_url.trim().trim_end_matches('/'))
 }
 
+#[derive(Clone, Copy)]
 pub struct Request<'a> {
     pub model: &'a str,
     pub max_tokens: u32,
     /// OpenAI's own API wants `max_completion_tokens` (its reasoning models
     /// reject `max_tokens`); everyone else takes `max_tokens`.
     pub completion_tokens_field: bool,
+    /// Offer the `web_search` tool.
+    pub offer_search: bool,
+    /// What searches for this question found, if any (`websearch`).
+    pub web_results: &'a str,
     pub system: &'a str,
     pub history: &'a [ChatTurn],
     pub user_text: &'a str,
@@ -58,20 +64,70 @@ pub fn request_body(r: &Request) -> Value {
         }));
     }
     let content = if r.image.is_none() && images.is_empty() {
-        json!(r.user_text)
+        json!(format!("{}{}", r.user_text, r.web_results))
     } else {
         let mut parts = vec![json!({ "type": "text", "text": r.user_text })];
         if let Some(img) = r.image {
             parts.push(image_part(&img.media_type, &img.base64));
         }
         parts.extend(images);
+        // Last, so a server that remembers the start needn't redo the images.
+        if !r.web_results.is_empty() {
+            parts.push(json!({ "type": "text", "text": r.web_results }));
+        }
         Value::Array(parts)
     };
     messages.push(json!({ "role": "user", "content": content }));
     let mut body = json!({ "model": r.model, "messages": messages, "stream": true });
     let field = if r.completion_tokens_field { "max_completion_tokens" } else { "max_tokens" };
     body[field] = json!(r.max_tokens);
+    if r.offer_search {
+        body["tools"] = json!([websearch::openai_tool()]);
+    }
     body
+}
+
+/// Puts streamed tool calls together: each arrives in pieces.
+#[derive(Debug, Default)]
+pub struct ToolCalls(Vec<(String, String)>);
+
+impl ToolCalls {
+    pub fn push(&mut self, data: &str) {
+        let Ok(v) = serde_json::from_str::<Value>(data) else { return };
+        for call in v["choices"][0]["delta"]["tool_calls"].as_array().into_iter().flatten() {
+            let (name, args) = (call["function"]["name"].as_str().unwrap_or(""), call["function"]["arguments"].as_str().unwrap_or(""));
+            // Some servers leave the index out; a name then starts a call.
+            let at = match call["index"].as_u64() {
+                Some(i) => i as usize,
+                None if name.is_empty() => self.0.len().saturating_sub(1),
+                None => self.0.len(),
+            };
+            if at > 15 {
+                continue;
+            }
+            if self.0.len() <= at {
+                self.0.resize(at + 1, Default::default());
+            }
+            self.0[at].0.push_str(name);
+            self.0[at].1.push_str(args);
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    pub fn queries(&self) -> Vec<String> {
+        let calls: Vec<(&str, Value)> = self.0.iter().map(|(n, a)| (n.as_str(), serde_json::from_str(a).unwrap_or_default())).collect();
+        websearch::queries(calls.iter().map(|(n, a)| (*n, a)))
+    }
+}
+
+/// Whether a server refused a request because of the tool in it: many small
+/// models can't use tools.
+pub fn refuses_tools(status: u16, body: &str) -> bool {
+    let body = body.to_ascii_lowercase();
+    matches!(status, 400 | 404 | 422 | 500 | 501) && (body.contains("tool") || body.contains("function call"))
 }
 
 /// How long an answer a service allows, when it refused one for asking for
@@ -164,6 +220,8 @@ mod tests {
             model: "gemma3:12b",
             max_tokens: 1000,
             completion_tokens_field: false,
+            offer_search: false,
+            web_results: "",
             system: "sys",
             history: &[],
             user_text: "what is this",
@@ -180,11 +238,33 @@ mod tests {
         assert_eq!(content[3]["image_url"]["url"], "data:image/png;base64,UE5H");
         assert_eq!(b["max_tokens"], 1000);
         let plain = request_body(&Request { image: None, files: &[], completion_tokens_field: true, ..r });
+        assert!(plain.get("tools").is_none());
+        let found = request_body(&Request { offer_search: true, web_results: "\n\nfound", ..r });
+        assert_eq!(found["tools"][0]["function"]["name"], "web_search");
+        assert_eq!(found["messages"][1]["content"].as_array().unwrap().last().unwrap()["text"], "\n\nfound");
         assert_eq!(plain["messages"][1]["content"], "what is this");
         assert_eq!(plain["max_completion_tokens"], 1000);
         assert!(plain.get("max_tokens").is_none());
         assert_eq!(chat_url("http://localhost:11434/v1/"), "http://localhost:11434/v1/chat/completions");
         assert_eq!(models_url("https://openrouter.ai/api/v1"), "https://openrouter.ai/api/v1/models");
+    }
+
+    #[test]
+    fn puts_tool_calls_together() {
+        let mut calls = ToolCalls::default();
+        for d in [
+            r#"{"choices":[{"delta":{"content":"","tool_calls":[{"index":0,"id":"a","function":{"name":"web_search","arguments":""}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"query\":\"latest "}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"Airflow\"}"}}]}}]}"#,
+            r#"{"choices":[{"delta":{"tool_calls":[{"id":"b","function":{"name":"web_search","arguments":"{\"query\":\"Kafka 5\"}"}}]},"finish_reason":"tool_calls"}]}"#,
+            "[DONE]",
+        ] {
+            calls.push(d);
+        }
+        assert_eq!(calls.queries(), ["latest Airflow", "Kafka 5"]);
+        assert!(ToolCalls::default().is_empty());
+        assert!(refuses_tools(400, r#"{"error":{"message":"registry.ollama.ai/library/gemma:2b does not support tools"}}"#));
+        assert!(!refuses_tools(400, r#"{"error":{"message":"context length exceeded"}}"#) && !refuses_tools(429, "tool"));
     }
 
     #[test]

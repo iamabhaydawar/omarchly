@@ -104,6 +104,11 @@ personality = "default"
 # Make every model's answers sound like a person: plain, spoken wording, and
 # no em dashes or stock AI phrases. Code, links and quotes stay exact.
 humanize = true
+# Let every model look things up on the web while it answers. Only the search
+# words leave your computer, to Exa (or Parallel when Exa fails).
+web_search = true
+# A search server of your own instead: an MCP address with Exa's search tool.
+web_search_url = ""
 
 [screen]
 # "monitor" (the focused one) or "all"

@@ -1,7 +1,8 @@
 //! Streaming answers from whichever model is selected: Claude over its own
 //! API, everything else (OpenAI, Gemini, OpenRouter, Ollama, LM Studio,
 //! custom servers) over the OpenAI-style chat API. Also the Claude Files API
-//! upload used for code execution, and model discovery.
+//! upload used for code execution, web search for all of them, and model
+//! discovery.
 
 use crate::creds::{Credential, CredentialCache, Source};
 use futures_util::StreamExt;
@@ -12,6 +13,7 @@ use omarchly_core::humanize::{self, Humanizer};
 use omarchly_core::models::{self, Profile, Provider, ProviderInfo, Status, ALL_PROVIDERS};
 use omarchly_core::openai;
 use omarchly_core::sse::SseParser;
+use omarchly_core::websearch::{self, Hit};
 use serde_json::Value;
 use std::time::Duration;
 use tokio::sync::Mutex;
@@ -30,6 +32,8 @@ pub struct AiRequest {
     pub code_execution: bool,
     /// Make the answer sound like a person (`omarchly_core::humanize`).
     pub humanize: bool,
+    /// Let the model look things up on the web (`omarchly_core::websearch`).
+    pub web: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -39,12 +43,31 @@ pub enum AiEvent {
     Fallback { from: String, to: String },
     /// Claude is running code.
     Tool,
+    /// The web is being searched for this.
+    Search(String),
 }
 
 pub struct AiResult {
     pub text: String,
     /// "end_turn", "max_tokens", "refusal", ...
     pub stop: String,
+}
+
+/// One reply from the model, which may ask for searches instead of answering.
+#[derive(Default)]
+struct Turn {
+    text: String,
+    stop: String,
+    searches: Vec<String>,
+    /// The model can't be offered tools.
+    no_tools: bool,
+}
+
+/// What a turn adds to the question.
+#[derive(Clone, Copy)]
+struct Web<'a> {
+    offer: bool,
+    results: &'a str,
 }
 
 pub fn http_client() -> reqwest::Client {
@@ -80,7 +103,7 @@ pub async fn stream(
             let (text, other) = match ev {
                 AiEvent::Text(t) => (tidy.push(&t), None),
                 // Running code can take a while: show all there is so far.
-                AiEvent::Tool => (tidy.flush(), Some(AiEvent::Tool)),
+                ev @ (AiEvent::Tool | AiEvent::Search(_)) => (tidy.flush(), Some(ev)),
                 other => (String::new(), Some(other)),
             };
             if !text.is_empty() {
@@ -112,11 +135,74 @@ async fn ask(
     req: &AiRequest,
     on_event: &mut (dyn FnMut(AiEvent) + Send),
 ) -> Result<AiResult, String> {
-    if profile.is_claude() {
-        stream_claude(client, cfg, profile, secrets, creds, system, req, on_event).await
-    } else {
-        stream_openai(client, cfg, profile, secrets, system, req, on_event).await
+    let mut offer = req.web;
+    let today = omarchly_core::applog::now().date();
+    let with_search = format!("{system}\n\n{}", websearch::prompt(&today.to_string()));
+    let (mut text, mut results, mut found) = (String::new(), String::new(), Vec::new());
+    let mut round = 0;
+    loop {
+        let web = Web { offer, results: &results };
+        // Told about a tool it isn't given, a model may try it anyway.
+        let system = if offer { with_search.as_str() } else { system };
+        let turn = if profile.is_claude() {
+            stream_claude(client, cfg, profile, secrets, creds, system, req, web, on_event).await?
+        } else {
+            stream_openai(client, cfg, profile, secrets, system, req, web, on_event).await?
+        };
+        if turn.no_tools {
+            offer = false;
+            continue;
+        }
+        text.push_str(&turn.text);
+        let asked = offer && turn.stop != "max_tokens" && turn.stop != "plan_limit" && (turn.stop.contains("tool") || !turn.searches.is_empty());
+        if !asked {
+            let sources = websearch::sources_line(&found);
+            if !sources.is_empty() && !text.trim().is_empty() {
+                text.push_str(&sources);
+                on_event(AiEvent::Text(sources));
+            }
+            return Ok(AiResult { text, stop: turn.stop });
+        }
+        if !turn.text.trim().is_empty() {
+            text.push_str("\n\n");
+            on_event(AiEvent::Text("\n\n".into()));
+        }
+        round += 1;
+        offer = round < websearch::MAX_ROUNDS && !turn.searches.is_empty();
+        if let Some(q) = turn.searches.first() {
+            on_event(AiEvent::Search(q.clone()));
+        }
+        // Small windows at home, and limits per minute on free plans.
+        let most = if profile.provider.is_local() { 3_500 } else { 6_000 };
+        let budget = most / turn.searches.len().max(1);
+        let hits = futures_util::future::join_all(turn.searches.iter().map(|q| search(client, cfg, q))).await;
+        for (q, hits) in turn.searches.iter().zip(hits) {
+            results.push_str(&websearch::results_text(q, &hits, budget));
+            found.extend(hits);
+        }
     }
+}
+
+/// The pages for one query, from the first service that answers.
+async fn search(client: &reqwest::Client, cfg: &Config, query: &str) -> Vec<Hit> {
+    for service in websearch::services(&cfg.assistant.web_search_url) {
+        let sent = client
+            .post(service.url())
+            .header("accept", "application/json, text/event-stream")
+            .timeout(Duration::from_secs(8))
+            .json(&service.request(query))
+            .send()
+            .await;
+        let body = match sent {
+            Ok(r) if r.status().is_success() => r.text().await.unwrap_or_default(),
+            _ => continue,
+        };
+        let hits = service.read(&body);
+        if !hits.is_empty() {
+            return hits;
+        }
+    }
+    Vec::new()
 }
 
 fn with_auth(rb: reqwest::RequestBuilder, cred: &Credential) -> reqwest::RequestBuilder {
@@ -159,8 +245,9 @@ async fn stream_claude(
     creds: &Mutex<CredentialCache>,
     system: &str,
     req: &AiRequest,
+    web: Web<'_>,
     on_event: &mut (dyn FnMut(AiEvent) + Send),
-) -> Result<AiResult, String> {
+) -> Result<Turn, String> {
     let url = format!("{}/v1/messages", claude_base(profile, cfg));
     let fallbacks = cfg.ai.fallbacks && models::claude_supports_fallbacks(&profile.model);
     let fast = cfg.ai.fast_mode && models::claude_supports_fast(&profile.model);
@@ -182,6 +269,8 @@ async fn stream_claude(
             files: &req.files,
             files_intro: &req.files_intro,
             code_execution: req.code_execution,
+            offer_search: web.offer,
+            web_results: web.results,
             resumed: &resumed,
             container: container.as_deref(),
         });
@@ -206,7 +295,7 @@ async fn stream_claude(
         while let Some(chunk) = bytes.next().await {
             let chunk = chunk.map_err(|e| format!("The answer stream broke off: {e}"))?;
             for ev in parser.push(&chunk) {
-                if req.code_execution {
+                if req.code_execution || web.offer {
                     acc.push(&ev.data);
                 }
                 match claude::decode_event(&ev.event, &ev.data) {
@@ -224,7 +313,7 @@ async fn stream_claude(
             }
         }
         if stop != "pause_turn" {
-            return Ok(AiResult { text, stop });
+            return Ok(Turn { text, stop, searches: acc.searches(), no_tools: false });
         }
         // Send the paused turn back unchanged; the server carries on.
         resumed.extend(acc.replay());
@@ -236,7 +325,7 @@ async fn stream_claude(
             on_event(AiEvent::Text("\n\n".into()));
         }
     }
-    Ok(AiResult { text, stop: "pause_turn".into() })
+    Ok(Turn { text, stop: "pause_turn".into(), ..Turn::default() })
 }
 
 /// The key for an OpenAI-style provider: a `[[models]]` variable, the key
@@ -271,8 +360,9 @@ async fn stream_openai(
     secrets: &Secrets,
     system: &str,
     req: &AiRequest,
+    web: Web<'_>,
     on_event: &mut (dyn FnMut(AiEvent) + Send),
-) -> Result<AiResult, String> {
+) -> Result<Turn, String> {
     let base = profile.base_url(&cfg.providers);
     if base.is_empty() {
         return Err("No server URL for this model. Set [providers] custom_url (or base_url in its [[models]] entry).".into());
@@ -289,6 +379,8 @@ async fn stream_openai(
         model: &profile.model,
         max_tokens: cfg.ai.max_tokens,
         completion_tokens_field: profile.provider == Provider::Openai,
+        offer_search: web.offer,
+        web_results: web.results,
         system,
         history: &req.history,
         user_text: &req.user_text,
@@ -321,6 +413,9 @@ async fn stream_openai(
             body["max_tokens"] = serde_json::json!(most);
             continue;
         }
+        if web.offer && openai::refuses_tools(status.as_u16(), &t) {
+            return Ok(Turn { no_tools: true, ..Turn::default() });
+        }
         let detail: String = t.chars().take(300).collect();
         if out_of_credit(status.as_u16(), &t) {
             return Err(format!("Your {} account is out of credit. Add credit there, or pick another model.", profile.provider.label()));
@@ -348,18 +443,24 @@ async fn stream_openai(
     };
     on_event(AiEvent::Model(format!("{} · {}", profile.provider.label(), profile.model)));
     let mut parser = SseParser::new();
+    let mut calls = openai::ToolCalls::default();
     let mut text = String::new();
     let mut stop = String::from("end_turn");
     let mut bytes = resp.bytes_stream();
     'outer: while let Some(chunk) = bytes.next().await {
         let chunk = chunk.map_err(|e| format!("The answer stream broke off: {e}"))?;
         for ev in parser.push(&chunk) {
+            calls.push(&ev.data);
             match openai::decode_data(&ev.data) {
                 Ok(Some(t)) => {
                     text.push_str(&t);
                     on_event(AiEvent::Text(t));
                 }
                 Ok(None) => {}
+                // Groq notices only now that a tool call came out garbled.
+                Err(reason) if web.offer && text.is_empty() && reason.starts_with("error: ") && openai::refuses_tools(400, &reason) => {
+                    return Ok(Turn { no_tools: true, ..Turn::default() });
+                }
                 Err(reason) if reason.starts_with("error: ") => return Err(reason[7..].to_string()),
                 Err(reason) => {
                     stop = reason;
@@ -371,7 +472,7 @@ async fn stream_openai(
     if shortened && stop == "max_tokens" {
         stop = "plan_limit".into();
     }
-    Ok(AiResult { text, stop })
+    Ok(Turn { text, stop, searches: calls.queries(), no_tools: false })
 }
 
 /// Uploads a file to the Claude Files API for code execution. It expires
@@ -547,8 +648,76 @@ mod tests {
         assert_eq!(server.join().unwrap(), [cfg.ai.max_tokens as u64, 1000, 1000]);
     }
 
+    /// A server on this computer that gives these replies in turn. Returns
+    /// its address and the JSON bodies it was sent.
+    fn replies(list: Vec<(&'static str, String)>) -> (String, std::thread::JoinHandle<Vec<serde_json::Value>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            list.into_iter()
+                .map(|(status, body)| {
+                    let (mut s, _) = listener.accept().unwrap();
+                    let got = read_request(&mut s);
+                    write!(s, "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
+                    serde_json::from_str(got.split_once("\r\n\r\n").unwrap().1).unwrap()
+                })
+                .collect()
+        });
+        (url, server)
+    }
+
+    fn says(text: &str) -> String {
+        format!("data: {}\n\ndata: [DONE]\n\n", serde_json::json!({"choices": [{"delta": {"content": text}}]}))
+    }
+
+    async fn asked_on_the_web(model: String, search: String) -> (AiResult, Vec<String>) {
+        let mut cfg = Config::default();
+        cfg.providers.custom_url = model;
+        cfg.assistant.web_search_url = search;
+        let profile = omarchly_core::models::resolve(&cfg, "custom:m").unwrap();
+        let (secrets, creds) = (Secrets::default(), Mutex::new(CredentialCache::default()));
+        let mut searched = Vec::new();
+        let req = AiRequest { web: true, ..request("SYS", "Which Airflow is newest?", true) };
+        let r = stream(&http_client(), &cfg, &profile, &secrets, &creds, &req, &mut |ev| {
+            if let AiEvent::Search(q) = ev {
+                searched.push(q);
+            }
+        })
+        .await
+        .unwrap();
+        (r, searched)
+    }
+
+    #[tokio::test]
+    async fn searches_the_web_and_answers_from_it() {
+        let call = serde_json::json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "a", "function": {"name": "web_search", "arguments": "{\"query\":\"newest Airflow\"}"}}]}, "finish_reason": "tool_calls"}]});
+        let (model, asked) = replies(vec![("200 OK", format!("data: {call}\n\n")), ("200 OK", says("It's 3.4.1."))]);
+        let page = serde_json::json!({"result": {"content": [{"type": "text", "text": "Title: Releases\nURL: https://airflow.example/r\nHighlights:\nAirflow 3.4.1 is out."}]}});
+        let (search, looked_up) = replies(vec![("200 OK", page.to_string())]);
+        let (r, searched) = asked_on_the_web(model, search).await;
+        assert_eq!(r.text, "It's 3.4.1.\n\nSearched the web: [airflow.example](https://airflow.example/r)");
+        assert_eq!(searched, ["newest Airflow"]);
+        let asked = asked.join().unwrap();
+        assert!(asked[0]["messages"][0]["content"].as_str().unwrap().contains("web_search tool"));
+        assert!(asked[1]["messages"][1]["content"].as_str().unwrap().contains("Airflow 3.4.1 is out."));
+        // Only the query goes to the search service.
+        assert_eq!(looked_up.join().unwrap()[0]["params"]["arguments"]["query"], "newest Airflow");
+    }
+
+    #[tokio::test]
+    async fn a_model_without_tools_still_answers() {
+        let refusal = r#"{"error":{"message":"m does not support tools"}}"#.to_string();
+        let (model, asked) = replies(vec![("400 Bad Request", refusal), ("200 OK", says("Not sure."))]);
+        let (r, searched) = asked_on_the_web(model, "http://127.0.0.1:9".into()).await;
+        assert_eq!((r.text.as_str(), searched.len()), ("Not sure.", 0));
+        let asked = asked.join().unwrap();
+        assert!(asked[1].get("tools").is_none());
+        let system = asked[1]["messages"][0]["content"].as_str().unwrap();
+        assert!(system.starts_with("SYS") && system.contains(humanize::PROMPT) && !system.contains("web_search"));
+    }
+
     fn request(system: &str, user: &str, humanize: bool) -> AiRequest {
-        AiRequest { system: system.into(), history: Vec::new(), user_text: user.into(), image: None, effort: "low".into(), files: Vec::new(), files_intro: String::new(), code_execution: false, humanize }
+        AiRequest { system: system.into(), history: Vec::new(), user_text: user.into(), image: None, effort: "low".into(), files: Vec::new(), files_intro: String::new(), code_execution: false, humanize, web: false }
     }
 
     async fn ask_once(pieces: &[&str], drop: bool, humanize: bool) -> (Result<AiResult, String>, String, String) {

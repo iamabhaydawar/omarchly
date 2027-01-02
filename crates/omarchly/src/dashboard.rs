@@ -168,6 +168,7 @@ pub struct Dashboard {
     // home
     start_btn: gtk::Button,
     home_visible: gtk::Switch,
+    home_web: gtk::Switch,
     meetings_box: gtk::Box,
     /// The meeting page, rebuilt for each meeting.
     mv_box: gtk::Box,
@@ -221,6 +222,7 @@ pub struct Dashboard {
     g_login: gtk::Switch,
     g_auto: gtk::Switch,
     g_humanize: gtk::Switch,
+    g_web: gtk::Switch,
     g_idle: gtk::SpinButton,
 
     // calendar
@@ -529,6 +531,7 @@ impl Dashboard {
             toast_gen: Rc::new(Cell::new(0)),
             start_btn: gtk::Button::with_label("Start session"),
             home_visible: switch(),
+            home_web: switch(),
             meetings_box: gtk::Box::new(gtk::Orientation::Vertical, 6),
             mv_box: gtk::Box::new(gtk::Orientation::Vertical, 12),
             p_accounts: gtk::Box::new(gtk::Orientation::Vertical, 6),
@@ -572,6 +575,7 @@ impl Dashboard {
             g_login: switch(),
             g_auto: switch(),
             g_humanize: switch(),
+            g_web: switch(),
             g_idle: spin(0.0, 240.0),
             c_url: key(),
             c_g_status: wrapped("", &["muted"]),
@@ -878,6 +882,12 @@ impl Dashboard {
         vis.append(&self.home_visible);
         vis.set_valign(gtk::Align::Center);
         vis.set_tooltip_text(Some("On: Omarchly shows in screenshots, recordings and screen shares. Off (undetectable): it's a black box there."));
+        let web = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        web.add_css_class("card");
+        web.append(&icon_text("\u{f0ac}", "Web search"));
+        web.append(&self.home_web);
+        web.set_valign(gtk::Align::Center);
+        web.set_tooltip_text(Some("On: every model looks things up on the internet when a question needs it. Only the search words are sent, to Exa or Parallel. Off: models answer from what they know."));
         let space = gtk::Box::new(gtk::Orientation::Horizontal, 0);
         space.set_hexpand(true);
         self.start_btn.add_css_class("primary");
@@ -886,6 +896,7 @@ impl Dashboard {
         top.append(&title);
         top.append(&refresh);
         top.append(&vis);
+        top.append(&web);
         top.append(&space);
         top.append(&self.start_btn);
         hero.append(&top);
@@ -922,6 +933,8 @@ impl Dashboard {
         });
         let d = self.clone();
         self.home_visible.connect_active_notify(move |s| d.save(vec![("privacy", "hide_from_screen_share", (!s.is_active()).to_string())]));
+        let d = self.clone();
+        self.home_web.connect_active_notify(move |s| d.save(vec![("assistant", "web_search", s.is_active().to_string())]));
         let d = self.clone();
         self.search.connect_search_changed(move |_| d.render_sessions());
         let d = self.clone();
@@ -1241,6 +1254,7 @@ impl Dashboard {
         c.append(&self.g_update);
         c.append(&setting_row("\u{f06e}", "Detectable", "On: Omarchly shows in screenshots, recordings and screen shares. Off (undetectable): it's drawn as a black box there, like a banking app.", &self.g_visible));
         c.append(&setting_row("\u{f075}", "Chat outside sessions", "Ask and Assist work even when no session is running.", &self.g_chat));
+        c.append(&setting_row("\u{f0ac}", "Web search", "Every model looks things up on the internet when a question needs it. Only the search words leave your computer, to Exa (or Parallel when Exa fails).", &self.g_web));
         c.append(&setting_row("\u{f007}", "Humanize answers", "Every model's answers sound like a person talking: plain words, no em dashes, no stock AI phrases. Code, links and quotes stay exact.", &self.g_humanize));
         c.append(&setting_row("\u{f042}", "Color theme", "Follow your Omarchy theme, or always dark or light.", &self.g_theme));
 
@@ -1276,6 +1290,8 @@ impl Dashboard {
         self.g_chat.connect_active_notify(move |s| d.save(vec![("assistant", "chat_outside_sessions", s.is_active().to_string())]));
         let d = self.clone();
         self.g_humanize.connect_active_notify(move |s| d.save(vec![("assistant", "humanize", s.is_active().to_string())]));
+        let d = self.clone();
+        self.g_web.connect_active_notify(move |s| d.save(vec![("assistant", "web_search", s.is_active().to_string())]));
         let d = self.clone();
         self.g_theme.connect_selected_notify(move |dd| {
             let v = THEMES.get(dd.selected() as usize).map(|t| t.0).unwrap_or("omarchy");
@@ -1877,6 +1893,8 @@ impl Dashboard {
         self.g_login.set_active(!paths::no_autostart_file().exists());
         self.g_auto.set_active(cfg.assistant.auto_assist);
         self.g_humanize.set_active(cfg.assistant.humanize);
+        self.g_web.set_active(cfg.assistant.web_search);
+        self.home_web.set_active(cfg.assistant.web_search);
         self.g_idle.set_value(cfg.assistant.end_after_idle_mins as f64);
         self.c_remind.set_value(cfg.calendar.remind_minutes as f64);
         self.c_days.set_value(cfg.calendar.days_ahead.max(1) as f64);

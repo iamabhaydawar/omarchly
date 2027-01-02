@@ -1030,7 +1030,7 @@ impl Engine {
             if self.cfg.assistant.answer_language.trim().is_empty() { String::new() } else { format!("\nWrite in {}.", self.cfg.assistant.answer_language.trim()) }
         );
         let user_text = omarchly_core::meetings::brief_request(&m, &when, &me, &history.join("\n"));
-        let req = AiRequest { system, history: Vec::new(), user_text, image: None, effort: "low".into(), files: Vec::new(), files_intro: String::new(), code_execution: false, humanize: self.cfg.assistant.humanize };
+        let req = AiRequest { system, history: Vec::new(), user_text, image: None, effort: "low".into(), files: Vec::new(), files_intro: String::new(), code_execution: false, humanize: self.cfg.assistant.humanize, web: false };
         let (client, cfg, secrets, creds, ui, tx) = (self.client.clone(), self.cfg.clone(), self.secrets.clone(), self.creds.clone(), self.ui.clone(), self.side_tx.clone());
         tokio::spawn(async move {
             let mut text = String::new();
@@ -1602,6 +1602,7 @@ impl Engine {
             files_intro: String::new(),
             code_execution: false,
             humanize: self.cfg.assistant.humanize,
+            web: false,
         };
         if let Some(h) = self.history_answer.take() {
             h.abort();
@@ -1902,7 +1903,7 @@ impl Engine {
         };
         // A title is a label with a set format, not something to say.
         let humanize = self.cfg.assistant.humanize && kind != SessionAsk::Title;
-        let req = AiRequest { system, history: Vec::new(), user_text, image: None, effort, files: Vec::new(), files_intro: String::new(), code_execution: false, humanize };
+        let req = AiRequest { system, history: Vec::new(), user_text, image: None, effort, files: Vec::new(), files_intro: String::new(), code_execution: false, humanize, web: false };
         let (client, cfg, secrets, creds, ui) = (self.client.clone(), self.cfg.clone(), self.secrets.clone(), self.creds.clone(), self.ui.clone());
         tokio::spawn(async move {
             let label = kind.label().to_string();
@@ -2040,6 +2041,8 @@ impl AnswerJob {
             files_intro: self.files_intro.clone(),
             code_execution: self.code_execution,
             humanize: self.cfg.assistant.humanize,
+            // Notes, recaps and follow-ups come from what was said.
+            web: self.cfg.assistant.web_search && matches!(self.action, Action::Assist | Action::Say | Action::Ask(_)),
         };
         // A dropped connection before any text arrived is tried again (twice,
         // a few seconds apart), as the network comes back.
@@ -2048,22 +2051,26 @@ impl AnswerJob {
             let got_text = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let ui = self.ui.clone();
             let got = got_text.clone();
-            let mut running_code = false;
+            let mut busy = false;
             let mut on_event = move |ev: AiEvent| {
                 let msg = match ev {
                     AiEvent::Model(m) => UiEvent::AnswerModel(m),
                     AiEvent::Text(t) => {
                         got.store(true, std::sync::atomic::Ordering::Relaxed);
-                        if running_code {
-                            running_code = false;
+                        if busy {
+                            busy = false;
                             let _ = ui.try_send(UiEvent::Busy(None));
                         }
                         UiEvent::AnswerText(t)
                     }
                     AiEvent::Fallback { from, to } => UiEvent::AnswerFallback { from, to },
                     AiEvent::Tool => {
-                        running_code = true;
+                        busy = true;
                         UiEvent::Busy(Some("running code on your data…".into()))
+                    }
+                    AiEvent::Search(q) => {
+                        busy = true;
+                        UiEvent::Busy(Some(format!("searching the web: {q}")))
                     }
                 };
                 let _ = ui.try_send(msg);

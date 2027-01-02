@@ -30,6 +30,7 @@ pub mod theme;
 pub mod transcript;
 pub mod tray;
 pub mod vad;
+pub mod websearch;
 
 /// The GApplication id, Wayland app id and desktop-file name.
 pub const APP_ID: &str = "dev.omarchly.Omarchly";
