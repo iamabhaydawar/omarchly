@@ -547,6 +547,7 @@ impl Ui {
         answer_meta.set_hexpand(true);
         answer_meta.set_ellipsize(gtk::pango::EllipsizeMode::End);
         let stop_btn = button("Stop", "Stop this answer");
+        stop_btn.set_visible(false);
         let copy_btn = button("Copy", "Copy the answer as Markdown");
         let close_btn = button("✕", "Close the answer");
         close_btn.add_css_class("icon");
