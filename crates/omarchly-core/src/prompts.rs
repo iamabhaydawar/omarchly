@@ -12,20 +12,9 @@ pub struct Mode {
     pub notes: Vec<NoteSection>,
 }
 
-const BASE: &str = "You are Omarchly, a real-time assistant that lives in a small overlay on the user's Linux desktop. \
-The user glances at you while they are busy: in a call, in class, reading, or working on something on screen.
-
-How to answer:
-- Lead with the answer itself in one to three short sentences or bullets. Details, if any, come after.
-- When the user needs something to say, write it in the first person, ready to say aloud, natural and brief.
-- When the screen shows a problem (code, a question, an error, a form, a chart), work on that problem directly.
-- For code, give complete, correct code in fenced blocks with the language named, then one line on the approach.
-- Use Markdown sparingly: short paragraphs, bullets, bold for the one key term. No preamble, no sign-off.
-- If the conversation or screen is ambiguous, answer the most likely need and say what you assumed in a few words.
-- Never invent facts about the user, their company or the people in the call. Say when you are unsure.
-
-The conversation transcript (if any) is machine transcription: \"You\" is the user's microphone and \"Them\" is the \
-other participants (the computer's audio output). Expect transcription errors and fix them silently when the meaning is clear.";
+/// The base instructions, for every mode: system_prompt.md at the top of the
+/// repository, built into the app.
+const BASE: &str = include_str!("../../../system_prompt.md");
 
 /// Comes last in the system prompt: models that ignore a rule in a list
 /// follow it here, with an example.
@@ -281,8 +270,13 @@ pub fn fit_docs(docs: Vec<ContextDoc>, query: &Query) -> Vec<ContextDoc> {
         .collect()
 }
 
+/// Which model is answering, since none knows its own name for certain.
+pub fn running_on(model: &str) -> String {
+    format!("\n\nThe model in use: {}.", model.trim())
+}
+
 pub fn system_prompt(mode: &Mode, personality: &Personality, context: &[ContextDoc], answer_language: &str, about: &str) -> String {
-    let mut s = String::from(BASE);
+    let mut s = String::from(BASE.trim());
     if !about.trim().is_empty() {
         s.push_str("\n\n");
         s.push_str(about.trim());
@@ -479,6 +473,18 @@ mod tests {
     }
 
     #[test]
+    fn every_mode_starts_with_the_prompt_file() {
+        for mode in builtin_modes() {
+            let s = system_prompt(&mode, &find_personality("default", &[]), &[], "", "");
+            assert!(s.starts_with("# Omarchly\n\nYou are Omarchly,"), "{}", mode.name);
+            assert!(s.contains(&format!("Current mode: {}.", mode.label)));
+            assert!(s.ends_with(NO_GUESSES), "last, where models follow it");
+        }
+        assert!(!BASE.contains("Draft"));
+        assert!(BASE.len() < 6_000, "it goes with every request: {}", BASE.len());
+    }
+
+    #[test]
     fn live_answers_are_for_meetings() {
         let live = Action::Live("When does the \"new\" pricing start?".into());
         let m = user_message(&live, "[00:01] Them: When does the new pricing start?", false, &[]);
@@ -516,7 +522,7 @@ mod tests {
     fn context_is_capped() {
         let mode = find_mode("general", &[]);
         let docs = vec![ContextDoc { name: "big".into(), text: "x".repeat(MAX_CONTEXT_CHARS * 2) }];
-        assert!(system_prompt(&mode, &find_personality("default", &[]), &docs, "", "").len() < MAX_CONTEXT_CHARS + 4000);
+        assert!(system_prompt(&mode, &find_personality("default", &[]), &docs, "", "").len() < BASE.len() + MAX_CONTEXT_CHARS + 2000);
     }
 
     #[test]

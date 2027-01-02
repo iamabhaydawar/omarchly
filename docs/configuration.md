@@ -20,6 +20,8 @@
 - `[[modes]]`: your own modes, each with its own prompt. Modes made in the dashboard live in `~/.config/omarchly/modes/<name>/` (`mode.toml` plus a `files/` folder).
 - `[[models]]`: your own named models.
 
+Omarchly's own instructions to the model are in [system_prompt.md](../system_prompt.md), built into the app: to change them, edit the file and run `./install.sh --no-deps`. Modes, answer styles and the notes below are added to them and need no rebuild.
+
 Notes in `~/.config/omarchly/context/*.md` (your role, a product sheet, an agenda) are added to every prompt. Sessions are saved in `~/.local/share/omarchly/sessions/` as Markdown plus a JSON copy the dashboard reads. Keys saved from Settings go in `~/.config/omarchly/secrets.toml` (mode 600).
 
 ---

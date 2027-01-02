@@ -7,6 +7,7 @@ crates/omarchly-core   pure Rust, unit-tested anywhere: config, theme→CSS, spe
                        iCalendar parsing with recurrence, Google sign-in (PKCE) and Calendar API
                        events, keybinds, CLI, hyprctl, mock interviews (practice.rs), application
                        log (applog.rs), tray menu (tray.rs), email drafts (mail.rs), the Humanizer (humanize.rs)
+system_prompt.md       the base instructions sent to the model in every mode, built into the app
 crates/omarchly        the app: GTK4 overlay (ui.rs), dashboard (dashboard.rs), tokio engine (engine.rs), PipeWire capture,
                        interview practice (engine/practice.rs, dashboard/practice.rs),
                        Whisper client, Claude streaming over HTTPS, grim screenshots, Hyprland

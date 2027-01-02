@@ -1467,7 +1467,7 @@ impl Engine {
         let lately = self.history.last().map(|t| t.text.chars().take(1_000).collect::<String>()).unwrap_or_default();
         let query = Query::new(asked, &format!("{lately}\n{}", self.transcript.excerpt(3_000)));
         let docs = prompts::fit_docs(paths::load_context_docs(), &query);
-        let system = prompts::system_prompt(&mode, &personality, &docs, &self.cfg.assistant.answer_language, &about);
+        let system = prompts::system_prompt(&mode, &personality, &docs, &self.cfg.assistant.answer_language, &(about + &prompts::running_on(&profile.label)));
         let notes_sections = mode.notes.clone();
         let max_chars = if matches!(action, Action::Notes) { 400_000 } else { self.cfg.assistant.transcript_chars.max(500) };
         let excerpt = self.transcript.excerpt(max_chars);
