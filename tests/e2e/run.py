@@ -339,6 +339,31 @@ def switching_back_and_forth_loses_nothing(world):
         assert len(old["exchanges"]) == 1, "the answer is gone"
 
 
+def earlier_answers_scroll_back(world):
+    with world() as w:
+        status = lambda: json.loads(w.do("status"))
+        for n in range(1, 13):
+            w.do("ask", f"Question number {n}?")
+            wait_for("the answer", lambda: status()["answers"] == n and not status()["answering"])
+        assert status()["answers_showing"] == 1
+        assert "number 11?" not in w.ui("tree")
+        w.do("scroll", "up")
+        wait_for("earlier answers", lambda: "number 11?" in w.ui("tree"))
+        assert "number 1?" not in w.ui("tree"), "all drawn at once"
+        w.ui("click", "↑ 1 earlier answer")
+        wait_for("the first one", lambda: "number 1?" in w.ui("tree"))
+        assert status()["answers_showing"] == 12
+        w.ui("click", "↓ Latest")
+        wait_for("the newest alone", lambda: status()["answers_showing"] == 1)
+        w.do("clear")
+        wait_for("an empty session", lambda: status()["answers"] == 0)
+        w.do("resume")
+        wait_for("its answers back", lambda: status()["answers"] == 12)
+        assert "number 12?" in w.ui("tree")
+        problems = [l for l in (w.dir / "app.log").read_text().splitlines() if re.search(r"CRITICAL|panicked", l)]
+        assert not problems, "\n".join(problems[:5])
+
+
 def deleted_session_stays_deleted(world):
     with world(delay=2.5) as w:
         w.do("dashboard", "privacy")

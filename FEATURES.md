@@ -43,6 +43,7 @@ Omarchly is an independent project and isn't affiliated with Cluely. It contains
 | Control bar above the panel | ✅ | a pill like Cluely's: the logo opens the dashboard, Hide folds the panel away leaving the pill (then Show), and the session button starts or stops a session |
 | Move overlay, Ctrl+arrows | ✅ | Ctrl+arrows inside, `omarchly move up/down/left/right`, or drag it by its bar with the mouse (SUPER+mouse anywhere on it when detectable). The dashboard drags by any empty space |
 | Scroll answer, Ctrl+Shift+Up/Down | ✅ | the same keys inside, `omarchly scroll up/down` |
+| Scroll back to earlier answers | ✅ | scroll up past the top of an answer: every earlier question and answer of the session, each with its own Copy; **↓ Latest** goes back. A resumed session brings its answers along |
 | Mic + system-audio transcript | ✅ | PipeWire: mic as "You", default output monitor as "Them"; speech detection, Whisper (Groq, OpenAI, any compatible server, or local whisper.cpp), or the optional [offline helper](docs/offline.md), which can also take over when the online service fails |
 | Live transcript in the overlay | ✅ | the last three lines, with mic/call level meters; the transcript button or Ctrl+T shows all of it with times |
 | Pause and resume audio | ✅ | the pause button on the pill, Ctrl+P, `omarchly pause`; the session stays open and never idles out |

@@ -104,6 +104,8 @@ Paste a Groq key in Settings (⚙ → Keys → Groq → Save), or `export GROQ_A
 | during a session, click pause on the pill (or Ctrl+P in the overlay), talk, then click it again | the status says paused and nothing is transcribed; afterwards new lines carry on in the same session and the clock doesn't start over |
 | click the transcript button (or Ctrl+T) after ten or more lines | every line with its time, scrolled to the end; new lines keep it at the end unless you scroll up; ✕ goes back to the last three and to the answer that was open |
 | set Settings > General > Advanced > end idle sessions to 1 minute, start a session in silence | after a minute "Are you still there?" counts down from 1:00; **Keep going** cancels it; left alone, the session ends and is saved |
+| ask three questions, then scroll up over the answer | the earlier questions and answers appear above it, without a jump; **↓ Latest** goes back, a new question shows only its answer, and it works while an answer is being written |
+| close the answer with ✕, then scroll up over the panel | the answer is back |
 | disconnect from the network, ask a question | the status says it's trying again (2 s, then 6 s), then an error with **Try again** and the question back in the box; reconnect and Try again answers it |
 | press **Stop** while it says it's trying again | the status clears |
 

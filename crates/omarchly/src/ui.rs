@@ -22,6 +22,9 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
+mod answers;
+use answers::{Answers, Asked};
+
 const TRANSCRIPT_LINES: usize = 3;
 
 // Nerd Font glyphs (the Font Awesome range), which Omarchy's monospace
@@ -164,7 +167,9 @@ pub struct Ui {
     answer_rev: gtk::Revealer,
     answer_title: gtk::Label,
     answer_meta: gtk::Label,
+    /// The newest answer. The ones before it are in `answers`.
     answer_body: gtk::Box,
+    answers: Answers,
     /// "Viewed screen": the screenshot the answer looked at, small, and
     /// large under it once clicked. Kept in memory only.
     shot_btn: gtk::Button,
@@ -554,14 +559,13 @@ impl Ui {
         header.append(&answer_title);
         header.append(&answer_meta);
         header.append(&stop_btn);
-        header.append(&copy_btn);
-        header.append(&close_btn);
         let answer_body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let answer_list = gtk::Box::new(gtk::Orientation::Vertical, 6);
         let answer_scroll = gtk::ScrolledWindow::builder()
             .hscrollbar_policy(gtk::PolicyType::Never)
             .propagate_natural_height(true)
             .max_content_height(config.ui.max_answer_height)
-            .child(&answer_body)
+            .child(&answer_list)
             .build();
         let shot_thumb = gtk::Picture::new();
         let shot_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -578,6 +582,10 @@ impl Ui {
         shot_box.add_css_class("shot");
         shot_box.append(&shot_btn);
         shot_box.append(&shot_rev);
+        let answers = Answers::new(&answer_list, &answer_body, &copy_btn, &shot_box);
+        header.append(answers.latest_button());
+        header.append(&copy_btn);
+        header.append(&close_btn);
         answer_box.append(&header);
         answer_box.append(&shot_box);
         answer_box.append(&answer_scroll);
@@ -680,6 +688,7 @@ impl Ui {
             answer_title,
             answer_meta,
             answer_body,
+            answers,
             shot_btn,
             shot_thumb,
             shot_rev,
@@ -865,7 +874,9 @@ impl Ui {
         close_btn.connect_clicked(move |_| {
             u.answer_rev.set_reveal_child(false);
             u.clear_shot();
+            u.newest_only();
         });
+        ui.wire_answers();
         let u = ui.clone();
         ui.shot_btn.connect_clicked(move |_| u.shot_rev.set_reveal_child(!u.shot_rev.reveals_child()));
 
@@ -1967,8 +1978,12 @@ impl Ui {
         }
     }
 
-    fn scroll(&self, dir: Direction) {
-        let adj = if self.full_transcript.get() { self.transcript_scroll.vadjustment() } else { self.answer_scroll.vadjustment() };
+    fn scroll(self: &Rc<Self>, dir: Direction) {
+        let full = self.full_transcript.get();
+        if !full && dir == Direction::Up && self.scroll_back((self.answer_scroll.vadjustment().page_size() * 0.8).max(200.0)) {
+            return;
+        }
+        let adj = if full { self.transcript_scroll.vadjustment() } else { self.answer_scroll.vadjustment() };
         let step = adj.page_size() * 0.8;
         let v = match dir {
             Direction::Up => adj.value() - step,
@@ -2310,8 +2325,9 @@ impl Ui {
                 }
                 self.idle_rev.set_reveal_child(left.is_some() && !self.collapsed.get());
             }
-            UiEvent::SessionLoaded { lines, elapsed_ms, title } => {
+            UiEvent::SessionLoaded { lines, exchanges, elapsed_ms, title } => {
                 self.reset_session(lines);
+                self.load_answers(exchanges);
                 {
                     let mut st = self.state.borrow_mut();
                     st.session_start = Instant::now().checked_sub(Duration::from_millis(elapsed_ms)).unwrap_or_else(Instant::now);
@@ -2389,15 +2405,13 @@ impl Ui {
                     let mut st = self.state.borrow_mut();
                     st.draft = again;
                     st.answering = true;
-                    st.answer_text.clear();
                     st.rendered.clear();
                 }
+                self.next_answer(Asked { title, question: request, model: String::new() });
                 while let Some(child) = self.answer_body.first_child() {
                     self.answer_body.remove(&child);
                 }
                 self.clear_shot();
-                self.answer_title.set_text(&title);
-                self.answer_meta.set_text(&request.replace('\n', " "));
                 self.stop_btn.set_visible(true);
                 let placeholder = label("…", &["answer-meta"]);
                 self.answer_body.append(&placeholder);
@@ -2405,11 +2419,7 @@ impl Ui {
                 self.show();
             }
             UiEvent::AnswerScreen(jpeg) => self.set_shot(jpeg),
-            UiEvent::AnswerModel(m) => {
-                let base = self.answer_meta.text().to_string();
-                let base = base.split("  ·  ").next().unwrap_or("").to_string();
-                self.answer_meta.set_text(&format!("{base}  ·  {m}"));
-            }
+            UiEvent::AnswerModel(m) => self.answered_by(m),
             UiEvent::AnswerFallback { from, to } => {
                 self.notify(&format!("Switched from {from} to {to} for this answer."), false);
             }
@@ -2537,7 +2547,7 @@ impl Ui {
     }
 
     /// Empties the overlay for another session, with its lines if it has any.
-    fn reset_session(&self, lines: Vec<Utterance>) {
+    fn reset_session(self: &Rc<Self>, lines: Vec<Utterance>) {
         self.set_full_transcript(false);
         let show = !lines.is_empty();
         let listening = {
@@ -2555,6 +2565,7 @@ impl Ui {
             self.answer_body.remove(&child);
         }
         self.clear_shot();
+        self.forget_answers();
         self.answer_rev.set_reveal_child(false);
         self.transcript_btn.set_visible(show);
         self.transcript_rev.set_reveal_child(show || listening);
@@ -2731,6 +2742,7 @@ impl Ui {
             }
             Command::Status => {
                 let st = self.state.borrow();
+                let (answers, answers_showing) = self.answer_count(!st.answer_text.trim().is_empty());
                 let status = serde_json::json!({
                     "running": true,
                     "visible": self.win().is_visible(),
@@ -2741,6 +2753,8 @@ impl Ui {
                     "listening": st.listening,
                     "paused": st.paused,
                     "answering": st.answering,
+                    "answers": answers,
+                    "answers_showing": answers_showing,
                     "dictating": self.voice_active.get(),
                     "mode": st.mode,
                     "reasoning": st.reasoning,

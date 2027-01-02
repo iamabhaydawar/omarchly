@@ -349,6 +349,9 @@ window.omarchly-window, window.omarchly-across {{ background: transparent; box-s
 .idle .idle-title {{ font-weight: 700; color: {yellow}; }}
 .answer-title {{ font-weight: 700; color: {accent}; font-size: {title}px; }}
 .answer-meta {{ color: {muted}; font-size: {small}px; }}
+.answer .turn {{ padding-bottom: {gap}px; margin-bottom: {gap}px; border-bottom: 1px solid {line}; }}
+.answer .turn-question {{ font-weight: 700; color: {accent}; }}
+.answer button.more {{ color: {muted}; font-size: {small}px; }}
 .answer .shot picture {{ border: 1px solid {line}; }}
 .answer .shot label {{ color: {muted}; font-size: {small}px; }}
 .ask {{

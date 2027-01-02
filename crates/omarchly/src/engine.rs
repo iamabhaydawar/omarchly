@@ -166,8 +166,9 @@ pub enum UiEvent {
     /// "Are you still there?": the session ends in this many seconds.
     /// None: the warning is over.
     IdleWarning(Option<u64>),
-    /// A saved session was picked back up: its lines, and how long it ran.
-    SessionLoaded { lines: Vec<Utterance>, elapsed_ms: u64, title: String },
+    /// A saved session was picked back up: its lines and answers, and how
+    /// long it ran.
+    SessionLoaded { lines: Vec<Utterance>, exchanges: Vec<Exchange>, elapsed_ms: u64, title: String },
     /// The answer to a question across sessions; `sources` are (id, title)
     /// of the sessions it was given in full.
     HistoryReply { text: String, done: bool, error: Option<String>, sources: Vec<(String, String)> },
@@ -1560,7 +1561,7 @@ impl Engine {
             }
         }
         self.dirty = false;
-        self.send(UiEvent::SessionLoaded { lines: rec.transcript.clone(), elapsed_ms: ran.as_millis() as u64, title: rec.display_title() });
+        self.send(UiEvent::SessionLoaded { lines: rec.transcript.clone(), exchanges: rec.exchanges.clone(), elapsed_ms: ran.as_millis() as u64, title: rec.display_title() });
         self.start_listening();
     }
 
