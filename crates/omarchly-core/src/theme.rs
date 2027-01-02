@@ -425,6 +425,7 @@ popover > contents {{
 }}
 popover > contents button.flat {{ background-image: none; background-color: transparent; border-color: transparent; border-radius: {small_radius}px; }}
 popover > contents button.flat:hover {{ background-image: none; background-color: {h_fill}; }}
+popover listview {{ background: transparent; }}
 popover.menu listview > row {{ padding: {pad_y}px {pad_x}px; border-radius: {small_radius}px; color: {fg}; }}
 popover.menu listview > row:hover {{ background-image: none; background-color: {h_fill}; }}
 popover.menu listview > row:selected {{ background-image: none; background-color: {s_fill}; color: {accent}; font-weight: 700; }}
