@@ -10,8 +10,10 @@ The installer:
 - installs missing packages (`gtk4 gtk4-layer-shell pkgconf base-devel openssl grim slurp libpulse xdg-utils poppler libnotify git`, and `rust` if there's no `cargo`; building needs Rust 1.95 or later);
 - builds a release binary into `~/.local/bin/omarchly` and adds a desktop entry;
 - copies [omarchy/omarchly.lua](../omarchy/omarchly.lua) to `~/.config/hypr/`, loads it from `hyprland.lua` and reloads Hyprland;
-- remembers the checkout's path so the dashboard can check for updates;
+- remembers the checkout's path so the dashboard can update Omarchly;
 - starts Omarchly hidden and runs `omarchly doctor`.
+
+To update, use Settings > General > Check for updates in the dashboard, or run `git pull && ./install.sh` in this folder.
 
 `./uninstall.sh` removes it again (`--purge` also deletes settings and sessions).
 

@@ -21,6 +21,7 @@ mod screenshot;
 mod stt;
 mod tray;
 mod ui;
+mod updates;
 
 use gtk::glib::{self, ExitCode};
 use gtk::prelude::*;

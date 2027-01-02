@@ -5,6 +5,7 @@ mod practice;
 
 use crate::engine::{EngineCmd, SessionAsk};
 use crate::ui::{markdown_box, open_path};
+use crate::updates::{self, Found};
 use crate::{hyprland, paths};
 use gtk::glib;
 use gtk::prelude::*;
@@ -1210,7 +1211,7 @@ impl Dashboard {
         let (scroll, c) = page("General", "How Omarchly works for you.");
         let version = gtk::Box::new(gtk::Orientation::Vertical, 2);
         version.append(&self.g_update_btn);
-        c.append(&setting_row("\u{f019}", &format!("Omarchly {}", env!("CARGO_PKG_VERSION")), "Checks the folder you installed from for new commits.", &version));
+        c.append(&setting_row("\u{f019}", &format!("Omarchly {}", updates::version()), "Looks for a newer version on GitHub and installs it.", &version));
         c.append(&self.g_update);
         c.append(&setting_row("\u{f06e}", "Detectable", "On: Omarchly shows in screenshots, recordings and screen shares. Off (undetectable): it's drawn as a black box there, like a banking app.", &self.g_visible));
         c.append(&setting_row("\u{f075}", "Chat outside sessions", "Ask and Assist work even when no session is running.", &self.g_chat));
@@ -3202,43 +3203,40 @@ impl Dashboard {
             self.g_update.set_text("Omarchly doesn't know where it was installed from. Run git pull && ./install.sh in the project folder to update.");
             return;
         };
-        if b.label().as_deref() == Some("Update now") {
-            let script = format!(
-                "cd {} && git pull && ./install.sh; echo; read -r -p 'Press Enter to close.'",
-                glib::shell_quote(&dir).to_string_lossy()
-            );
-            let launched = std::process::Command::new("xdg-terminal-exec").args(["bash", "-c", &script]).spawn().is_ok()
-                || std::process::Command::new("alacritty").args(["-e", "bash", "-c", &script]).spawn().is_ok();
-            if !launched {
-                self.g_update.set_text(&format!("Couldn't open a terminal. Run this yourself: cd {} && git pull && ./install.sh", dir.display()));
-            }
+        let install = b.label().as_deref() == Some("Update now");
+        if install && self.state.borrow().listening {
+            self.g_update.set_text("Stop the session first: updating restarts Omarchly.");
             return;
         }
         b.set_sensitive(false);
-        self.g_update.set_text("Checking…");
+        self.g_update.set_text("Checking GitHub…");
         let (d, b) = (self.clone(), b.clone());
         glib::spawn_future_local(async move {
-            let dir2 = dir.clone();
-            let result = gio::spawn_blocking(move || {
-                let git = |args: &[&str]| std::process::Command::new("git").arg("-C").arg(&dir2).args(args).output();
-                let fetch = git(&["fetch", "--quiet"]).map_err(|e| e.to_string())?;
-                if !fetch.status.success() {
-                    return Err(String::from_utf8_lossy(&fetch.stderr).trim().to_string());
-                }
-                let out = git(&["rev-list", "--count", "HEAD..@{u}"]).map_err(|e| e.to_string())?;
-                String::from_utf8_lossy(&out.stdout).trim().parse::<u32>().map_err(|_| "no upstream branch to compare with".to_string())
-            })
-            .await
-            .unwrap_or_else(|_| Err("the check crashed".into()));
+            let folder = dir.clone();
+            let result = gio::spawn_blocking(move || updates::check(&folder)).await.unwrap_or_else(|_| Err("the check crashed".into()));
             b.set_sensitive(true);
-            match result {
-                Ok(0) => d.g_update.set_text("You're up to date."),
-                Ok(n) => {
-                    d.g_update.set_text(&format!("{n} new commit(s) available. Update now opens a terminal that pulls and reinstalls."));
-                    b.set_label("Update now");
+            b.set_label("Check for updates");
+            let text = match result {
+                Err(e) => format!("Couldn't check: {e}"),
+                Ok(Found { new: 0, own_changes: false }) => "You're up to date.".into(),
+                Ok(Found { new: 0, own_changes: true }) => "You're up to date. Your copy also has changes that aren't on GitHub.".into(),
+                Ok(_) if install => {
+                    if updates::install(&dir) {
+                        // It would cover the terminal.
+                        d.window.set_visible(false);
+                        "Updating in the terminal that just opened. Omarchly restarts when it's done.".into()
+                    } else {
+                        format!("Couldn't open a terminal. Run this yourself: cd {} && git pull && ./install.sh", dir.display())
+                    }
                 }
-                Err(e) => d.g_update.set_text(&format!("Couldn't check: {e}")),
-            }
+                Ok(Found { new, own_changes }) => {
+                    b.set_label("Update now");
+                    let changes = if new == 1 { "1 new change".into() } else { format!("{new} new changes") };
+                    let lost = if own_changes { " Your copy has changes that aren't on GitHub, and the update replaces it." } else { "" };
+                    format!("{changes} on GitHub. Update now opens a terminal that builds and installs the newest version, which takes a few minutes.{lost}")
+                }
+            };
+            d.g_update.set_text(&text);
         });
     }
 }

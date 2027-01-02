@@ -223,7 +223,7 @@ Make a test folder with a CSV of a few thousand rows, an .xlsx with two sheets, 
 | Settings > Calendar and Profile when signed in | "Account connected: you@…" with Disconnect (the setup is hidden); Profile > Connected accounts lists "Google • you@…" |
 | Sign out | the account goes away, and Omarchly no longer appears at myaccount.google.com/permissions |
 | create a test event 3 minutes from now with a Meet link, wait | a "Meeting soon" notification with **Start Omarchly**; clicking it opens the overlay and starts listening |
-| Settings > General → Check for updates | "You're up to date" (or the number of new commits) |
+| Settings > General → Check for updates | "You're up to date", or the number of new changes on GitHub and Update now, which installs them in a terminal and restarts Omarchly |
 
 ## 11. Experimental: privacy controls
 
