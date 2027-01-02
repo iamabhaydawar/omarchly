@@ -9,12 +9,15 @@ use futures_util::StreamExt;
 use omarchly_core::attach::Part;
 use omarchly_core::claude::{self, ChatTurn, ImageData, StreamEvent};
 use omarchly_core::config::{Config, Secrets};
+use omarchly_core::effort;
 use omarchly_core::humanize::{self, Humanizer};
 use omarchly_core::models::{self, Profile, Provider, ProviderInfo, Status, ALL_PROVIDERS};
 use omarchly_core::openai;
 use omarchly_core::sse::SseParser;
 use omarchly_core::websearch::{self, Hit};
 use serde_json::Value;
+use std::collections::HashMap;
+use std::sync::LazyLock;
 use std::time::Duration;
 use tokio::sync::Mutex;
 
@@ -26,7 +29,10 @@ pub struct AiRequest {
     pub history: Vec<ChatTurn>,
     pub user_text: String,
     pub image: Option<ImageData>,
+    /// From `Config::effort`, for the provider that answers.
     pub effort: String,
+    /// Smart is on: a local model may think before it answers.
+    pub think: bool,
     pub files: Vec<Part>,
     pub files_intro: String,
     pub code_execution: bool,
@@ -250,6 +256,7 @@ async fn stream_claude(
 ) -> Result<Turn, String> {
     let url = format!("{}/v1/messages", claude_base(profile, cfg));
     let fallbacks = cfg.ai.fallbacks && models::claude_supports_fallbacks(&profile.model);
+    let level = effort::to_send(profile, &req.effort, req.think).unwrap_or_else(|| "low".into());
     let fast = cfg.ai.fast_mode && models::claude_supports_fast(&profile.model);
     let mut resumed: Vec<Value> = Vec::new();
     let mut container: Option<String> = None;
@@ -258,7 +265,7 @@ async fn stream_claude(
     for _ in 0..=MAX_RESUMES {
         let body = claude::request_body(&claude::Request {
             model: &profile.model,
-            effort: &req.effort,
+            effort: &level,
             max_tokens: cfg.ai.max_tokens,
             fallbacks,
             fast,
@@ -353,6 +360,14 @@ fn needs_key(p: Provider) -> bool {
     p.needs_key()
 }
 
+/// Each with its HTTP status and what was said.
+type Refusals = Vec<(u16, String)>;
+
+/// Effort levels and fast modes services refused since the app started, with
+/// what they said, so only the first question waits for it.
+static REFUSED: LazyLock<std::sync::Mutex<HashMap<String, Refusals>>> = LazyLock::new(Default::default);
+
+#[allow(clippy::too_many_arguments)]
 async fn stream_openai(
     client: &reqwest::Client,
     cfg: &Config,
@@ -388,6 +403,15 @@ async fn stream_openai(
         files: &req.files,
         files_intro: &req.files_intro,
     });
+    let level = effort::to_send(profile, &req.effort, req.think);
+    effort::apply(&mut body, profile, level.as_deref(), cfg.tuning(profile.provider).fast_mode);
+    // What it refused before, it isn't asked again.
+    let asked = format!("{base} {} {} {}", profile.model, body["reasoning_effort"], body["service_tier"]);
+    if let Some(refusals) = REFUSED.lock().unwrap().get(&asked) {
+        for (status, refusal) in refusals {
+            effort::give_way(&mut body, profile, *status, refusal);
+        }
+    }
     // Set when the plan allows only shorter answers than were asked for.
     let mut shortened = false;
     let mut waits = 0;
@@ -415,6 +439,10 @@ async fn stream_openai(
         }
         if web.offer && openai::refuses_tools(status.as_u16(), &t) {
             return Ok(Turn { no_tools: true, ..Turn::default() });
+        }
+        if effort::give_way(&mut body, profile, status.as_u16(), &t) {
+            REFUSED.lock().unwrap().entry(asked.clone()).or_default().push((status.as_u16(), t));
+            continue;
         }
         let detail: String = t.chars().take(300).collect();
         if out_of_credit(status.as_u16(), &t) {
@@ -444,6 +472,7 @@ async fn stream_openai(
     on_event(AiEvent::Model(format!("{} · {}", profile.provider.label(), profile.model)));
     let mut parser = SseParser::new();
     let mut calls = openai::ToolCalls::default();
+    let mut thoughts = openai::Thoughts::default();
     let mut text = String::new();
     let mut stop = String::from("end_turn");
     let mut bytes = resp.bytes_stream();
@@ -453,8 +482,11 @@ async fn stream_openai(
             calls.push(&ev.data);
             match openai::decode_data(&ev.data) {
                 Ok(Some(t)) => {
-                    text.push_str(&t);
-                    on_event(AiEvent::Text(t));
+                    let t = thoughts.push(&t);
+                    if !t.is_empty() {
+                        text.push_str(&t);
+                        on_event(AiEvent::Text(t));
+                    }
                 }
                 Ok(None) => {}
                 // Groq notices only now that a tool call came out garbled.
@@ -468,6 +500,11 @@ async fn stream_openai(
                 }
             }
         }
+    }
+    let rest = thoughts.finish();
+    if !rest.is_empty() {
+        text.push_str(&rest);
+        on_event(AiEvent::Text(rest));
     }
     if shortened && stop == "max_tokens" {
         stop = "plan_limit".into();
@@ -520,6 +557,7 @@ pub async fn discover(client: &reqwest::Client, cfg: &Config, secrets: &Secrets,
             base_url: None,
             key_env: None,
             vision: false,
+            efforts: None,
         };
         let base = provider.base_url(&cfg.providers);
         let key = if provider == Provider::Anthropic { None } else { provider_key(&probe, secrets) };
@@ -544,7 +582,10 @@ pub async fn discover(client: &reqwest::Client, cfg: &Config, secrets: &Secrets,
         match resp {
             Ok(r) if r.status().is_success() => {
                 let body = r.text().await.unwrap_or_default();
-                let found = models::parse_model_list(provider, &body);
+                let mut found = models::parse_model_list(provider, &body);
+                if provider == Provider::Ollama {
+                    ask_ollama_about(client, &base, &mut found).await;
+                }
                 let n = found.len();
                 (found, None, Status::Connected(n))
             }
@@ -567,6 +608,19 @@ pub async fn discover(client: &reqwest::Client, cfg: &Config, secrets: &Secrets,
         statuses.push(ProviderInfo { provider, status });
     }
     (found, notes, statuses)
+}
+
+/// Learns from Ollama which of its models think, and how.
+async fn ask_ollama_about(client: &reqwest::Client, base: &str, found: &mut [Profile]) {
+    let url = format!("{}/api/show", base.trim_end_matches("/v1"));
+    let asks = found.iter().map(|p| {
+        let ask = client.post(&url).timeout(Duration::from_secs(3)).json(&serde_json::json!({ "model": p.model }));
+        async move { ask.send().await.ok()?.json::<Value>().await.ok() }
+    });
+    let shown = futures_util::future::join_all(asks).await;
+    for (p, show) in found.iter_mut().zip(shown) {
+        p.efforts = show.as_ref().and_then(effort::from_ollama);
+    }
 }
 
 /// Whether a service refused because there's no money left, which waiting
@@ -705,6 +759,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refused_effort_is_left_out_from_then_on() {
+        let done = || "data: {\"choices\":[{\"delta\":{\"content\":\"Hi.\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string();
+        let no = |what: &str| format!("{{\"error\":{{\"message\":\"{what}\"}}}}");
+        let (url, server) = replies(vec![
+            ("400 Bad Request", no("'reasoning_effort' does not support 'high'. Supported values are: 'low' and 'medium'.")),
+            ("200 OK", done()),
+            ("200 OK", done()),
+        ]);
+        let mut cfg = Config::default();
+        cfg.providers.custom_url = url;
+        let profile = models::resolve(&cfg, "custom:picky").unwrap();
+        let creds = Mutex::new(CredentialCache::default());
+        let mut req = request("s", "hi", false);
+        req.effort = "high".into();
+        for _ in 0..2 {
+            let r = stream(&http_client(), &cfg, &profile, &Secrets::default(), &creds, &req, &mut |_| {}).await.unwrap();
+            assert_eq!(r.text, "Hi.");
+        }
+        let sent: Vec<String> = server.join().unwrap().iter().map(|b| b["reasoning_effort"].as_str().unwrap_or("").to_string()).collect();
+        assert_eq!(sent, ["high", "medium", "medium"]);
+    }
+
+    #[tokio::test]
     async fn a_model_without_tools_still_answers() {
         let refusal = r#"{"error":{"message":"m does not support tools"}}"#.to_string();
         let (model, asked) = replies(vec![("400 Bad Request", refusal), ("200 OK", says("Not sure."))]);
@@ -717,7 +794,7 @@ mod tests {
     }
 
     fn request(system: &str, user: &str, humanize: bool) -> AiRequest {
-        AiRequest { system: system.into(), history: Vec::new(), user_text: user.into(), image: None, effort: "low".into(), files: Vec::new(), files_intro: String::new(), code_execution: false, humanize, web: false }
+        AiRequest { system: system.into(), history: Vec::new(), user_text: user.into(), image: None, effort: "low".into(), think: false, files: Vec::new(), files_intro: String::new(), code_execution: false, humanize, web: false }
     }
 
     async fn ask_once(pieces: &[&str], drop: bool, humanize: bool) -> (Result<AiResult, String>, String, String) {

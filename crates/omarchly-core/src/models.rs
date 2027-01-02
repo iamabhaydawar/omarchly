@@ -184,6 +184,8 @@ pub struct Profile {
     /// Overrides the provider's key variable.
     pub key_env: Option<String>,
     pub vision: bool,
+    /// The effort levels it takes, where its provider says (`effort`).
+    pub efforts: Option<Vec<String>>,
 }
 
 impl Profile {
@@ -235,6 +237,7 @@ fn adhoc(reference: &str, provider: Provider, model: &str) -> Profile {
         base_url: None,
         key_env: None,
         vision: guess_vision(provider, model),
+        efforts: None,
     }
 }
 
@@ -255,6 +258,7 @@ fn from_entry(e: &ModelEntry) -> Option<Profile> {
         base_url: Some(e.base_url.clone()).filter(|u| !u.trim().is_empty()),
         key_env: Some(e.api_key_env.clone()).filter(|k| !k.trim().is_empty()),
         vision: e.vision.unwrap_or_else(|| guess_vision(provider, &e.model)),
+        efforts: None,
     })
 }
 
@@ -335,6 +339,9 @@ pub fn parse_model_list(provider: Provider, body: &str) -> Vec<Profile> {
             // OpenRouter says which models take images.
             if let Some(mods) = item["architecture"]["input_modalities"].as_array() {
                 p.vision = mods.iter().any(|m| m == "image");
+            }
+            if provider == Provider::Openrouter {
+                p.efforts = Some(crate::effort::from_openrouter(item));
             }
             if provider == Provider::Anthropic {
                 if let Some(name) = item["display_name"].as_str() {
@@ -530,6 +537,7 @@ mod tests {
             base_url: None,
             key_env: None,
             vision: true,
+            efforts: None,
         };
         vec![
             p("anthropic:claude-opus-5-5", "Claude · claude-opus-5-5", Provider::Anthropic, "claude-opus-5-5"),

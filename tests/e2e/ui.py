@@ -47,4 +47,4 @@ elif what == "type":
         sys.exit("couldn't type")
 elif what == "click":
     # A row's title can have the same name as its switch.
-    find(args[0], lambda w: w.get_action_iface() and w.get_role_name() != "label").do_action(0)
+    find(args[0], lambda w: w.get_action_iface() and w.get_action_iface().get_n_actions() and w.get_role_name() != "label").do_action(0)

@@ -21,10 +21,18 @@ effort = "low"
 reasoning_effort = "high"
 notes_effort = "medium"
 max_tokens = 16000
-# Claude Opus 5.5 fast mode: faster output at twice the price.
+# Claude's fast mode: faster output at twice the price.
 fast_mode = false
 # If Claude declines a request, let the API retry it on a fallback model.
 fallbacks = true
+
+# The other providers each keep their own, in a section like this one
+# ("auto" leaves it to the model; the levels depend on the model):
+#   [tuning.openai]
+#   effort = "low"
+#   reasoning_effort = "high"
+#   notes_effort = "auto"
+#   fast_mode = false
 
 [providers]
 # List the models each provider offers (with a key, or running locally)

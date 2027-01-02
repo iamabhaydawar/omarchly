@@ -192,9 +192,8 @@ pub fn decode_data(data: &str) -> Result<Option<String>, String> {
     }
     let choice = &v["choices"][0];
     if let Some(reason) = choice["finish_reason"].as_str() {
-        let text = choice["delta"]["content"].as_str().unwrap_or("");
-        if !text.is_empty() {
-            return Ok(Some(text.to_string()));
+        if let Some(text) = content(choice) {
+            return Ok(Some(text));
         }
         return Err(match reason {
             "stop" => "end_turn".to_string(),
@@ -202,7 +201,67 @@ pub fn decode_data(data: &str) -> Result<Option<String>, String> {
             other => other.to_string(),
         });
     }
-    Ok(choice["delta"]["content"].as_str().filter(|t| !t.is_empty()).map(str::to_string))
+    Ok(content(choice))
+}
+
+/// The answer's text in a piece of the stream. Mistral sends a list while it
+/// thinks: its thoughts, then the first words of the answer.
+fn content(choice: &Value) -> Option<String> {
+    let c = &choice["delta"]["content"];
+    let text = match c.as_array() {
+        Some(parts) => parts.iter().filter(|p| p["type"] == "text").filter_map(|p| p["text"].as_str()).collect(),
+        None => c.as_str().unwrap_or("").to_string(),
+    };
+    Some(text).filter(|t| !t.is_empty())
+}
+
+/// Leaves out the thoughts some servers put in front of an answer, between
+/// `<think>` and `</think>`.
+#[derive(Default)]
+pub struct Thoughts {
+    held: String,
+    thinking: bool,
+    /// The thoughts are over; what follows starts with empty lines.
+    thought: bool,
+    answering: bool,
+}
+
+impl Thoughts {
+    pub fn push(&mut self, text: &str) -> String {
+        if self.answering {
+            return text.to_string();
+        }
+        self.held.push_str(text);
+        if !self.thinking {
+            let start = self.held.trim_start();
+            if let Some(rest) = start.strip_prefix("<think>") {
+                self.held = rest.to_string();
+                self.thinking = true;
+            } else if "<think>".starts_with(start) {
+                return String::new();
+            } else {
+                self.answering = true;
+                let all = std::mem::take(&mut self.held);
+                return if self.thought { all.trim_start().to_string() } else { all };
+            }
+        }
+        let Some((_, answer)) = self.held.split_once("</think>") else { return String::new() };
+        let answer = answer.trim_start().to_string();
+        // The line break after the thoughts may still be on its way.
+        self.held.clear();
+        self.thinking = false;
+        self.thought = true;
+        self.answering = !answer.is_empty();
+        answer
+    }
+
+    /// What was held back in case it was the start of a thought.
+    pub fn finish(&mut self) -> String {
+        if self.thinking {
+            return String::new();
+        }
+        std::mem::take(&mut self.held)
+    }
 }
 
 #[cfg(test)]
@@ -279,6 +338,23 @@ mod tests {
         assert_eq!(wait_seconds("Please try again in 14m24s."), Some(864));
         assert_eq!(wait_seconds("try again in 350ms"), Some(1));
         assert_eq!(wait_seconds("try again in a while"), None);
+    }
+
+    #[test]
+    fn leaves_thoughts_out() {
+        let run = |pieces: &[&str]| {
+            let mut t = Thoughts::default();
+            let mut out: String = pieces.iter().map(|p| t.push(p)).collect();
+            out.push_str(&t.finish());
+            out
+        };
+        assert_eq!(run(&["<th", "ink>so", " 2<3 </thi", "nk>", "\n\n", "Four", " <think>"]), "Four <think>");
+        assert_eq!(run(&["<", "b>"]), "<b>");
+        assert_eq!(run(&["Plain", " text"]), "Plain text");
+        assert_eq!(run(&["<"]), "<");
+        assert_eq!(run(&["<think>never ends"]), "");
+        let chunk = r#"{"choices":[{"delta":{"content":[{"type":"thinking","thinking":[{"type":"text","text":"hm"}]},{"type":"text","text":"Yes"}]}}]}"#;
+        assert_eq!(decode_data(chunk), Ok(Some("Yes".into())));
     }
 
     #[test]

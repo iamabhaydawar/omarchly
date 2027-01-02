@@ -222,20 +222,20 @@ impl Engine {
         }
         let tone = prompts::find_personality(&asking.setup.tone, &paths::load_personalities());
         let about = prompts::about_user(&self.cfg.profile.name, &self.cfg.profile.about);
-        let ai = &self.cfg.ai;
-        let effort = if self.reasoning {
-            &ai.reasoning_effort
+        let what_for = if self.reasoning {
+            Use::Reasoning
         } else if step == Step::Question {
-            &ai.effort
+            Use::Quick
         } else {
-            &ai.notes_effort
+            Use::Notes
         };
         let req = AiRequest {
             system: asking.system_prompt(&tone, &about, &notes, &self.cfg.assistant.answer_language),
             history: Vec::new(),
             user_text: asking.request(step),
             image: None,
-            effort: effort.clone(),
+            effort: self.cfg.effort(profile.provider, what_for),
+            think: self.reasoning,
             files: Vec::new(),
             files_intro: String::new(),
             code_execution: false,

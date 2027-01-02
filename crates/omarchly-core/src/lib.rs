@@ -12,6 +12,7 @@ pub mod calendar;
 pub mod claude;
 pub mod cli;
 pub mod config;
+pub mod effort;
 pub mod google;
 pub mod history;
 pub mod humanize;

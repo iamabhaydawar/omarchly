@@ -14,9 +14,10 @@ use gtk::prelude::*;
 use omarchly_core::calendar::{self, Meeting};
 use omarchly_core::cli::Switch;
 use omarchly_core::config::{Config, CustomMode, NotificationPrivacy, NoteSection, Secrets, ShareAction};
+use omarchly_core::effort::{self, Use};
 use omarchly_core::keybinds::{self, Mods};
 use omarchly_core::mail;
-use omarchly_core::models::{Profile, Provider, ProviderInfo, ALL_PROVIDERS};
+use omarchly_core::models::{self, Profile, Provider, ProviderInfo, ALL_PROVIDERS};
 use omarchly_core::prompts::{self, Mode};
 use omarchly_core::session::{duration_badge, SessionRecord};
 use omarchly_core::theme::{self, Palette};
@@ -27,7 +28,6 @@ use std::rc::Rc;
 
 const THEMES: [(&str, &str); 3] = [("omarchy", "Omarchy theme"), ("dark", "Dark"), ("light", "Light")];
 const KEEP: [(u32, &str); 6] = [(0, "Forever"), (7, "7 days"), (14, "14 days"), (30, "30 days"), (90, "90 days"), (365, "1 year")];
-const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 const STT: [(&str, &str); 6] = [
     ("groq", "Groq (fast, free tier)"),
     ("openai", "OpenAI"),
@@ -146,6 +146,14 @@ struct DashState {
 }
 
 type Dragged = ((i32, i32), Option<gtk::gdk::Monitor>);
+
+/// The effort and fast mode controls showing, and what they were made for.
+#[derive(Default)]
+struct Tuned {
+    sign: String,
+    efforts: Vec<(gtk::DropDown, Provider, Use, Vec<String>)>,
+    fast: Vec<(gtk::Switch, Provider)>,
+}
 
 pub struct Dashboard {
     pub window: gtk::ApplicationWindow,
@@ -276,10 +284,9 @@ pub struct Dashboard {
     // models
     m_fast: Rc<crate::model_picker::ModelPicker>,
     m_reason: Rc<crate::model_picker::ModelPicker>,
-    m_effort: gtk::DropDown,
-    m_reason_effort: gtk::DropDown,
-    m_notes_effort: gtk::DropDown,
-    m_fast_mode: gtk::Switch,
+    /// Effort and fast mode, for the models chosen above them.
+    m_tuning: gtk::Box,
+    m_tuned: RefCell<Tuned>,
     m_creds: gtk::Label,
     /// One key field and status line per provider that takes a key.
     m_keys: Vec<(Provider, gtk::PasswordEntry, gtk::Label)>,
@@ -612,10 +619,8 @@ impl Dashboard {
             l_out: dd(&out_names),
             m_fast: crate::model_picker::ModelPicker::new(36),
             m_reason: crate::model_picker::ModelPicker::new(36),
-            m_effort: dd(&EFFORTS),
-            m_reason_effort: dd(&EFFORTS),
-            m_notes_effort: dd(&EFFORTS),
-            m_fast_mode: switch(),
+            m_tuning: gtk::Box::new(gtk::Orientation::Vertical, 10),
+            m_tuned: RefCell::default(),
             m_creds: wrapped("", &["muted", "small", "mono"]),
             m_keys: key_providers().into_iter().map(|p| (p, key(), label("", &["muted", "small"]))).collect(),
             m_local_status: ALL_PROVIDERS.into_iter().filter(|p| p.is_local()).map(|p| (p, label("", &["muted", "small"]))).collect(),
@@ -1787,10 +1792,7 @@ impl Dashboard {
         let (scroll, c) = page("Models & keys", "Bring your own keys: they are saved only on this computer and sent only to their provider. There's no subscription.");
         c.append(&setting_row("\u{f0e7}", "Fast model", "Live help: Assist, Say, quick questions.", &self.m_fast.button));
         c.append(&setting_row("\u{f0eb}", "Reasoning model", "Used when Reasoning is on, for hard questions.", &self.m_reason.button));
-        c.append(&setting_row("\u{f1de}", "Claude effort: quick answers", "How hard Claude thinks for live help.", &self.m_effort));
-        c.append(&setting_row("\u{f1de}", "Claude effort: reasoning", "When Reasoning is on.", &self.m_reason_effort));
-        c.append(&setting_row("\u{f1de}", "Claude effort: notes", "For meeting notes.", &self.m_notes_effort));
-        c.append(&setting_row("\u{f135}", "Claude fast mode", "Faster output from Claude Opus 5.5 at twice the price.", &self.m_fast_mode));
+        c.append(&self.m_tuning);
         c.append(&setting_row("\u{f0ac}", "Transcribe offline when the service fails", "No internet or a used-up limit: speech is written down on this computer until the service is back. Less accurate. Needs the offline helper (offline-helper/install.sh).", &self.m_offline));
         self.m_offline.update_property(&[gtk::accessible::Property::Label("Transcribe offline when the service fails")]);
         c.append(&self.m_creds);
@@ -1831,15 +1833,6 @@ impl Dashboard {
         }
         let d = self.clone();
         self.m_reason.connect_pick(move |p| d.save(vec![("ai", "reasoning_model", paths::toml_string(&p.reference))]));
-        for (w, k) in [(&self.m_effort, "effort"), (&self.m_reason_effort, "reasoning_effort"), (&self.m_notes_effort, "notes_effort")] {
-            let d = self.clone();
-            w.connect_selected_notify(move |dd| {
-                let v = EFFORTS.get(dd.selected() as usize).copied().unwrap_or("low");
-                d.save(vec![("ai", k, paths::toml_string(v))]);
-            });
-        }
-        let d = self.clone();
-        self.m_fast_mode.connect_active_notify(move |s| d.save(vec![("ai", "fast_mode", s.is_active().to_string())]));
         let d = self.clone();
         self.m_offline.connect_active_notify(move |s| {
             d.save(vec![("transcription", "offline_fallback", s.is_active().to_string())]);
@@ -1916,11 +1909,6 @@ impl Dashboard {
         let out = cfg.assistant.answer_language.trim().to_lowercase();
         let out_idx = if out.is_empty() { 0 } else { LANGS.iter().skip(1).position(|l| l.1.to_lowercase() == out).map(|i| i + 1).unwrap_or(0) };
         self.l_out.set_selected(out_idx as u32);
-        let effort = |v: &str| EFFORTS.iter().position(|e| *e == v).unwrap_or(0) as u32;
-        self.m_effort.set_selected(effort(&cfg.ai.effort));
-        self.m_reason_effort.set_selected(effort(&cfg.ai.reasoning_effort));
-        self.m_notes_effort.set_selected(effort(&cfg.ai.notes_effort));
-        self.m_fast_mode.set_active(cfg.ai.fast_mode);
         self.m_offline.set_active(cfg.transcription.offline_fallback);
         let stt = serde_json::to_value(cfg.transcription.provider).ok().and_then(|v| v.as_str().map(str::to_string)).unwrap_or_default();
         self.m_stt.set_selected(STT.iter().position(|s| s.0 == stt).unwrap_or(0) as u32);
@@ -1980,6 +1968,96 @@ impl Dashboard {
         }
     }
 
+    /// Smart was switched: the other model writes the notes now.
+    pub fn set_reasoning(self: &Rc<Self>, on: bool) {
+        self.state.borrow_mut().config.ai.reasoning = on;
+        self.render_tuning();
+    }
+
+    /// Effort and fast mode for the chosen models, each with its provider's
+    /// name and levels. Each provider keeps its own settings.
+    fn render_tuning(self: &Rc<Self>) {
+        let (cfg, chosen) = {
+            let st = self.state.borrow();
+            let find = |reference: &str| {
+                let p = models::resolve(&st.config, reference).ok()?;
+                Some(st.menu.iter().find(|m| m.reference == p.reference).cloned().unwrap_or(p))
+            };
+            (st.config.clone(), [find(&st.config.ai.fast_model), find(&st.config.ai.reasoning_model)])
+        };
+        let [quick, deep] = &chosen;
+        let notes = if cfg.ai.reasoning { deep } else { quick };
+        let rows = [
+            (quick, Use::Quick, "effort", "quick answers", "live help"),
+            (deep, Use::Reasoning, "reasoning_effort", "reasoning", "hard questions, when Reasoning is on"),
+            (notes, Use::Notes, "notes_effort", "notes", "meeting notes"),
+        ];
+        let section = |p: &Profile| if p.is_claude() { "ai".to_string() } else { format!("tuning.{}", p.provider.id()) };
+        let mut fast: Vec<(&Profile, &str)> = Vec::new();
+        for p in chosen.iter().flatten() {
+            if let Some(note) = effort::fast_note(p).filter(|_| fast.iter().all(|(q, _)| q.provider != p.provider)) {
+                fast.push((p, note));
+            }
+        }
+
+        // The same rows as before: only their values may have changed, and a
+        // control being used stays where it is.
+        let sign = format!("{:?}", rows.iter().map(|(p, ..)| p.as_ref().map(|p| (&p.label, effort::levels(p)))).collect::<Vec<_>>());
+        let was = self.suppress.replace(true);
+        if self.m_tuned.borrow().sign != sign {
+            clear(&self.m_tuning);
+            let mut tuned = Tuned { sign, ..Tuned::default() };
+            for (p, what, key, name, when) in rows {
+                let Some(p) = p else { continue };
+                let who = p.provider.label();
+                let title = format!("{who} effort: {name}");
+                let mut levels = effort::levels(p);
+                if levels.is_empty() {
+                    let why = format!("{} has no effort setting{}.", p.model, if p.provider == Provider::Lmstudio { " here; change it in LM Studio" } else { "" });
+                    self.m_tuning.append(&setting_row("\u{f1de}", &title, &why, &label("not adjustable", &["muted"])));
+                    continue;
+                }
+                if !p.is_claude() {
+                    levels.insert(0, effort::AUTO.into());
+                }
+                let names: Vec<&str> = levels.iter().map(|l| match l.as_str() { effort::AUTO => "automatic", "none" => "off", l => l }).collect();
+                let menu = dd(&names);
+                // Its name is the level chosen.
+                menu.update_property(&[gtk::accessible::Property::Description(&title)]);
+                self.m_tuning.append(&setting_row("\u{f1de}", &title, &format!("How hard {} thinks for {when}.", p.model), &menu));
+                let (d, section, choices) = (self.clone(), section(p), levels.clone());
+                menu.connect_selected_notify(move |dd| {
+                    if let Some(v) = choices.get(dd.selected() as usize) {
+                        d.save(vec![(&section, key, paths::toml_string(v))]);
+                    }
+                });
+                tuned.efforts.push((menu, p.provider, what, levels));
+            }
+            for (p, note) in &fast {
+                let s = switch();
+                let title = format!("{} fast mode", p.provider.label());
+                s.update_property(&[gtk::accessible::Property::Label(&title)]);
+                self.m_tuning.append(&setting_row("\u{f135}", &title, note, &s));
+                let (d, section) = (self.clone(), section(p));
+                s.connect_active_notify(move |s| d.save(vec![(&section, "fast_mode", s.is_active().to_string())]));
+                tuned.fast.push((s, p.provider));
+            }
+            self.m_tuning.append(&wrapped("Automatic leaves it to the model. More effort takes longer. Each provider keeps its own settings.", &["muted", "small"]));
+            self.m_tuned.replace(tuned);
+        }
+        let tuned = self.m_tuned.borrow();
+        for (menu, provider, what, levels) in &tuned.efforts {
+            let set = cfg.effort(*provider, *what);
+            let shown = levels.iter().position(|l| *l == set).or_else(|| effort::closest(levels, &set).and_then(|c| levels.iter().position(|l| *l == c)));
+            menu.set_selected(shown.unwrap_or(0) as u32);
+        }
+        for (s, provider) in &tuned.fast {
+            s.set_active(cfg.tuning(*provider).fast_mode);
+        }
+        drop(tuned);
+        self.suppress.set(was);
+    }
+
     fn render_model_menus(&self) {
         let st = self.state.borrow();
         self.m_fast.set(&st.menu, &st.fast_ref);
@@ -1995,6 +2073,7 @@ impl Dashboard {
             st.modes = modes.to_vec();
         }
         self.fill_toggles();
+        self.render_tuning();
         let practice = config.experimental.interview_practice;
         if !practice && self.stack.visible_child_name().as_deref() == Some("practice") {
             self.go("home");
@@ -2035,11 +2114,15 @@ impl Dashboard {
             st.menu = menu.to_vec();
             st.fast_ref = fast.to_string();
             st.reasoning_ref = reasoning.to_string();
+            // Picked in the overlay or with a command, they come only here.
+            st.config.ai.fast_model = fast.to_string();
+            st.config.ai.reasoning_model = reasoning.to_string();
             st.providers = providers.to_vec();
         }
         self.m_fast.set_providers(providers);
         self.m_reason.set_providers(providers);
         self.render_model_menus();
+        self.render_tuning();
         self.render_provider_status();
     }
 

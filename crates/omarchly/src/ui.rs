@@ -1460,6 +1460,7 @@ impl Ui {
                     d.set_config(&st.config, &st.modes);
                     d.set_mode(&st.mode);
                     d.set_models(&st.menu, &st.fast_ref, &st.reasoning_ref, &st.providers);
+                    d.set_reasoning(st.reasoning);
                     d.set_listening(st.listening || st.paused);
                 }
                 d.set_credentials(&self.credentials.borrow());
@@ -2291,6 +2292,9 @@ impl Ui {
             UiEvent::Reasoning(on) => {
                 self.state.borrow_mut().reasoning = on;
                 self.render_models();
+                if let Some(d) = self.dash() {
+                    d.set_reasoning(on);
+                }
             }
             UiEvent::Models { menu, fast, reasoning, providers } => {
                 {

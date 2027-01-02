@@ -471,6 +471,33 @@ def settings_turn_on_the_offline_fallback(world):
             wait_for("the setting", lambda: f"offline_fallback = {wanted}" in config.read_text(), 3)
 
 
+def effort_follows_the_model(world):
+    with world() as w:
+        config = w.dir / "cfg/omarchly/config.toml"
+        page = lambda: w.ui("tree")
+        w.do("dashboard", "models")
+        wait_for("the settings of both models", lambda: "Custom effort: quick answers" in page() and "Claude effort: reasoning" in page())
+        assert "Claude effort: quick answers" not in page(), "Claude isn't the model for quick answers"
+        w.do("ask", "Why did sales fall?")
+        wait_for("a question", lambda: w.ai.chats)
+        assert "reasoning_effort" not in w.ai.chats[-1], "automatic leaves it to the model"
+        config.write_text(config.read_text() + '\n[tuning.custom]\neffort = "medium"\n')
+        w.do("reload")
+        wait_for("the level", lambda: "combo box: medium" in page(), 3)
+        asked = len(w.ai.chats)
+        w.do("ask", "And then?")
+        wait_for("another question", lambda: len(w.ai.chats) > asked)
+        assert w.ai.chats[-1]["reasoning_effort"] == "medium"
+        # Another provider: its name, its levels, its fast mode.
+        w.do("model", "openai:gpt-6.1-sol")
+        wait_for("OpenAI's settings", lambda: "OpenAI effort: quick answers" in page() and "OpenAI fast mode" in page(), 3)
+        assert "Custom effort" not in page()
+        w.ui("click", "OpenAI fast mode")
+        wait_for("the setting", lambda: "[tuning.openai]\nfast_mode = true" in config.read_text(), 3)
+        w.do("model", "openai:gpt-4o")
+        wait_for("why there is none", lambda: "gpt-4o has no effort setting" in page(), 3)
+
+
 def no_credit_is_said_plainly(world):
     with world(broke=True) as w:
         w.do("show")
