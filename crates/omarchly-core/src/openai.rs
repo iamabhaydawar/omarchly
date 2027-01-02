@@ -74,6 +74,52 @@ pub fn request_body(r: &Request) -> Value {
     body
 }
 
+/// How long an answer a service allows, when it refused one for asking for
+/// more. Groq's free plan does this: "Request too large ... on output tokens
+/// per minute (OTPM): Limit 1000, Requested 3675". Small models have a limit
+/// of their own: "`max_tokens` must be less than or equal to `4096`".
+pub fn allowed_output(body: &str) -> Option<u32> {
+    let after = if too_large(body) && body.contains("output tokens per minute") {
+        body.split_once("Limit ")?.1
+    } else {
+        body.split_once("max_tokens` must be less than or equal to `")?.1
+    };
+    let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok().filter(|n| *n > 0)
+}
+
+/// Whether the request can never fit the plan, however long one waits.
+pub fn too_large(body: &str) -> bool {
+    body.contains("Request too large")
+}
+
+/// The wait a service asks for ("try again in 1m2.5s"), in whole seconds.
+pub fn wait_seconds(body: &str) -> Option<u64> {
+    let said = body.split_once("try again in ")?.1;
+    let (mut total, mut number, mut units) = (0.0, String::new(), 0);
+    let mut chars = said.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c.is_ascii_digit() || c == '.' {
+            number.push(c);
+            continue;
+        }
+        let unit = match c {
+            'h' => 3600.0,
+            'm' if chars.peek() == Some(&'s') => {
+                chars.next();
+                0.001
+            }
+            'm' => 60.0,
+            's' => 1.0,
+            _ => break,
+        };
+        total += number.parse::<f64>().ok()? * unit;
+        number.clear();
+        units += 1;
+    }
+    (units > 0).then(|| total.ceil().max(1.0) as u64)
+}
+
 /// Decodes one `data:` payload. `Ok(None)` means nothing to show,
 /// `Err(reason)` is the end of the stream.
 pub fn decode_data(data: &str) -> Result<Option<String>, String> {
@@ -139,6 +185,20 @@ mod tests {
         assert!(plain.get("max_tokens").is_none());
         assert_eq!(chat_url("http://localhost:11434/v1/"), "http://localhost:11434/v1/chat/completions");
         assert_eq!(models_url("https://openrouter.ai/api/v1"), "https://openrouter.ai/api/v1/models");
+    }
+
+    #[test]
+    fn reads_what_a_rate_limit_says() {
+        let large = r#"{"error":{"message":"Request too large for model `qwen/qwen3.8-27b` on output tokens per minute (OTPM): Limit 1000, Requested 3675. Reduce max_tokens"}}"#;
+        assert_eq!((allowed_output(large), wait_seconds(large)), (Some(1000), None));
+        assert_eq!(allowed_output("`max_tokens` must be less than or equal to `4096`, the maximum value for `max_tokens` is less than"), Some(4096));
+        let input = "Request too large for model `m` on tokens per minute (TPM): Limit 8000, Requested 20000";
+        assert!(too_large(input) && allowed_output(input).is_none());
+        let wait = "Rate limit reached on output tokens per minute (OTPM): Limit 1000, Used 964, Requested 1000. Please try again in 57.84s. Need more";
+        assert_eq!((allowed_output(wait), wait_seconds(wait)), (None, Some(58)));
+        assert_eq!(wait_seconds("Please try again in 14m24s."), Some(864));
+        assert_eq!(wait_seconds("try again in 350ms"), Some(1));
+        assert_eq!(wait_seconds("try again in a while"), None);
     }
 
     #[test]

@@ -2414,6 +2414,7 @@ impl Ui {
                 let note = match stop.as_str() {
                     "refusal" => Some("Claude declined this request. Try rephrasing it."),
                     "max_tokens" => Some("The answer hit max_tokens and was cut off."),
+                    "plan_limit" => Some("Cut off: this model allows only short answers on your plan. Pick another model for longer ones."),
                     "stopped" => Some("Stopped."),
                     "cancelled" => Some("Cancelled."),
                     _ => None,

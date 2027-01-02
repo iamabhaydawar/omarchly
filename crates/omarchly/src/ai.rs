@@ -285,7 +285,7 @@ async fn stream_openai(
             profile.provider.key_env()
         ));
     }
-    let body = openai::request_body(&openai::Request {
+    let mut body = openai::request_body(&openai::Request {
         model: &profile.model,
         max_tokens: cfg.ai.max_tokens,
         completion_tokens_field: profile.provider == Provider::Openai,
@@ -296,23 +296,47 @@ async fn stream_openai(
         files: &req.files,
         files_intro: &req.files_intro,
     });
-    let mut rb = client.post(openai::chat_url(&base)).json(&body);
-    if let Some(k) = key {
-        rb = rb.bearer_auth(k);
-    }
-    let resp = rb.send().await.map_err(|e| {
-        if profile.provider.is_local() {
-            format!("Couldn't reach {} at {base}. Is it running? ({e})", profile.provider.label())
-        } else {
-            format!("Couldn't reach {}: {e}", profile.provider.label())
+    // Set when the plan allows only shorter answers than were asked for.
+    let mut shortened = false;
+    let mut waits = 0;
+    let resp = loop {
+        let mut rb = client.post(openai::chat_url(&base)).json(&body);
+        if let Some(k) = &key {
+            rb = rb.bearer_auth(k);
         }
-    })?;
-    let status = resp.status();
-    if !status.is_success() {
+        let resp = rb.send().await.map_err(|e| {
+            if profile.provider.is_local() {
+                format!("Couldn't reach {} at {base}. Is it running? ({e})", profile.provider.label())
+            } else {
+                format!("Couldn't reach {}: {e}", profile.provider.label())
+            }
+        })?;
+        let status = resp.status();
+        if status.is_success() {
+            break resp;
+        }
         let t = resp.text().await.unwrap_or_default();
+        if let Some(most) = openai::allowed_output(&t).filter(|n| !shortened && *n < cfg.ai.max_tokens) {
+            shortened = true;
+            body["max_tokens"] = serde_json::json!(most);
+            continue;
+        }
         let detail: String = t.chars().take(300).collect();
         if out_of_credit(status.as_u16(), &t) {
             return Err(format!("Your {} account is out of credit. Add credit there, or pick another model.", profile.provider.label()));
+        }
+        if let Some(secs) = openai::wait_seconds(&t).filter(|_| status.as_u16() == 429) {
+            // A few seconds: wait rather than make the user ask again.
+            if secs <= 5 && waits < 2 {
+                waits += 1;
+                tokio::time::sleep(Duration::from_secs(secs)).await;
+                continue;
+            }
+            let wait = if secs == 1 { "a second".into() } else if secs < 120 { format!("{secs} seconds") } else { format!("{} minutes", secs.div_ceil(60)) };
+            return Err(format!("You've reached your {} plan's limit for this model. Try again in {wait}, or pick another model.", profile.provider.label()));
+        }
+        if openai::too_large(&t) {
+            return Err(format!("This is more than your {} plan allows at once for this model. Pick another model, or send less.", profile.provider.label()));
         }
         let hint = match status.as_u16() {
             401 | 403 => format!("{} rejected the key.", profile.provider.label()),
@@ -321,7 +345,7 @@ async fn stream_openai(
             _ => format!("{} returned an error.", profile.provider.label()),
         };
         return Err(format!("{hint} ({status}: {detail})"));
-    }
+    };
     on_event(AiEvent::Model(format!("{} · {}", profile.provider.label(), profile.model)));
     let mut parser = SseParser::new();
     let mut text = String::new();
@@ -343,6 +367,9 @@ async fn stream_openai(
                 }
             }
         }
+    }
+    if shortened && stop == "max_tokens" {
+        stop = "plan_limit".into();
     }
     Ok(AiResult { text, stop })
 }
@@ -472,23 +499,52 @@ mod tests {
         }
         let server = std::thread::spawn(move || {
             let (mut s, _) = listener.accept().unwrap();
-            let (mut got, mut buf) = (Vec::new(), [0u8; 65536]);
-            loop {
-                let n = s.read(&mut buf).unwrap();
-                got.extend_from_slice(&buf[..n]);
-                let text = String::from_utf8_lossy(&got).to_string();
-                if let Some((head, rest)) = text.split_once("\r\n\r\n") {
-                    let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length: ").and_then(|v| v.parse::<usize>().ok())).unwrap_or(0);
-                    if rest.len() >= len || n == 0 {
-                        break;
-                    }
-                }
-            }
+            let got = read_request(&mut s);
             let promised = body.len() + if drop { 100 } else { 0 };
             write!(s, "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncontent-length: {promised}\r\nconnection: close\r\n\r\n{body}").unwrap();
-            String::from_utf8_lossy(&got).to_string()
+            got
         });
         (url, server)
+    }
+
+    fn read_request(s: &mut std::net::TcpStream) -> String {
+        let (mut got, mut buf) = (Vec::new(), [0u8; 65536]);
+        loop {
+            let n = s.read(&mut buf).unwrap();
+            got.extend_from_slice(&buf[..n]);
+            let text = String::from_utf8_lossy(&got).to_string();
+            if let Some((head, rest)) = text.split_once("\r\n\r\n") {
+                let len = head.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length: ").and_then(|v| v.parse::<usize>().ok())).unwrap_or(0);
+                if rest.len() >= len || n == 0 {
+                    return text;
+                }
+            }
+        }
+    }
+
+    /// Groq's free plan refuses long answers from some models outright.
+    #[tokio::test]
+    async fn asks_for_a_shorter_answer_when_the_plan_allows_no_more() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let refusal = r#"{"error":{"message":"Request too large for model `m` on output tokens per minute (OTPM): Limit 1000, Requested 3675."}}"#;
+            let answer = "data: {\"choices\":[{\"delta\":{\"content\":\"Hi.\"}}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n";
+            let wait = r#"{"error":{"message":"Rate limit reached for model `m`: Limit 1000, Used 990. Please try again in 420ms."}}"#;
+            [("429 Too Many Requests", refusal), ("429 Too Many Requests", wait), ("200 OK", answer)].map(|(status, body)| {
+                let (mut s, _) = listener.accept().unwrap();
+                let got = read_request(&mut s);
+                write!(s, "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len()).unwrap();
+                serde_json::from_str::<serde_json::Value>(got.split_once("\r\n\r\n").unwrap().1).unwrap()["max_tokens"].as_u64().unwrap()
+            })
+        });
+        let mut cfg = Config::default();
+        cfg.providers.custom_url = url;
+        let profile = omarchly_core::models::resolve(&cfg, "custom:m").unwrap();
+        let (secrets, creds) = (Secrets::default(), Mutex::new(CredentialCache::default()));
+        let r = stream(&http_client(), &cfg, &profile, &secrets, &creds, &request("s", "hi", false), &mut |_| {}).await.unwrap();
+        assert_eq!((r.text.as_str(), r.stop.as_str()), ("Hi.", "plan_limit"));
+        assert_eq!(server.join().unwrap(), [cfg.ai.max_tokens as u64, 1000, 1000]);
     }
 
     fn request(system: &str, user: &str, humanize: bool) -> AiRequest {
@@ -587,7 +643,7 @@ mod tests {
                     let total = start.elapsed().as_millis() as u64;
                     match r {
                         Ok(r) => break (r.text, None, first, total),
-                        Err(e) if e.contains("429") && waits > 0 => {
+                        Err(e) if (e.contains("429") || e.contains("Try again in")) && waits > 0 => {
                             waits -= 1;
                             eprintln!("waiting: {e}");
                             tokio::time::sleep(Duration::from_secs(12)).await;
